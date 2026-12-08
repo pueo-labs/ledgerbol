@@ -240,10 +240,15 @@ VERIFY-MST-PROOF.
                 DELIMITED BY SIZE INTO WS-SHA-DATA
             END-STRING
         ELSE
-            STRING "MST-NODE|" LKP-SIB-HASH(WS-LVL) "|" WS-CUR-HASH "|"
-                   WS-BAL-SIGN-FMT
-                DELIMITED BY SIZE INTO WS-SHA-DATA
-            END-STRING
+            IF LKP-DIR(WS-LVL) = "L"
+                STRING "MST-NODE|" LKP-SIB-HASH(WS-LVL) "|" WS-CUR-HASH "|"
+                       WS-BAL-SIGN-FMT
+                    DELIMITED BY SIZE INTO WS-SHA-DATA
+                END-STRING
+            ELSE
+                MOVE 1 TO WS-SIZE-ERR
+                EXIT PERFORM
+            END-IF
         END-IF
         MOVE 155 TO WS-SHA-LEN
         CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-CUR-HASH WS-SHA-ERR

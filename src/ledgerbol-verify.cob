@@ -111,6 +111,10 @@ COPY "hold-rec.cpy".
 01  WS-MF-CHAIN               PIC X(64) VALUE SPACES.
 01  WS-MF-SEAL-FILE           PIC X(64) VALUE SPACES.
 01  WS-MF-SEAL-CALC           PIC X(64) VALUE SPACES.
+01  WS-MF-VER-OK              PIC 9 VALUE 0.
+01  WS-MF-LEDGER-OK           PIC 9 VALUE 0.
+01  WS-MF-GEN-FILE            PIC X(4) VALUE SPACES.
+01  WS-MF-DATE-FILE           PIC X(8) VALUE SPACES.
 01  WS-MF-LINES               PIC 9(3) COMP-5 VALUE 0.
 
 01  WS-MST-OP                 PIC X(1) VALUE "B".
@@ -290,7 +294,10 @@ LOAD-EXTERNAL-CHECKPOINT.
             STOP RUN
     END-READ
     CLOSE CHK-FILE
-    IF FD-CHK-REC(1:7) NOT = "CHK-V1|" OR FD-CHK-REC(8:4) IS NOT NUMERIC
+    IF FD-CHK-REC(1:7) NOT = "CHK-V1|"
+        OR FD-CHK-REC(8:4) IS NOT NUMERIC
+        OR FD-CHK-REC(12:1) NOT = "|"
+        OR FUNCTION LENGTH(FUNCTION TRIM(FD-CHK-REC(13:64))) NOT = 64
         DISPLAY "VERIFY FAIL: Malformed external checkpoint format"
         MOVE 1 TO RETURN-CODE
         STOP RUN
@@ -328,15 +335,21 @@ VERIFY-GENESIS.
         READ MAST-FILE
             AT END MOVE 1 TO WS-EOF
             NOT AT END
-                ADD 1 TO WS-ACCT-CNT
-                MOVE MAST-ACCT-ID TO VA-ACCT-ID(WS-ACCT-CNT)
-                MOVE MAST-BALANCE TO VA-MNY-EXP-BAL(WS-ACCT-CNT)
-                IF WS-GENESIS-DATE = 0
-                    MOVE MAST-OPEN-DATE TO WS-GENESIS-DATE
+                IF WS-ACCT-CNT >= 256
+                    DISPLAY "VERIFY FAIL [g0000]: Genesis exceeds 256-account cap"
+                    ADD 1 TO WS-FAILS
+                    MOVE 1 TO WS-EOF
+                ELSE
+                    ADD 1 TO WS-ACCT-CNT
+                    MOVE MAST-ACCT-ID TO VA-ACCT-ID(WS-ACCT-CNT)
+                    MOVE MAST-BALANCE TO VA-MNY-EXP-BAL(WS-ACCT-CNT)
+                    IF WS-GENESIS-DATE = 0
+                        MOVE MAST-OPEN-DATE TO WS-GENESIS-DATE
+                    END-IF
+                    ADD MAST-BALANCE TO WS-MNY-TRIAL-BAL
+                        ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                    END-ADD
                 END-IF
-                ADD MAST-BALANCE TO WS-MNY-TRIAL-BAL
-                    ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
-                END-ADD
         END-READ
     END-PERFORM
     CLOSE MAST-FILE
@@ -350,6 +363,10 @@ VERIFY-GENESIS.
     MOVE WS-MAST-PATH TO WS-SHA-DATA
     MOVE 19 TO WS-SHA-LEN
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MAST-HASH WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0
+        DISPLAY "VERIFY FAIL [g0000]: Genesis master SHA-256 failed"
+        ADD 1 TO WS-FAILS
+    END-IF
 
     MOVE "M" TO WS-SHA-MODE
     MOVE SPACES TO WS-SHA-DATA
@@ -358,6 +375,10 @@ VERIFY-GENESIS.
     END-STRING
     MOVE 86 TO WS-SHA-LEN
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-CHAIN-HASH WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0
+        DISPLAY "VERIFY FAIL [g0000]: Genesis chain seal SHA-256 failed"
+        ADD 1 TO WS-FAILS
+    END-IF
 
     DISPLAY "  [g0000] PASS  accts=" WS-ACCT-CNT "  seal=" WS-CHAIN-HASH(1:16) "..."
     .
@@ -495,6 +516,12 @@ VERIFY-GENERATION.
     END-PERFORM
     CLOSE MAST-FILE
 
+    IF WS-I NOT = WS-ACCT-CNT
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Master account count mismatch (read=" WS-I " expected=" WS-ACCT-CNT ")"
+        MOVE 0 TO WS-GEN-OK
+        ADD 1 TO WS-FAILS
+    END-IF
+
     IF WS-MNY-TRIAL-BAL NOT = 0
         DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Trial balance nonzero"
         MOVE 0 TO WS-GEN-OK
@@ -602,14 +629,22 @@ VERIFY-GEN-MANIFEST.
     MOVE SPACES TO WS-MF-H-MAST WS-MF-H-JRN WS-MF-H-HOLD WS-MF-H-PEND
                    WS-MF-H-REJ WS-MF-H-HTLC WS-MF-H-MERK WS-MF-H-PQ
                    WS-MF-H-RPL WS-MF-H-SUM WS-MF-PARENT WS-MF-CHAIN
-                   WS-MF-SEAL-FILE
-    MOVE 0 TO WS-EOF WS-MF-LINES
+                   WS-MF-SEAL-FILE WS-MF-GEN-FILE WS-MF-DATE-FILE
+    MOVE 0 TO WS-EOF WS-MF-LINES WS-MF-VER-OK WS-MF-LEDGER-OK
     PERFORM UNTIL WS-EOF = 1
         READ MANIF-FILE
             AT END MOVE 1 TO WS-EOF
             NOT AT END
                 ADD 1 TO WS-MF-LINES
                 EVALUATE TRUE
+                    WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-VER|1"
+                        MOVE 1 TO WS-MF-VER-OK
+                    WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3"
+                        MOVE 1 TO WS-MF-LEDGER-OK
+                    WHEN FD-MANIF-REC(1:7) = "MF-GEN|"
+                        MOVE FD-MANIF-REC(8:4) TO WS-MF-GEN-FILE
+                    WHEN FD-MANIF-REC(1:8) = "MF-DATE|"
+                        MOVE FD-MANIF-REC(9:8) TO WS-MF-DATE-FILE
                     WHEN FD-MANIF-REC(1:10) = "MF-PARENT|"
                         MOVE FD-MANIF-REC(11:64) TO WS-MF-PARENT
                     WHEN FD-MANIF-REC(1:14) = "MF-SHA|MASTER|"
@@ -641,7 +676,11 @@ VERIFY-GEN-MANIFEST.
     END-PERFORM
     CLOSE MANIF-FILE
 
-    IF WS-MF-LINES < 17
+    IF WS-MF-LINES NOT = 17
+        OR WS-MF-VER-OK = 0
+        OR WS-MF-LEDGER-OK = 0
+        OR WS-MF-GEN-FILE NOT = WS-GEN-STR
+        OR WS-MF-DATE-FILE NOT = WS-BUS-DATE
         OR WS-MF-PARENT NOT = WS-PREV-CHAIN
         OR WS-MF-H-MAST NOT = WS-MAST-HASH
         OR WS-MF-H-JRN  NOT = WS-JRN-HASH

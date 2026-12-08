@@ -256,6 +256,12 @@ LOAD-SNAPSHOT.
         STOP RUN
     END-IF
     READ CTRL-FILE
+        AT END
+            DISPLAY "SNAPSHOT ERROR: Empty " FUNCTION TRIM(WS-CTRL-PATH) UPON SYSERR
+            CLOSE CTRL-FILE
+            MOVE 4 TO RETURN-CODE
+            STOP RUN
+    END-READ
     CLOSE CTRL-FILE
 
     MOVE CTRL-GEN-NUM  TO WS-GEN-STR
@@ -316,7 +322,7 @@ LOAD-SNAPSHOT.
                 NOT AT END
                     IF FD-MANIF-REC(1:8) = "MF-SEAL|"
                         MOVE FD-MANIF-REC(9:64) TO WS-MF-SEAL
-                        IF CTRL-STATUS = "OK" AND WS-MNY-TB = 0
+                        IF CTRL-STATUS = "OK" AND WS-MNY-TB = 0 AND WS-SIZE-ERR = 0
                             MOVE "VERIFIED-MANIFEST" TO WS-EVID-STATE
                         ELSE
                             MOVE "STALE-OR-UNBALANCED" TO WS-EVID-STATE
@@ -458,6 +464,12 @@ DO-EXPLAIN.
             DISPLAY "E047: POLICY|STRICT violation (unsigned principal, v1 downgrade, or SHA-512 dual-hash mismatch)."
         WHEN "H001"
             DISPLAY "H001: Held in HITL approval suspense queue. Awaiting operator APR or REJ in next batch."
+        WHEN "L001"
+            DISPLAY "L001: Money-lab transfer refused: borrower funds insufficient under STRESS test."
+        WHEN "L002"
+            DISPLAY "L002: Money-lab interbank return refused: merchant funds insufficient at Bank B."
+        WHEN "L003"
+            DISPLAY "L003: Money-lab interbank return refused: Bank B settlement reserves insufficient."
         WHEN OTHER
             DISPLAY "Unknown reason code: " FUNCTION TRIM(WS-EXPLAIN-CODE) UPON SYSERR
             MOVE 2 TO RETURN-CODE

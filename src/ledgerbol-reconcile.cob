@@ -151,6 +151,9 @@ MAIN-PARA.
     END-IF
 
     EVALUATE TRUE
+        WHEN WS-SIZE-ERR NOT = 0
+            MOVE "UNRESOLVED" TO WS-VERDICT
+            MOVE "Arithmetic overflow detected while computing per-asset trial balance" TO WS-REASON
         WHEN WS-A-OK = 0 OR WS-B-OK = 0
             MOVE "UNRESOLVED" TO WS-VERDICT
             MOVE "One or both offline node snapshots are unreadable or missing" TO WS-REASON
@@ -232,6 +235,10 @@ INSPECT-ONE-NODE.
         EXIT PARAGRAPH
     END-IF
     READ CTRL-FILE
+        AT END
+            CLOSE CTRL-FILE
+            EXIT PARAGRAPH
+    END-READ
     CLOSE CTRL-FILE
     MOVE CTRL-GEN-NUM    TO WS-G-GEN
     MOVE CTRL-CHAIN-HASH TO WS-G-SEAL

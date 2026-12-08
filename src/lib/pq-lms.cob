@@ -16,6 +16,29 @@ DATA DIVISION.
 WORKING-STORAGE SECTION.
 01  WS-SHA-MODE               PIC X(1) VALUE "M".
 01  WS-SHA-DATA               PIC X(4096) VALUE SPACES.
+01  WS-SK-BUF REDEFINES WS-SHA-DATA.
+    05 WS-SK-PFX              PIC X(7).
+    05 WS-SK-SEED             PIC X(64).
+    05 WS-SK-P1               PIC X(1).
+    05 WS-SK-Q4               PIC 9(4).
+    05 WS-SK-P2               PIC X(1).
+    05 WS-SK-I3               PIC 9(3).
+01  WS-CH-BUF REDEFINES WS-SHA-DATA.
+    05 WS-CH-PFX              PIC X(7).
+    05 WS-CH-VAL              PIC X(64).
+    05 WS-CH-P1               PIC X(1).
+    05 WS-CH-Q4               PIC 9(4).
+    05 WS-CH-P2               PIC X(1).
+    05 WS-CH-I3               PIC 9(3).
+    05 WS-CH-P3               PIC X(1).
+    05 WS-CH-K1               PIC 9(1).
+01  WS-PK-BUF REDEFINES WS-SHA-DATA.
+    05 WS-PK-PFX              PIC X(11).
+    05 WS-PK-A                PIC X(64).
+    05 WS-PK-P1               PIC X(1).
+    05 WS-PK-I3               PIC 9(3).
+    05 WS-PK-P2               PIC X(1).
+    05 WS-PK-V                PIC X(64).
 01  WS-SHA-LEN                PIC 9(6) COMP-5 VALUE 0.
 01  WS-SHA-OUT                PIC X(64) VALUE SPACES.
 01  WS-SHA-ERR                PIC 9 VALUE 0.
@@ -217,11 +240,11 @@ COMPUTE-LEAF-FOR-Q.
     .
 
 DERIVE-SK-QI.
-    MOVE WS-I TO WS-I3
-    MOVE SPACES TO WS-SHA-DATA
-    STRING "LMS-SK|" LK-SEED-HEX "|" WS-Q4 "|" WS-I3
-        DELIMITED BY SIZE INTO WS-SHA-DATA
-    END-STRING
+    MOVE "LMS-SK|"   TO WS-SK-PFX
+    MOVE LK-SEED-HEX TO WS-SK-SEED
+    MOVE "|"         TO WS-SK-P1 WS-SK-P2
+    MOVE WS-Q4       TO WS-SK-Q4
+    MOVE WS-I        TO WS-SK-I3
     MOVE 80 TO WS-SHA-LEN
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-CHAIN-VAL WS-SHA-ERR
     .
@@ -230,25 +253,25 @@ RUN-HASH-CHAIN.
     IF WS-STEPS = 0
         EXIT PARAGRAPH
     END-IF
-    MOVE WS-I TO WS-I3
+    MOVE "LMS-CH|" TO WS-CH-PFX
+    MOVE "|"       TO WS-CH-P1 WS-CH-P2 WS-CH-P3
+    MOVE WS-Q4     TO WS-CH-Q4
+    MOVE WS-I      TO WS-CH-I3
     COMPUTE WS-STEP-END = WS-START-STEP + WS-STEPS - 1
+    MOVE 82 TO WS-SHA-LEN
     PERFORM VARYING WS-K FROM WS-START-STEP BY 1 UNTIL WS-K > WS-STEP-END
-        MOVE WS-K TO WS-K1
-        MOVE SPACES TO WS-SHA-DATA
-        STRING "LMS-CH|" WS-CHAIN-VAL "|" WS-Q4 "|" WS-I3 "|" WS-K1
-            DELIMITED BY SIZE INTO WS-SHA-DATA
-        END-STRING
-        MOVE 82 TO WS-SHA-LEN
+        MOVE WS-CHAIN-VAL TO WS-CH-VAL
+        MOVE WS-K         TO WS-CH-K1
         CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-CHAIN-VAL WS-SHA-ERR
     END-PERFORM
     .
 
 FOLD-INTO-PK-ACC.
-    MOVE WS-I TO WS-I3
-    MOVE SPACES TO WS-SHA-DATA
-    STRING "LMS-PKSTEP|" WS-PK-ACC "|" WS-I3 "|" WS-CHAIN-VAL
-        DELIMITED BY SIZE INTO WS-SHA-DATA
-    END-STRING
+    MOVE "LMS-PKSTEP|" TO WS-PK-PFX
+    MOVE WS-PK-ACC     TO WS-PK-A
+    MOVE "|"           TO WS-PK-P1 WS-PK-P2
+    MOVE WS-I          TO WS-PK-I3
+    MOVE WS-CHAIN-VAL  TO WS-PK-V
     MOVE 144 TO WS-SHA-LEN
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-PK-ACC WS-SHA-ERR
     .

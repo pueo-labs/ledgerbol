@@ -415,6 +415,20 @@ EOF
         "$ROOT_DIR/bin/ledgerbol-export"
         "$ROOT_DIR/bin/ledgerbol-verify"
         "$ROOT_DIR/bin/test-v2-assert" CLOSE
+
+        # Verify ledgerbol-close releases master/batch.lock on pre-commit abort (tampered master copy)
+        cp master/master.g0003 master/master.g0003.bak
+        printf 'X' | dd of=master/master.g0003 bs=1 seek=0 conv=notrunc 2>/dev/null
+        set +e
+        "$ROOT_DIR/bin/ledgerbol-close" 20261204 >/dev/null 2>&1
+        rc_cabort=$?
+        set -e
+        mv master/master.g0003.bak master/master.g0003
+        if [ "$rc_cabort" -eq 0 ] || ! grep -q '^FREE|' master/batch.lock; then
+            echo "FAIL: ledgerbol-close did not abort cleanly or leaked LOCKED batch.lock (rc=$rc_cabort)"
+            exit 1
+        fi
+        echo "PASS: ledgerbol-close pre-commit abort cleanly released master/batch.lock"
     )
 }
 
@@ -834,6 +848,21 @@ EOF
         # Generate legitimate v2 dual-hash sig using durable leaf 0 (state advances 0 -> 1)
         "$ROOT_DIR/bin/ledgerbol-pq" SIGN-SAFE ../custody/res.seed ../custody/res.state 01 RESEARCHER LEDGERBOL-PARANOID-01 INBOX-BATCH 20261205 inbox/RESEARCHER.txn ../custody/good-v2.sig >/dev/null
 
+        # Verify standalone ledgerbol-pq VERIFY validates v2 dual-hash SIGN-SAFE envelopes
+        "$ROOT_DIR/bin/ledgerbol-pq" VERIFY "$res_root" inbox/RESEARCHER.txn ../custody/good-v2.sig >/dev/null
+        echo "PASS: ledgerbol-pq VERIFY validated v2 dual-hash SIGN-SAFE envelope"
+
+        # Verify SIGN-SAFE refuses height mismatch against durable state file (rc=3)
+        set +e
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN-SAFE ../custody/res.seed ../custody/res.state 02 RESEARCHER LEDGERBOL-PARANOID-01 INBOX-BATCH 20261205 inbox/RESEARCHER.txn ../custody/bad-h.sig >/dev/null 2>&1
+        rc_badh=$?
+        set -e
+        if [ "$rc_badh" -ne 3 ]; then
+            echo "FAIL: SIGN-SAFE did not refuse height mismatch against state file (rc=$rc_badh)"
+            exit 1
+        fi
+        echo "PASS: SIGN-SAFE refused height mismatch against durable state file (rc=3)"
+
         # Attack 3: Cross-ledger replay (mutate LEDGER-ID header) -> E046
         sed 's/LEDGERBOL-PARANOID-01/OTHER-BANK-LEDGER-999/' ../custody/good-v2.sig > inbox/RESEARCHER.sig
         "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
@@ -856,6 +885,15 @@ EOF
         fi
         "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
         "$ROOT_DIR/bin/test-wave17-redteam" EXPECT-E047
+
+        # Attack 6b: Tampered FIPS 202 SHA3-512 Keccak sponge field -> E047
+        sed 's/^SIG-SHA3|./SIG-SHA3|f/' ../custody/good-v2.sig > inbox/RESEARCHER.sig
+        if cmp -s ../custody/good-v2.sig inbox/RESEARCHER.sig; then
+            sed 's/^SIG-SHA3|./SIG-SHA3|0/' ../custody/good-v2.sig > inbox/RESEARCHER.sig
+        fi
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        "$ROOT_DIR/bin/test-wave17-redteam" EXPECT-E047
+        echo "PASS: Tampered FIPS 202 SHA3-512 field rejected fail-closed (E047)"
 
         # Positive control: Valid v2 dual-hash envelope -> ACCEPTED & POSTED (seq=1)!
         cp ../custody/good-v2.sig inbox/RESEARCHER.sig
@@ -883,6 +921,34 @@ EOF
         printf 'REV-ROOT|%s\n' "$res_root" > schedules/revoked.dat
         "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
         "$ROOT_DIR/bin/test-wave17-redteam" EXPECT-E045
+
+        # Attack 9: Revoked operator quorum member cannot satisfy M-of-N quorum!
+        rm -f inbox/*
+        printf 'op-alice-seed-2026\n' > ../custody/opa.seed
+        printf 'op-bob-seed-2026\n' > ../custody/opb.seed
+        "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN-SAFE ../custody/opa.seed ../custody/opa.state 01 ../custody/opa.pub >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN-SAFE ../custody/opb.seed ../custody/opb.state 01 ../custody/opb.pub >/dev/null
+        local opa_root opb_root
+        opa_root="$(cut -d'|' -f3 ../custody/opa.pub)"
+        opb_root="$(cut -d'|' -f3 ../custody/opb.pub)"
+        printf 'Q-HDR|02|02\nQ-KEY|%-12s|01|%s\nQ-KEY|%-12s|01|%s\n' "OP-ALICE" "$opa_root" "OP-BOB" "$opb_root" > schedules/quorum.dat
+        printf 'REV-AGENT|OP-ALICE    \n' > schedules/revoked.dat
+        cat > opq.pipe <<'EOF'
+H|OPERATOR|1|20261204|12000000
+D|OPQ-LIM-01|LIM|20000001|20000001| |777.00|0|TXN |QUORUM TEST WITH REVOKED SIGNER
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD opq.pipe inbox/OPERATOR.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN-SAFE ../custody/opa.seed ../custody/opa.state 01 OP-ALICE LEDGERBOL-PARANOID-01 INBOX-BATCH 20261208 inbox/OPERATOR.txn inbox/OPERATOR.sig >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN-SAFE ../custody/opb.seed ../custody/opb.state 01 OP-BOB   LEDGERBOL-PARANOID-01 INBOX-BATCH 20261208 inbox/OPERATOR.txn inbox/OPERATOR.sig APPEND >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261204 >/dev/null
+        local cur_gen
+        cur_gen="$(cut -c1-4 master/control.dat)"
+        if ! grep -q 'E041' "master/rejects.g${cur_gen}"; then
+            echo "FAIL: Revoked quorum operator OP-ALICE was not blocked (expected E041 in rejects.g${cur_gen})"
+            exit 1
+        fi
+        echo "PASS: Revoked quorum operator OP-ALICE blocked under v2 M-of-N quorum (E041)"
+
         "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
         echo "PASS: Full Wave 17 beyond-CNSA red-team battery passed and verified"
     )
@@ -937,6 +1003,16 @@ print(f"PASS: All {len(lines)} MCP stdout frames are strictly valid JSON-RPC 2.0
 PYEOF
 
     ./bin/test-mcp "$work/mcp-out.jsonl"
+
+    # Regression: unowned principal requesting receipt without account MUST receive SCOPE_DENIED (-32003), never Vault #1!
+    printf '{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"get_reconciliation_receipt","arguments":{}}}\n' \
+        | ./bin/ledgerbol-mcp --snapshot "$work/snap" --principal ROGUE-GHOST > "$work/mcp-rogue.jsonl" 2>/dev/null
+    python3 - "$work/mcp-rogue.jsonl" <<'PYEOF'
+import json, sys
+obj = json.loads(open(sys.argv[1], "r", encoding="utf-8").read().strip())
+assert obj.get("error", {}).get("code") == -32003, f"Expected SCOPE_DENIED (-32003), got {obj}"
+print("PASS: MCP unowned principal denied SCOPE_DENIED (-32003), zero account-1 vault leak")
+PYEOF
 
     after_snap="$(find "$work/snap" -type f | sort | xargs sha256sum | sha256sum | awk '{print $1}')"
     if [ "$before_snap" != "$after_snap" ]; then
@@ -1034,24 +1110,46 @@ run_wave19_tests() {
 }
 
 run_wave20_tests() {
-    if [ ! -x bin/ledgerbol-lab ]; then
+    if [ ! -x bin/ledgerbol-lab ] || [ ! -x bin/test-lab-oracle ]; then
         return 0
     fi
-    echo "=== Running Wave 20 (#6): Auditable COBOL Money-Mechanics Lab ==="
-    ./bin/ledgerbol-lab LOAN-CREATION BASE >/dev/null
-    ./bin/ledgerbol-lab LOAN-CREATION STRESS >/dev/null
+    echo "=== Running Wave 20 (#6 & #9): Auditable COBOL Money-Mechanics Lab & Independent Oracle ==="
+    local work=".agents/wave20-run"
+    rm -rf "$work"
+    mkdir -p "$work"
+
+    ./bin/ledgerbol-lab LOAN-CREATION BASE > "$work/loan-base.txt"
+    ./bin/ledgerbol-lab LOAN-CREATION STRESS > "$work/loan-stress.txt"
+
     set +e
+    ./bin/ledgerbol-lab LOAN-CREATION MERCHANT-SHORT > "$work/loan-merch-short.txt"
+    rc_ms=$?
+    ./bin/ledgerbol-lab LOAN-CREATION RESERVE-SHORT > "$work/loan-res-short.txt"
+    rc_rs=$?
     ./bin/ledgerbol-lab LOAN-CREATION BAD-POST >/dev/null 2>&1
     rc_bad=$?
     set -e
+
+    if [ "$rc_ms" -ne 3 ]; then
+        echo "FAIL: MERCHANT-SHORT expected rc=3, got rc=$rc_ms"
+        exit 1
+    fi
+    if [ "$rc_rs" -ne 3 ]; then
+        echo "FAIL: RESERVE-SHORT expected rc=3, got rc=$rc_rs"
+        exit 1
+    fi
     if [ "$rc_bad" -eq 0 ]; then
         echo "FAIL: ledgerbol-lab BAD-POST did not catch unbalanced creation!"
         exit 1
     fi
+
+    ./bin/test-lab-oracle "$work/loan-base.txt" "$work/loan-merch-short.txt" \
+        "$work/loan-res-short.txt" "$work/loan-stress.txt"
+
     ./bin/ledgerbol-lab ILLIQUIDITY BASE >/dev/null
     ./bin/ledgerbol-lab ILLIQUIDITY STRESS >/dev/null
     ./bin/ledgerbol-lab AUDIT-SCOPE >/dev/null
-    echo "PASS: All 3 money-mechanics lab experiments (BASE, STRESS, BAD-POST) verified"
+    echo "PASS: All 3 money-mechanics lab experiments + #9 COBOL oracle verified"
 }
 
 run_wave8_ux_tests() {
@@ -1164,10 +1262,119 @@ print("PASS: CLI JSON & 3270 plain shift receipt bind identical seals (0 ANSI, G
 PYEOF
 }
 
+run_benchmarks() {
+    echo "=== Running Automated Multi-Scale Performance Benchmark Suite (100% Pure COBOL) ==="
+    local work
+    work="$(mktemp -d /tmp/ledgerbol-bench.XXXXXX)"
+    trap 'rm -rf "$work"' RETURN
+
+    python3 - "$ROOT_DIR" "$work" <<'PYEOF'
+import os, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
+
+root, work = sys.argv[1], sys.argv[2]
+
+def run_cmd(cmd, cwd=None):
+    t0 = time.perf_counter()
+    p = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    dt = time.perf_counter() - t0
+    if p.returncode != 0:
+        raise RuntimeError(f"Command {cmd} failed (rc={p.returncode}): {p.stdout} {p.stderr}")
+    return dt, p.stdout
+
+# 1. Pure-COBOL PQ L-LMS-SHA256 benchmark (3 rounds)
+pq_times = [run_cmd([f"{root}/bin/test-pq"])[0] for _ in range(3)]
+pq_times.sort()
+print(f"[BENCH-1] L-LMS-SHA256 test-pq (3 rounds): min={pq_times[0]:.3f}s median={pq_times[1]:.3f}s max={pq_times[2]:.3f}s", flush=True)
+
+# 2. Pure-COBOL Hash primitives (SHA-256, SHA-512, SHA3-512 NIST suites)
+t256 = run_cmd([f"{root}/bin/test-sha256"])[0]
+t512 = run_cmd([f"{root}/bin/test-sha512"])[0]
+t3   = run_cmd([f"{root}/bin/test-sha3-512"])[0]
+print(f"[BENCH-2] NIST hash suites: SHA-256={t256*1000:.1f}ms  SHA-512={t512*1000:.1f}ms  SHA3-512={t3*1000:.1f}ms", flush=True)
+
+# 3. Single-node PC batch close: 200 txns (1 agent) and 1,000 txns (5 agents x 200 txns)
+def setup_node(d):
+    for sub in ["inbox", "master", "schedules", "reports/advice"]:
+        os.makedirs(os.path.join(d, sub), exist_ok=True)
+    run_cmd([f"{root}/bin/ledgerbol-init", "20261201"], cwd=d)
+
+n200 = os.path.join(work, "pc-200")
+setup_node(n200)
+run_cmd([f"{root}/bin/ledgerbol-gen", "BALANCED", "42", "200", "20261202", "1", "inbox"], cwd=n200)
+t_b200, _ = run_cmd([f"{root}/bin/ledgerbol-batch", "20261202"], cwd=n200)
+t_v200, _ = run_cmd([f"{root}/bin/ledgerbol-verify"], cwd=n200)
+met200 = open(os.path.join(n200, "master/metrics.g0001")).read().strip().replace("\n", " | ")
+print(f"[BENCH-3a] PC single-node 200 txns (424 legs): batch={t_b200:.3f}s ({200/t_b200:.0f} txns/s) verify={t_v200:.3f}s", flush=True)
+print(f"           {met200}", flush=True)
+
+def gen_agent_inbox(d, agent, acct, dst_acct, count, date):
+    lines = [f"H|{agent}|1|{date}|{acct}"]
+    for k in range(1, count + 1):
+        lines.append(f"D|BN-{agent[:3]}-{k:05d}|XFR|{acct}|{dst_acct}| |0.01|0|NONE|BENCH TXN {k}")
+    pipe_rel = f"{agent}.pipe"
+    open(os.path.join(d, pipe_rel), "w").write("\n".join(lines) + "\n")
+    run_cmd([f"{root}/bin/ledgerbol-inbox", "BUILD", pipe_rel, f"inbox/{agent}.txn"], cwd=d)
+
+agents_5 = [
+    ("RESEARCHER", 20000001, 20000002),
+    ("CODER",      20000002, 20000003),
+    ("REVIEWER",   20000003, 20000004),
+    ("DESIGNER",   20000004, 20000005),
+    ("OPS",        20000005, 20000001),
+]
+n1000 = os.path.join(work, "pc-1000")
+setup_node(n1000)
+for ag, src_a, dst_a in agents_5:
+    gen_agent_inbox(n1000, ag, src_a, dst_a, 200, "20261202")
+t_b1000, _ = run_cmd([f"{root}/bin/ledgerbol-batch", "20261202"], cwd=n1000)
+t_v1000, _ = run_cmd([f"{root}/bin/ledgerbol-verify"], cwd=n1000)
+met1000 = open(os.path.join(n1000, "master/metrics.g0001")).read().strip().replace("\n", " | ")
+assert "READ=001000|POST=001000" in met1000, f"Expected 1000 posted txns, got: {met1000}"
+print(f"[BENCH-3b] PC single-node 1,000 txns (2,024 legs): batch={t_b1000:.3f}s ({1000/t_b1000:.0f} txns/s) verify={t_v1000:.3f}s", flush=True)
+print(f"           {met1000}", flush=True)
+
+# 4. Massive-scale shared-nothing horizontal sharding: 8 independent COBOL shards in parallel
+#    8 shards x 1,000 txns (5 agents x 200 txns) = 8,000 txns (16,192 double-entry legs) + 8 full verify replays!
+shards = []
+for s in range(1, 9):
+    sd = os.path.join(work, f"shard-{s}")
+    setup_node(sd)
+    for ag, src_a, dst_a in agents_5:
+        gen_agent_inbox(sd, ag, src_a, dst_a, 200, "20261202")
+    shards.append(sd)
+
+def close_shard(sd):
+    dt = run_cmd([f"{root}/bin/ledgerbol-batch", "20261202"], cwd=sd)[0]
+    m = open(os.path.join(sd, "master/metrics.g0001")).read()
+    assert "READ=001000|POST=001000" in m, f"Shard {sd} did not post 1000 txns: {m}"
+    return dt
+
+def verify_shard(sd):
+    return run_cmd([f"{root}/bin/ledgerbol-verify"], cwd=sd)[0]
+
+t0_b = time.perf_counter()
+with ThreadPoolExecutor(max_workers=8) as ex:
+    b_times = list(ex.map(close_shard, shards))
+t_par_b = time.perf_counter() - t0_b
+
+t0_v = time.perf_counter()
+with ThreadPoolExecutor(max_workers=8) as ex:
+    v_times = list(ex.map(verify_shard, shards))
+t_par_v = time.perf_counter() - t0_v
+
+tot_txns = 8 * 1000
+print(f"[BENCH-4] 8-shard parallel clearinghouse ({tot_txns:,} txns, {tot_txns*2:,}+ legs, 8x Merkle+Manifest):", flush=True)
+print(f"          close_wall={t_par_b:.3f}s ({tot_txns/t_par_b:,.0f} txns/s, {tot_txns*2/t_par_b:,.0f} legs/s)  max_shard={max(b_times):.3f}s", flush=True)
+print(f"          verify_wall={t_par_v:.3f}s ({tot_txns/t_par_v:,.0f} txns/s replayed)  max_shard={max(v_times):.3f}s", flush=True)
+print("PASS: All 8 shared-nothing shards closed and independently verified (TB=0.00 on every shard)", flush=True)
+PYEOF
+}
+
 run_tests() {
     test_audit_planted
     run_phosphor_test
-    for bin_test in bin/test-math bin/test-rounding-drift bin/test-sha256 bin/test-negzero bin/test-merkle bin/test-conformance bin/test-pq; do
+    for bin_test in bin/test-math bin/test-rounding-drift bin/test-sha256 bin/test-sha512 bin/test-sha3-512 bin/test-negzero bin/test-merkle bin/test-conformance bin/test-pq; do
         if [ -x "$bin_test" ]; then
             echo "=== Running ${bin_test} ==="
             "./${bin_test}"
@@ -1197,6 +1404,9 @@ build_tests
 if [ "${1:-}" = "test" ]; then
     run_tests
     echo "=== ALL CHECKS PASSED ==="
+elif [ "${1:-}" = "bench" ]; then
+    run_benchmarks
+    echo "=== BENCHMARKS COMPLETE ==="
 elif [ "${1:-}" = "test-v3" ]; then
     run_v3_pq_htlc_tests
     echo "=== V3 CHECKS PASSED ==="

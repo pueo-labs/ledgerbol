@@ -219,6 +219,12 @@ LOAD-IMMUTABLE-SNAPSHOT.
         STOP RUN
     END-IF
     READ CTRL-FILE
+        AT END
+            DISPLAY "MCP FATAL: Empty snapshot control.dat" UPON SYSERR
+            CLOSE CTRL-FILE
+            MOVE 4 TO RETURN-CODE
+            STOP RUN
+    END-READ
     CLOSE CTRL-FILE
 
     MOVE CTRL-GEN-NUM     TO WS-GEN-STR
@@ -293,6 +299,13 @@ LOAD-IMMUTABLE-SNAPSHOT.
         END-READ
     END-PERFORM
     CLOSE MAST-FILE
+
+    IF WS-SIZE-ERR NOT = 0
+        DISPLAY "MCP FATAL: Arithmetic overflow while summing snapshot trial balance"
+            UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        STOP RUN
+    END-IF
 
     MOVE 0 TO WS-EOF WS-REJ-CNT
     OPEN INPUT REJ-FILE
@@ -459,7 +472,11 @@ TOOL-RECON-RECEIPT.
     END-IF
 
     MOVE 0 TO WS-SEL-IDX
-    IF WS-REQ-ACCT NOT = SPACES AND FUNCTION TRIM(WS-REQ-ACCT) IS NUMERIC
+    IF WS-REQ-ACCT NOT = SPACES
+        IF FUNCTION TRIM(WS-REQ-ACCT) IS NOT NUMERIC
+            PERFORM EMIT-ERR-SCOPE
+            EXIT PARAGRAPH
+        END-IF
         PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-ACCT-CNT
             IF MA-ACCT-ID(WS-I) = FUNCTION NUMVAL(FUNCTION TRIM(WS-REQ-ACCT))
                 MOVE WS-I TO WS-SEL-IDX
@@ -483,7 +500,12 @@ TOOL-RECON-RECEIPT.
             END-IF
         END-PERFORM
         IF WS-SEL-IDX = 0
-            MOVE 1 TO WS-SEL-IDX
+            IF WS-PRINCIPAL = "AUDITOR" AND WS-ACCT-CNT > 0
+                MOVE 1 TO WS-SEL-IDX
+            ELSE
+                PERFORM EMIT-ERR-SCOPE
+                EXIT PARAGRAPH
+            END-IF
         END-IF
     END-IF
 
