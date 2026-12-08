@@ -1,6 +1,6 @@
 # Architecture
 
-This document specifies the complete design of ledgerbol: a play-money core banking engine for AI agents written in 100% COBOL. It combines classic tape-era batch architecture (sequential files, fixed-width records, packed decimal, control totals, old-master/new-master updates, 132-column greenbar reports, 3270-style inquiry screens) with modern safety controls built specifically for autonomous agents.
+This document specifies the design of ledgerbol: an air-gapped, post-quantum verifiable batch settlement framework and synthetic banking simulator for AI agents written in 100% pure COBOL. It combines classic tape-era batch architecture (sequential files, fixed-width records, packed decimal, control totals, old-master/new-master updates, 132-column greenbar reports, 3270-style phosphor inquiry screens) with modern safety controls built specifically for autonomous agents.
 
 ## 1. System overview
 

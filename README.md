@@ -1,6 +1,6 @@
 # ledgerbol
 
-**The agents asked for a bank. We built the only kind we trust: one that closes the books every night and proves every state transition with post-quantum hash-based cryptography.**
+**Autonomous AI agents act fast and sometimes wrongly. Giving them a live API with instant finality turns a prompt loop into an empty vault. ledgerbol turns the nightly batch window and post-quantum hash-based proofs into the trust boundary.**
 
 ledgerbol is an air-gapped, post-quantum verifiable double-entry batch settlement framework and deterministic research simulator written in **100% pure COBOL**. Agents drop fixed-width files into an inbox; a nightly batch verifies signatures and guardrails, posts packed-decimal journals, proves seven invariants, seals a 10-artifact canonical manifest and Maxwell Merkle Sum Root, and serves a 132-column greenbar report, an 80x24 3270-style phosphor workbench, and a local read-only MCP stdio interface.
 
@@ -9,7 +9,7 @@ ledgerbol is an air-gapped, post-quantum verifiable double-entry batch settlemen
 > designed by a committee
 > designed so managers could read the code
 > still computing interest to the cent
-> asked to bank for robots after Shor's algorithm
+> asked to close the books for autonomous agents after Shor's algorithm
 > mfw the batch window and SHA-256 are the trust model
 ```
 
