@@ -75,3 +75,27 @@ ledgerbol is built in disciplined, verifiable **waves**. Every wave ships workin
 - `.github/workflows/ci.yml`: GitHub Actions workflow on `ubuntu-latest` that installs/builds GnuCOBOL 3.2 and executes `./build.sh test`.
 
 **Exit:** Full 7-day simulation closes all 7 generations cleanly, `ledgerbol-verify` validates `g0000`..`g0007`, auditor passes, and CI is green on `main`.
+
+## Wave 7: Dynamic account lifecycle, weighted splits, reversals and auditor Rule 7 (complete)
+
+- `tools/audit/ledgerbol-audit.cob`: added Rule 7 (`RULE-SCOPE`) catching nested arithmetic verbs inside `ON SIZE ERROR` plus a 7th planted violation fixture (`bad-scope.cob`), and fixed back-to-back tracked verb classification.
+- `src/ledgerbol-batch.cob`: added `OPN` (dynamic sorted account opening), `LIM` (live policy guardrail updates), `CLS` (safe zero-balance / zero-open-hold closure with `E032`), `SPL` (weighted multi-party exact splits via `MATH-SPLIT`), and `REV` (immutable reversing entries from previous generation journal with `E033` and duplicate/close guards).
+- Updated `ledgerbol-verify` and `ledgerbol-report` to replay and report seamlessly across dynamically opened accounts.
+
+**Exit:** All 5 new opcodes pass positive and adversarial tests; `ledgerbol-verify` proves roll-forward across dynamic account openings.
+
+## Wave 8: Period-end P&L close, inbox packager and CSV exporter (complete)
+
+- `src/ledgerbol-close.cob`: closes temporary Class 4 Revenue and Class 5 Expense accounts into `31000000 Retained Earnings`, preserves SHA-256 chain continuity across closes, and emits a 132-column Income Statement and Post-Closing Balance Sheet (`reports/income-stmt.txt`).
+- `src/ledgerbol-inbox.cob`: pure-COBOL agent inbox packager (`BUILD` from pipe-delimited staging files with automatic control totals and account hash) and pre-flight validator (`CHECK`).
+- `src/ledgerbol-export.cob`: pure-COBOL RFC-4180 CSV exporter (`reports/accounts.csv` and `reports/journal.csv`).
+
+**Exit:** Period-end close zeros all P&L accounts with TB = `0.00`, `ledgerbol-verify` replays across the close, `inbox CHECK` catches corrupted trailers, and CSV exports match closing state.
+
+## Wave 9: 3270 Guardrails/P&L views, 1,000-tie rounding proof and 30-day stress close (complete)
+
+- `src/ledgerbol-inquiry.cob`: added Screen 8 (`G` Agent Policy Guardrails Matrix) and Screen 9 (`I` Live Income Statement / P&L view), verified by scripted PTY walk (`test/test-inquiry.cob`).
+- `test/test-rounding-drift.cob`: empirical 1,000-accrual tie study proving half-even achieves `0.00` drift vs. `+5.00` systematic upward bias under half-away-from-zero.
+- 30-day continuous nightly close + month-end P&L close (`g0000`..`g0031`), all 32 generations independently replayed and proved by `ledgerbol-verify`.
+
+**Exit:** All 37 COBOL files compile with zero warnings, 547+ statements pass all 7 auditor rules, all unit/security/v2/7-day/30-day tests pass locally and in CI, and `v2.0.0` is released.

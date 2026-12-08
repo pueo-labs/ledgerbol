@@ -133,7 +133,12 @@ Where `ACCT-HASH = SUM(DR-ACCT + CR-ACCT)` over all `D` records in the file.
 | `APR` | `OPERATOR` only | Approves a pending HITL item (`TXN-REF` = pending ID) and posts it in the current batch. |
 | `REJ` | `OPERATOR` only | Denies a pending HITL item (`TXN-REF` = pending ID). |
 | `FRZ` | `OPERATOR` only | Freezes `DR-ACCT` (`MAST-STATUS = F`; rejects future debits, still receives credits and interest). |
-| `UFR` | `OPERATOR` only | Unfreezes `DR-ACCT` (`MAST-STATUS = A`). |
+| `UFR` | `OPERATOR` only | Unfreezes `DR-ACCT` (`MAST-STATUS = A`; blocked on closed accounts). |
+| `OPN` | `OPERATOR` only | Opens a new agent account (`20000001`-`21999999`) inserted in strictly sorted order with configured limits. |
+| `LIM` | `OPERATOR` only | Dynamically updates `TXN`, `DAY`, `HITL`, or `CRDT` limit on `DR-ACCT` (selected by `FEE-CODE`). |
+| `CLS` | `OPERATOR` only | Safely closes an agent account (`MAST-STATUS = C`) only when balance is `0.00` and zero open holds exist (`E032` otherwise). |
+| `SPL` | Account owner or `OPERATOR` | Weighted multi-party exact split (`DC-FLAG = D` total + `C` recipients with integer weights) computed via `MATH-SPLIT` largest-remainder method. |
+| `REV` | `OPERATOR` only | Immutable reversing entry offsetting all legs of a prior-generation `TXN-REF` (rejects missing `E033`, duplicate `E021`, or `CLSE` rows). |
 
 ### 4.5 Auxiliary generation files
 
@@ -174,6 +179,8 @@ Where `ACCT-HASH = SUM(DR-ACCT + CR-ACCT)` over all `D` records in the file.
 | `E022` | Record | Unauthorized escrow capture or release |
 | `E030` | Record | Pending HITL approval ID not found or not pending |
 | `E031` | Record | Operator-only code submitted by non-operator |
+| `E032` | Record | Account cannot be closed (system account, non-zero balance, or active escrow holds) |
+| `E033` | Record | Reversal target `TXN-REF` not found in previous generation journal |
 | `H001` | Record | Exceeds `MAST-HITL-LIMIT`; routed to pending approval queue |
 | `F099` | Batch | `ON SIZE ERROR` or invariant failure; batch aborted |
 
@@ -218,18 +225,23 @@ Screens:
 5. **Escrow Holds & Pending HITL Queue**
 6. **Reject Register Browser**
 7. **Help & Reason Code Reference**
+8. **Agent Policy Guardrails Matrix (`G`)** (per-account TXN/DAILY/HITL/CREDIT limits & status)
+9. **Live Income Statement / P&L View (`I`)** (Class 4 Revenue, Class 5 Expense, Net Income)
 
 ## 9. Program inventory (100% COBOL)
 
 | Program | Path | Role |
 |---|---|---|
-| `ledgerbol-audit` | `tools/audit/ledgerbol-audit.cob` | Static COBOL language-rule auditor |
+| `ledgerbol-audit` | `tools/audit/ledgerbol-audit.cob` | Static 7-rule COBOL language and math auditor |
 | `math-interest` | `src/lib/math-interest.cob` | Exact integer quotient/remainder daily interest subprogram |
 | `math-split` | `src/lib/math-split.cob` | Largest-remainder fee/payment splitter subprogram |
 | `math-fee` | `src/lib/math-fee.cob` | Flat + basis-point single-rounded fee subprogram |
 | `sha256` | `src/lib/sha256.cob` | Pure-COBOL FIPS 180-4 SHA-256 subprogram |
 | `ledgerbol-init` | `src/ledgerbol-init.cob` | Genesis master (`g0000`), COA and agent initializer |
+| `ledgerbol-inbox` | `src/ledgerbol-inbox.cob` | Agent inbox packager (`BUILD`) and pre-flight validator (`CHECK`) |
 | `ledgerbol-batch` | `src/ledgerbol-batch.cob` | Nightly batch posting, guardrails, schedules, invariants, sealing |
+| `ledgerbol-close` | `src/ledgerbol-close.cob` | Period-end P&L close into Retained Earnings + 132-col Income Statement |
 | `ledgerbol-report` | `src/ledgerbol-report.cob` | 132-column greenbar audit report generator |
+| `ledgerbol-export` | `src/ledgerbol-export.cob` | RFC-4180 CSV exporter (`accounts.csv`, `journal.csv`) |
 | `ledgerbol-verify` | `src/ledgerbol-verify.cob` | Genesis-to-tip chain and invariant replay verifier |
-| `ledgerbol-inquiry` | `src/ledgerbol-inquiry.cob` | 3270-style phosphor green/amber inquiry terminal |
+| `ledgerbol-inquiry` | `src/ledgerbol-inquiry.cob` | 3270-style phosphor green/amber inquiry terminal (9 screens) |

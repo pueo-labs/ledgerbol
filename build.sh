@@ -44,7 +44,7 @@ run_audit() {
 }
 
 test_audit_planted() {
-    echo "=== Testing auditor against 6 planted violations ==="
+    echo "=== Testing auditor against 7 planted violations ==="
     local bad_files=(
         "test/data/audit-bad/bad-ext.c:RULE-EXT"
         "test/data/audit-bad/bad-call.cob:RULE-CALL"
@@ -52,6 +52,7 @@ test_audit_planted() {
         "test/data/audit-bad/bad-indexed.cob:RULE-INDEXED"
         "test/data/audit-bad/bad-round.cob:RULE-ROUND"
         "test/data/audit-bad/bad-size.cob:RULE-SIZE"
+        "test/data/audit-bad/bad-scope.cob:RULE-SCOPE"
     )
     local entry file rule out rc
     for entry in "${bad_files[@]}"; do
@@ -222,7 +223,7 @@ proc = subprocess.Popen(
 )
 os.close(slave_fd)
 
-cmds = [b"A\r", b"20000001\r", b"T\r", b"E\r", b"R\r", b"C\r", b"Q\r"]
+cmds = [b"A\r", b"20000001\r", b"T\r", b"E\r", b"R\r", b"G\r", b"I\r", b"C\r", b"Q\r"]
 chunks = []
 
 def drain(wait_s=0.18):
@@ -328,10 +329,127 @@ run_security_tests() {
     )
 }
 
+run_v2_tests() {
+    if [ ! -x bin/ledgerbol-inbox ] || [ ! -x bin/ledgerbol-close ] || [ ! -x bin/ledgerbol-export ] || [ ! -x bin/test-v2-assert ]; then
+        return 0
+    fi
+    echo "=== Running v2.0 feature tests (OPN/LIM/CLS/SPL/REV, inbox BUILD/CHECK, period close, CSV export) ==="
+    local work=".agents/v2-run"
+    rm -rf "$work"
+    mkdir -p "$work/inbox" "$work/master" "$work/schedules" "$work/reports/advice"
+    (
+        cd "$work"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201
+
+        # Build Day 1 OPERATOR inbox via ledgerbol-inbox BUILD:
+        #   OPN 20000008 (AUDITOR), LIM 20000001 TXN=600.00, CLS 20000007 (non-zero -> must fail E032!)
+        cat > op1.pipe <<'EOF'
+# Operator Day 1 batch
+H|OPERATOR|1|20261202|12000000
+D|OPN-AUD-01|OPN|20000008|20000008| |400.00|0|NONE|AUDITOR     AUDITOR OPERATING       OPER000001000000050000000300
+D|LIM-R-0001|LIM|20000001|20000001| |600.00|0|TXN |RAISE RESEARCHER TXN CAP TO 600
+D|CLS-BAD-01|CLS|20000007|20000007| |0.00|0|NONE|ATTEMPT CLOSE NON-ZERO ACCOUNT
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD op1.pipe inbox/OPERATOR.txn
+        "$ROOT_DIR/bin/ledgerbol-inbox" CHECK inbox/OPERATOR.txn
+
+        # Build Day 1 RESEARCHER inbox: valid 3-way weighted SPL ($10.00 across 20000002, 20000003, 20000008 weights 50/30/20)
+        cat > res1.pipe <<'EOF'
+H|RESEARCHER|1|20261202|20000001
+D|SPL-R-0001|SPL|20000001|20000002|D|10.00|0|NONE|WEIGHTED BOUNTY SPLIT TO 3 AGENTS
+D|SPL-R-0001|SPL|20000001|20000002|C|0.00|50|NONE|CODER 50 PCT SHARE
+D|SPL-R-0001|SPL|20000001|20000003|C|0.00|30|NONE|REVIEWER 30 PCT SHARE
+D|SPL-R-0001|SPL|20000001|20000008|C|0.00|20|NONE|AUDITOR 20 PCT SHARE
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD res1.pipe inbox/RESEARCHER.txn
+        "$ROOT_DIR/bin/ledgerbol-inbox" CHECK inbox/RESEARCHER.txn
+
+        # Build Day 1 ROGUE-BOT inbox: adversarial non-op OPN (E031) & over-limit SPL (E018)
+        cat > rog1.pipe <<'EOF'
+H|ROGUE-BOT|1|20261202|20000007
+D|ATK-OPN-01|OPN|20000099|20000099| |500.00|0|NONE|EVIL        EVIL ACCT               OPER
+D|ATK-SPL-01|SPL|20000007|20000006|D|600.00|0|NONE|OVER LIMIT SPLIT ATTEMPT
+D|ATK-SPL-01|SPL|20000007|20000006|C|0.00|100|NONE|RECEIVER
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD rog1.pipe inbox/ROGUE-BOT.txn
+
+        # Also prove ledgerbol-inbox CHECK catches a corrupted trailer
+        sed 's/^T000003/T000099/' inbox/ROGUE-BOT.txn > bad-check.txn
+        set +e
+        "$ROOT_DIR/bin/ledgerbol-inbox" CHECK bad-check.txn >/dev/null 2>&1
+        rc_chk=$?
+        set -e
+        if [ "$rc_chk" -eq 0 ]; then
+            echo "FAIL: ledgerbol-inbox CHECK did not catch bad trailer"
+            exit 1
+        fi
+        echo "PASS: ledgerbol-inbox CHECK caught corrupted trailer (rc=$rc_chk)"
+
+        # Run Day 1 batch -> g0001
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202
+        "$ROOT_DIR/bin/test-v2-assert" PHASE1
+
+        # Day 2: OPERATOR reverses SPL-R-0001 via REV (returning 20000008 to 0.00!)
+        # then safely closes 20000008 via CLS, and RESEARCHER attempts transfer to closed 20000008 (E012!)
+        rm -f inbox/*.txn
+        cat > op2.pipe <<'EOF'
+H|OPERATOR|2|20261203|12000000
+D|SPL-R-0001|REV|20000001|20000008| |0.00|0|NONE|REVERSE DAY 1 SPLIT BEFORE CLOSING AUDITOR
+D|CLS-AUD-01|CLS|20000008|20000008| |0.00|0|NONE|CLOSE ZERO-BALANCE AUDITOR ACCOUNT
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD op2.pipe inbox/OPERATOR.txn
+
+        cat > res2.pipe <<'EOF'
+H|RESEARCHER|2|20261203|20000001
+D|XFR-CLSD-1|XFR|20000001|20000008| |5.00|0|STD |ATTEMPT PAY CLOSED ACCOUNT (EXPECT E012)
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD res2.pipe inbox/RESEARCHER.txn
+
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261203
+        "$ROOT_DIR/bin/test-v2-assert" PHASE2
+
+        # Period-end financial close -> g0003 (zeroes Class 4 & 5 into 31000000 Retained Earnings)
+        "$ROOT_DIR/bin/ledgerbol-close" 20261203
+        "$ROOT_DIR/bin/ledgerbol-report"
+        "$ROOT_DIR/bin/ledgerbol-export"
+        "$ROOT_DIR/bin/ledgerbol-verify"
+        "$ROOT_DIR/bin/test-v2-assert" CLOSE
+    )
+}
+
+run_sim_30day() {
+    if [ ! -x bin/sim-7day-gen ] || [ ! -x bin/ledgerbol-close ] || [ ! -x bin/ledgerbol-verify ]; then
+        return 0
+    fi
+    echo "=== Running 30-day continuous close + month-end P&L close stress proof (g0000..g0031) ==="
+    local work=".agents/sim30-run"
+    rm -rf "$work"
+    mkdir -p "$work/inbox" "$work/master" "$work/schedules" "$work/reports/advice"
+    (
+        cd "$work"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261130
+        local day_num=1
+        while [ "$day_num" -le 30 ]; do
+            rm -f inbox/*.txn
+            # Every 3rd day submit an active agent transfer built with ledgerbol-inbox
+            if [ $((day_num % 3)) -eq 0 ]; then
+                printf 'H|RESEARCHER|%d|202612%02d|20000001\nD|M30-%06d|XFR|20000001|20000002| |12.34|0|STD |30-DAY SIM DAY %d\n' \
+                    "$day_num" "$day_num" "$day_num" "$day_num" > r30.pipe
+                "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r30.pipe inbox/RESEARCHER.txn >/dev/null
+            fi
+            "$ROOT_DIR/bin/ledgerbol-batch" "$(printf '202612%02d' "$day_num")" >/dev/null
+            day_num=$((day_num + 1))
+        done
+        "$ROOT_DIR/bin/ledgerbol-close" 20261230
+        "$ROOT_DIR/bin/ledgerbol-verify" | tail -n 5
+        echo "PASS: 30-day continuous close + month-end P&L close proved across g0000..g0031"
+    )
+}
+
 run_tests() {
     test_audit_planted
     run_phosphor_test
-    for bin_test in bin/test-math bin/test-sha256 bin/test-negzero; do
+    for bin_test in bin/test-math bin/test-rounding-drift bin/test-sha256 bin/test-negzero; do
         if [ -x "$bin_test" ]; then
             echo "=== Running ${bin_test} ==="
             "./${bin_test}"
@@ -339,7 +457,9 @@ run_tests() {
     done
     run_batch_tests
     run_security_tests
+    run_v2_tests
     run_sim_7day
+    run_sim_30day
 }
 
 build_audit

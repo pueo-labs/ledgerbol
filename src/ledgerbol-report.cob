@@ -260,7 +260,7 @@ LOAD-REPORT-DATA.
                 MOVE CM-TIER         TO RA-TIER(WS-ACCT-CNT)
                 MOVE CM-STATUS       TO RA-STATUS(WS-ACCT-CNT)
                 MOVE CM-BALANCE      TO RA-MNY-CLOSE-BAL(WS-ACCT-CNT)
-                MOVE CM-BALANCE      TO RA-MNY-OPEN-BAL(WS-ACCT-CNT)
+                MOVE 0               TO RA-MNY-OPEN-BAL(WS-ACCT-CNT)
                 MOVE 0               TO RA-MNY-DEBIT(WS-ACCT-CNT)
                 MOVE 0               TO RA-MNY-CREDIT(WS-ACCT-CNT)
                 MOVE CM-CREDIT-LIMIT TO RA-MNY-CR-LIMIT(WS-ACCT-CNT)
@@ -270,18 +270,20 @@ LOAD-REPORT-DATA.
     END-PERFORM
     CLOSE CURR-MAST-FILE
 
-    *> Load opening master balances
+    *> Load opening master balances by matching PM-ACCT-ID (handles newly opened accts)
     OPEN INPUT PREV-MAST-FILE
     IF WS-FSTAT = "00"
-        MOVE 0 TO WS-EOF WS-I
+        MOVE 0 TO WS-EOF
         PERFORM UNTIL WS-EOF = 1
             READ PREV-MAST-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    ADD 1 TO WS-I
-                    IF WS-I <= WS-ACCT-CNT AND PM-ACCT-ID = RA-ACCT-ID(WS-I)
-                        MOVE PM-BALANCE TO RA-MNY-OPEN-BAL(WS-I)
-                    END-IF
+                    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-ACCT-CNT
+                        IF RA-ACCT-ID(WS-I) = PM-ACCT-ID
+                            MOVE PM-BALANCE TO RA-MNY-OPEN-BAL(WS-I)
+                            EXIT PERFORM
+                        END-IF
+                    END-PERFORM
             END-READ
         END-PERFORM
         CLOSE PREV-MAST-FILE
@@ -624,10 +626,14 @@ PRINT-SECTION-4-AGENT-STATEMENTS.
             MOVE RA-MNY-CR-LIMIT(WS-I)  TO WS-MNY-FMT-IN
             PERFORM FORMAT-MONEY
             MOVE WS-FMT-OUT TO WS-F3
-            SUBTRACT RA-MNY-CLOSE-BAL(WS-I) FROM RA-MNY-CR-LIMIT(WS-I)
-                GIVING WS-MNY-AVAIL
-                ON SIZE ERROR MOVE 0 TO WS-MNY-AVAIL
-            END-SUBTRACT
+            IF RA-STATUS(WS-I) = "A"
+                SUBTRACT RA-MNY-CLOSE-BAL(WS-I) FROM RA-MNY-CR-LIMIT(WS-I)
+                    GIVING WS-MNY-AVAIL
+                    ON SIZE ERROR MOVE 0 TO WS-MNY-AVAIL
+                END-SUBTRACT
+            ELSE
+                MOVE 0 TO WS-MNY-AVAIL
+            END-IF
             MOVE WS-MNY-AVAIL TO WS-MNY-FMT-IN
             PERFORM FORMAT-MONEY
             MOVE WS-FMT-OUT TO WS-F4

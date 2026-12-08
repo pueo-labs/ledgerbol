@@ -32,6 +32,9 @@ FILE-CONTROL.
     SELECT OLD-PEND-FILE ASSIGN TO WS-OLD-PEND-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
+    SELECT PREV-JRN-FILE ASSIGN TO WS-PREV-JRN-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
     SELECT NEW-PEND-FILE ASSIGN TO WS-NEW-PEND-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
@@ -83,6 +86,9 @@ FD  NEW-HOLD-FILE.
 
 FD  OLD-PEND-FILE.
 01  FD-OLD-PEND-REC           PIC X(128).
+
+FD  PREV-JRN-FILE.
+01  FD-PREV-JRN-REC           PIC X(160).
 
 FD  NEW-PEND-FILE.
 01  FD-NEW-PEND-REC           PIC X(128).
@@ -160,6 +166,7 @@ COPY "sched-rec.cpy".
 01  WS-OLD-HOLD-PATH          PIC X(64) VALUE SPACES.
 01  WS-NEW-HOLD-PATH          PIC X(64) VALUE SPACES.
 01  WS-OLD-PEND-PATH          PIC X(64) VALUE SPACES.
+01  WS-PREV-JRN-PATH          PIC X(64) VALUE SPACES.
 01  WS-NEW-PEND-PATH          PIC X(64) VALUE SPACES.
 01  WS-JRN-UNSORT-PATH        PIC X(64) VALUE "master/jrn-unsorted.tmp".
 01  WS-NEW-JRN-PATH           PIC X(64) VALUE SPACES.
@@ -367,6 +374,28 @@ COPY "sched-rec.cpy".
 01  WS-MNY-CMP-DR-TOT         PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-CMP-BAD                PIC 9 VALUE 0.
 01  WS-CMP-DUP                PIC 9 VALUE 0.
+01  WS-OPN-POS                PIC 9(4) COMP-5 VALUE 0.
+01  WS-SHIFT-IDX              PIC 9(4) COMP-5 VALUE 0.
+01  WS-CLS-OPEN-HLD           PIC 9 VALUE 0.
+01  WS-SPL-DR-CNT             PIC 9(2) COMP-5 VALUE 0.
+01  WS-SPL-DR-ROW             PIC 9(4) COMP-5 VALUE 0.
+01  WS-SPL-MNY-TOT            PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-SPL-CR-CNT             PIC 9(2) COMP-5 VALUE 0.
+01  WS-SPL-BAD                PIC 9 VALUE 0.
+01  WS-REV-CNT                PIC 9(4) COMP-5 VALUE 0.
+01  WS-REV-BAD                PIC 9 VALUE 0.
+01  WS-REV-EOF                PIC 9 VALUE 0.
+01  WS-REV-SEEN-CNT           PIC 9(3) COMP-5 VALUE 0.
+01  WS-REV-SEEN-REF           PIC X(12) OCCURS 64 TIMES.
+01  WS-REV-TBL.
+    05 WS-REV-ITEM OCCURS 64 TIMES.
+       10 WRV-ACCT            PIC 9(8).
+       10 WRV-COUNTER         PIC 9(8).
+       10 WRV-SIGN            PIC X(1).
+       10 WRV-MNY-AMT         PIC S9(13)V99 COMP-3.
+       10 WRV-MEMO            PIC X(79).
+01  WS-OPN-NUM-TMP            PIC 9(8) VALUE 0.
+01  WS-MNY-OPN-TMP            PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-CMP-REF                PIC X(12) VALUE SPACES.
 01  WS-FEE-IDX                PIC 9(3) COMP-5 VALUE 0.
 01  WS-MATH-ERR               PIC 9 VALUE 0.
@@ -516,10 +545,11 @@ LOAD-CONTROL-AND-VERIFY-OPENING.
     END-IF
 
     MOVE WS-PREV-GEN TO WS-PREV-GEN-STR
-    MOVE SPACES TO WS-OLD-MAST-PATH WS-OLD-HOLD-PATH WS-OLD-PEND-PATH
-    STRING "master/master.g" WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-MAST-PATH
-    STRING "master/holds.g"  WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-HOLD-PATH
+    MOVE SPACES TO WS-OLD-MAST-PATH WS-OLD-HOLD-PATH WS-OLD-PEND-PATH WS-PREV-JRN-PATH
+    STRING "master/master.g"  WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-MAST-PATH
+    STRING "master/holds.g"   WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-HOLD-PATH
     STRING "master/pending.g" WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-PEND-PATH
+    STRING "master/journal.g" WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-PREV-JRN-PATH
 
     *> Invariant 6: Verify opening master SHA-256 matches control.dat
     MOVE "F" TO WS-SHA-MODE
@@ -1013,6 +1043,16 @@ POST-STAGED-DETAILS.
                     PERFORM HANDLE-FRZ-UFR
                 WHEN "UFR"
                     PERFORM HANDLE-FRZ-UFR
+                WHEN "OPN"
+                    PERFORM HANDLE-OPN
+                WHEN "LIM"
+                    PERFORM HANDLE-LIM
+                WHEN "CLS"
+                    PERFORM HANDLE-CLS
+                WHEN "SPL"
+                    PERFORM HANDLE-SPL-GROUP
+                WHEN "REV"
+                    PERFORM HANDLE-REV
                 WHEN OTHER
                     MOVE 1 TO WSG-DONE(WS-I)
                     ADD 1 TO WS-RECS-REJECTED
@@ -1740,9 +1780,478 @@ HANDLE-FRZ-UFR.
         EXIT PARAGRAPH
     END-IF
     IF WSG-TXN-CODE(WS-I) = "FRZ"
+        IF WA-STATUS(WS-FIND-IDX) = "C"
+            ADD 1 TO WS-RECS-REJECTED
+            MOVE "E012" TO WS-REJ-CODE-W
+            MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+            MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+            MOVE "Cannot freeze a closed account" TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+            EXIT PARAGRAPH
+        END-IF
         MOVE "F" TO WA-STATUS(WS-FIND-IDX)
     ELSE
+        IF WA-STATUS(WS-FIND-IDX) = "C"
+            ADD 1 TO WS-RECS-REJECTED
+            MOVE "E012" TO WS-REJ-CODE-W
+            MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+            MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+            MOVE "Cannot unfreeze a closed account" TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+            EXIT PARAGRAPH
+        END-IF
         MOVE "A" TO WA-STATUS(WS-FIND-IDX)
+    END-IF
+    ADD 1 TO WS-RECS-POSTED
+    .
+
+HANDLE-OPN.
+    *> OPERATOR-only dynamic account opening (20xxxxxx operating or 21xxxxxx reserve).
+    *> Inserts into WS-ACCT-TBL in strictly ascending WA-ACCT-ID order.
+    MOVE 1 TO WSG-DONE(WS-I)
+    IF WS-CUR-AGENT NOT = "OPERATOR"
+        PERFORM REJECT-CURR-E031
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-ACCT-CNT >= 256
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E021" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Account master at 256-account capacity" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+    IF WSG-DR-ACCT(WS-I) < 20000001 OR WSG-DR-ACCT(WS-I) > 21999999
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E008" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "New agent account must be in 20000001..21999999 range" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+    MOVE WSG-DR-ACCT(WS-I) TO WS-FIND-ACCT
+    PERFORM FIND-ACCOUNT
+    IF WS-FIND-IDX > 0
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E021" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Account ID already exists" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+    IF FUNCTION TRIM(WSG-MEMO(WS-I)(1:12)) = SPACES
+        OR FUNCTION TRIM(WSG-MEMO(WS-I)(1:12)) = "SYSTEM"
+        OR FUNCTION TRIM(WSG-MEMO(WS-I)(1:12)) = "OPERATOR"
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E008" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Invalid agent ID for OPN account" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
+    *> Find sorted insertion index WS-OPN-POS
+    COMPUTE WS-OPN-POS = WS-ACCT-CNT + 1
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-ACCT-CNT
+        IF WA-ACCT-ID(WS-J) > WSG-DR-ACCT(WS-I)
+            MOVE WS-J TO WS-OPN-POS
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+
+    *> Shift entries >= WS-OPN-POS up by 1
+    PERFORM VARYING WS-SHIFT-IDX FROM WS-ACCT-CNT BY -1
+            UNTIL WS-SHIFT-IDX < WS-OPN-POS
+        MOVE WS-ACCT-ITEM(WS-SHIFT-IDX) TO WS-ACCT-ITEM(WS-SHIFT-IDX + 1)
+    END-PERFORM
+    ADD 1 TO WS-ACCT-CNT
+
+    *> Adjust cached indices shifted by insertion
+    IF WS-ESC-IDX >= WS-OPN-POS
+        ADD 1 TO WS-ESC-IDX
+    END-IF
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-AGENT-CNT
+        IF WAGT-PRIM-IDX(WS-J) >= WS-OPN-POS
+            ADD 1 TO WAGT-PRIM-IDX(WS-J)
+        END-IF
+    END-PERFORM
+    IF WS-CUR-PRIM-IDX >= WS-OPN-POS
+        ADD 1 TO WS-CUR-PRIM-IDX
+    END-IF
+
+    INITIALIZE WS-ACCT-ITEM(WS-OPN-POS)
+    MOVE WSG-DR-ACCT(WS-I)        TO WA-ACCT-ID(WS-OPN-POS)
+    MOVE WSG-MEMO(WS-I)(1:12)     TO WA-AGENT-ID(WS-OPN-POS)
+    MOVE WSG-MEMO(WS-I)(13:24)    TO WA-ACCT-NAME(WS-OPN-POS)
+    MOVE 2                        TO WA-CLASS(WS-OPN-POS)
+    IF WSG-MEMO(WS-I)(37:4) = "RSRV"
+        MOVE "RSRV" TO WA-TIER(WS-OPN-POS)
+    ELSE
+        MOVE "OPER" TO WA-TIER(WS-OPN-POS)
+    END-IF
+    MOVE "A"                      TO WA-STATUS(WS-OPN-POS)
+    MOVE 0                        TO WA-MNY-OPEN-BAL(WS-OPN-POS)
+                                     WA-MNY-WORK-BAL(WS-OPN-POS)
+                                     WA-MNY-CLOSE-BAL(WS-OPN-POS)
+                                     WA-MNY-DAILY-DEBIT(WS-OPN-POS)
+                                     WA-MNY-POST-NET(WS-OPN-POS)
+    MOVE WSG-MNY-AMT(WS-I)        TO WA-MNY-TXN-LIMIT(WS-OPN-POS)
+    *> Parse optional whole-dollar credit/daily/HITL limits from memo(41..64)
+    MOVE 0 TO WA-MNY-CREDIT-LIMIT(WS-OPN-POS)
+              WA-MNY-DAILY-LIMIT(WS-OPN-POS)
+              WA-MNY-HITL-LIMIT(WS-OPN-POS)
+    IF WSG-MEMO(WS-I)(41:8) IS NUMERIC
+        MOVE WSG-MEMO(WS-I)(41:8) TO WS-OPN-NUM-TMP
+        MOVE WS-OPN-NUM-TMP       TO WA-MNY-CREDIT-LIMIT(WS-OPN-POS)
+    END-IF
+    IF WSG-MEMO(WS-I)(49:8) IS NUMERIC
+        MOVE WSG-MEMO(WS-I)(49:8) TO WS-OPN-NUM-TMP
+        MOVE WS-OPN-NUM-TMP       TO WA-MNY-DAILY-LIMIT(WS-OPN-POS)
+    END-IF
+    IF WSG-MEMO(WS-I)(57:8) IS NUMERIC
+        MOVE WSG-MEMO(WS-I)(57:8) TO WS-OPN-NUM-TMP
+        MOVE WS-OPN-NUM-TMP       TO WA-MNY-HITL-LIMIT(WS-OPN-POS)
+    END-IF
+    MOVE 0                        TO WA-LAST-SEQ(WS-OPN-POS)
+                                     WA-NEW-SEQ(WS-OPN-POS)
+                                     WA-POST-COUNT(WS-OPN-POS)
+    MOVE WS-BUS-DATE              TO WA-OPEN-DATE(WS-OPN-POS)
+                                     WA-LAST-POST-DATE(WS-OPN-POS)
+    ADD 1 TO WS-RECS-POSTED
+    .
+
+HANDLE-LIM.
+    *> OPERATOR-only dynamic guardrail update (FEE-CODE = TXN / DAY / HITL / CRDT)
+    MOVE 1 TO WSG-DONE(WS-I)
+    IF WS-CUR-AGENT NOT = "OPERATOR"
+        PERFORM REJECT-CURR-E031
+        EXIT PARAGRAPH
+    END-IF
+    MOVE WSG-DR-ACCT(WS-I) TO WS-FIND-ACCT
+    PERFORM FIND-ACCOUNT
+    IF WS-FIND-IDX = 0
+        PERFORM REJECT-CURR-E010
+        EXIT PARAGRAPH
+    END-IF
+    EVALUATE FUNCTION TRIM(WSG-FEE-CODE(WS-I))
+        WHEN "TXN"
+            MOVE WSG-MNY-AMT(WS-I) TO WA-MNY-TXN-LIMIT(WS-FIND-IDX)
+        WHEN "DAY"
+            MOVE WSG-MNY-AMT(WS-I) TO WA-MNY-DAILY-LIMIT(WS-FIND-IDX)
+        WHEN "HITL"
+            MOVE WSG-MNY-AMT(WS-I) TO WA-MNY-HITL-LIMIT(WS-FIND-IDX)
+        WHEN "CRDT"
+            MOVE WSG-MNY-AMT(WS-I) TO WA-MNY-CREDIT-LIMIT(WS-FIND-IDX)
+        WHEN OTHER
+            ADD 1 TO WS-RECS-REJECTED
+            MOVE "E008" TO WS-REJ-CODE-W
+            MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+            MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+            MOVE "Invalid LIM policy selector (expected TXN, DAY, HITL, or CRDT)"
+                TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+            EXIT PARAGRAPH
+    END-EVALUATE
+    ADD 1 TO WS-RECS-POSTED
+    .
+
+HANDLE-CLS.
+    *> OPERATOR-only safe account closure: requires balance = 0.00 & 0 open holds.
+    MOVE 1 TO WSG-DONE(WS-I)
+    IF WS-CUR-AGENT NOT = "OPERATOR"
+        PERFORM REJECT-CURR-E031
+        EXIT PARAGRAPH
+    END-IF
+    MOVE WSG-DR-ACCT(WS-I) TO WS-FIND-ACCT
+    PERFORM FIND-ACCOUNT
+    IF WS-FIND-IDX = 0
+        PERFORM REJECT-CURR-E010
+        EXIT PARAGRAPH
+    END-IF
+    IF WA-AGENT-ID(WS-FIND-IDX) = "SYSTEM"
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E032" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "System accounts cannot be closed" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+    IF WA-MNY-WORK-BAL(WS-FIND-IDX) NOT = 0
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E032" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Cannot close account with non-zero balance" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-CLS-OPEN-HLD
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-HOLD-CNT
+        IF WH-STATUS(WS-J) = "O"
+            AND (WH-PAYER-ACCT(WS-J) = WSG-DR-ACCT(WS-I)
+              OR WH-PAYEE-ACCT(WS-J) = WSG-DR-ACCT(WS-I))
+            MOVE 1 TO WS-CLS-OPEN-HLD
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-CLS-OPEN-HLD = 1
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E032" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Cannot close account with active open escrow holds" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+    MOVE "C" TO WA-STATUS(WS-FIND-IDX)
+    ADD 1 TO WS-RECS-POSTED
+    .
+
+HANDLE-SPL-GROUP.
+    *> Weighted multi-party exact split using Largest-Remainder (MATH-SPLIT).
+    *> One DC-FLAG='D' row specifies payer DR-ACCT and total AMOUNT;
+    *> 1..15 DC-FLAG='C' rows specify CR-ACCT and integer weight in EXPIRY-DATE.
+    MOVE WSG-TXN-REF(WS-I) TO WS-CMP-REF
+    MOVE 0 TO WS-SPL-DR-CNT WS-SPL-DR-ROW WS-SPL-MNY-TOT WS-SPL-CR-CNT WS-SPL-BAD
+    MOVE 0 TO WS-DR-IDX
+
+    PERFORM VARYING WS-J FROM WS-I BY 1 UNTIL WS-J > WS-STG-CNT
+        IF WSG-DONE(WS-J) = 0
+            AND WSG-TXN-CODE(WS-J) = "SPL"
+            AND WSG-TXN-REF(WS-J) = WS-CMP-REF
+            EVALUATE WSG-DC-FLAG(WS-J)
+                WHEN "D"
+                    ADD 1 TO WS-SPL-DR-CNT
+                    MOVE WS-J TO WS-SPL-DR-ROW
+                    MOVE WSG-MNY-AMT(WS-J) TO WS-SPL-MNY-TOT
+                    IF WSG-MNY-AMT(WS-J) <= 0
+                        MOVE 1 TO WS-SPL-BAD
+                    END-IF
+                    MOVE WSG-DR-ACCT(WS-J) TO WS-FIND-ACCT
+                    PERFORM FIND-ACCOUNT
+                    MOVE WS-FIND-IDX TO WS-DR-IDX
+                    IF WS-DR-IDX = 0
+                        MOVE 1 TO WS-SPL-BAD
+                    ELSE
+                        IF WA-STATUS(WS-DR-IDX) NOT = "A"
+                            MOVE 1 TO WS-SPL-BAD
+                        END-IF
+                        IF WS-CUR-AGENT NOT = "OPERATOR"
+                            AND WA-AGENT-ID(WS-DR-IDX) NOT = WS-CUR-AGENT
+                            MOVE 1 TO WS-SPL-BAD
+                        END-IF
+                    END-IF
+                WHEN "C"
+                    IF WS-SPL-CR-CNT >= 16 OR WSG-EXPIRY-DATE(WS-J) = 0
+                        MOVE 1 TO WS-SPL-BAD
+                    ELSE
+                        MOVE WSG-CR-ACCT(WS-J) TO WS-FIND-ACCT
+                        PERFORM FIND-ACCOUNT
+                        IF WS-FIND-IDX = 0
+                            MOVE 1 TO WS-SPL-BAD
+                        ELSE
+                            IF WA-STATUS(WS-FIND-IDX) NOT = "A"
+                                AND WA-STATUS(WS-FIND-IDX) NOT = "F"
+                                MOVE 1 TO WS-SPL-BAD
+                            END-IF
+                        END-IF
+                        ADD 1 TO WS-SPL-CR-CNT
+                        MOVE WSG-CR-ACCT(WS-J)     TO WS-SP-ACCT(WS-SPL-CR-CNT)
+                        MOVE WSG-EXPIRY-DATE(WS-J) TO WS-SP-WT(WS-SPL-CR-CNT)
+                        MOVE 0                     TO WS-SP-MNY-SHARE(WS-SPL-CR-CNT)
+                    END-IF
+                WHEN OTHER
+                    MOVE 1 TO WS-SPL-BAD
+            END-EVALUATE
+        END-IF
+    END-PERFORM
+
+    IF WS-SPL-DR-CNT NOT = 1 OR WS-SPL-CR-CNT = 0 OR WS-DR-IDX = 0
+        MOVE 1 TO WS-SPL-BAD
+    END-IF
+
+    *> Enforce single-txn, HITL, daily velocity, and credit limits on payer
+    IF WS-SPL-BAD = 0 AND WS-CUR-AGENT NOT = "OPERATOR"
+        IF (WA-MNY-TXN-LIMIT(WS-DR-IDX) > 0 AND WS-SPL-MNY-TOT > WA-MNY-TXN-LIMIT(WS-DR-IDX))
+            OR (WA-MNY-HITL-LIMIT(WS-DR-IDX) > 0 AND WS-SPL-MNY-TOT > WA-MNY-HITL-LIMIT(WS-DR-IDX))
+            MOVE 1 TO WS-SPL-BAD
+        END-IF
+        ADD WA-MNY-DAILY-DEBIT(WS-DR-IDX) WS-SPL-MNY-TOT GIVING WS-MNY-PROJ-DAILY
+            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+        END-ADD
+        IF WA-MNY-DAILY-LIMIT(WS-DR-IDX) > 0
+            AND WS-MNY-PROJ-DAILY > WA-MNY-DAILY-LIMIT(WS-DR-IDX)
+            MOVE 1 TO WS-SPL-BAD
+        END-IF
+    END-IF
+    IF WS-SPL-BAD = 0 AND WA-CLASS(WS-DR-IDX) = 2
+        ADD WA-MNY-WORK-BAL(WS-DR-IDX) WS-SPL-MNY-TOT GIVING WS-MNY-PROJ-BAL
+            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+        END-ADD
+        IF WS-MNY-PROJ-BAL > WA-MNY-CREDIT-LIMIT(WS-DR-IDX)
+            MOVE 1 TO WS-SPL-BAD
+        END-IF
+    END-IF
+
+    IF WS-SPL-BAD = 0
+        MOVE WS-SPL-CR-CNT TO WS-SPLIT-CNT
+        MOVE 0 TO WS-MATH-ERR
+        CALL "MATH-SPLIT" USING WS-SPL-MNY-TOT WS-SPLIT-CNT WS-SPLIT-TBL WS-MATH-ERR
+        IF WS-MATH-ERR NOT = 0
+            MOVE 1 TO WS-SPL-BAD
+        END-IF
+    END-IF
+
+    IF WS-SPL-BAD = 1
+        PERFORM VARYING WS-J FROM WS-I BY 1 UNTIL WS-J > WS-STG-CNT
+            IF WSG-DONE(WS-J) = 0
+                AND WSG-TXN-CODE(WS-J) = "SPL"
+                AND WSG-TXN-REF(WS-J) = WS-CMP-REF
+                MOVE 1 TO WSG-DONE(WS-J)
+                ADD 1 TO WS-RECS-REJECTED
+                MOVE "E018" TO WS-REJ-CODE-W
+                MOVE WS-CMP-REF TO WS-REJ-REF-W
+                MOVE WSG-REC-NO(WS-J) TO WS-REJ-REC-W
+                MOVE "Weighted split group invalid or exceeds account limits"
+                    TO WS-REJ-DTL-W
+                PERFORM RECORD-REJECT
+            END-IF
+        END-PERFORM
+        EXIT PARAGRAPH
+    END-IF
+
+    *> Emit balanced debit + exact largest-remainder credit legs
+    MOVE WS-CMP-REF                TO WS-P-REF
+    MOVE "SPL"                     TO WS-P-CODE
+    MOVE WS-CUR-AGENT              TO WS-P-AGENT
+    MOVE "INBX"                    TO WS-P-SRC
+    MOVE WSG-MEMO(WS-SPL-DR-ROW)   TO WS-P-MEMO
+    MOVE WSG-DR-ACCT(WS-SPL-DR-ROW) TO WS-P-ACCT
+    MOVE WS-SP-ACCT(1)             TO WS-P-COUNTER
+    MOVE "+"                       TO WS-P-SIGN
+    MOVE WS-SPL-MNY-TOT            TO WS-P-MNY-AMT
+    PERFORM EMIT-JOURNAL-LEG
+
+    PERFORM VARYING WS-K FROM 1 BY 1 UNTIL WS-K > WS-SPL-CR-CNT
+        IF WS-SP-MNY-SHARE(WS-K) > 0
+            MOVE WS-SP-ACCT(WS-K)           TO WS-P-ACCT
+            MOVE WSG-DR-ACCT(WS-SPL-DR-ROW) TO WS-P-COUNTER
+            MOVE "-"                        TO WS-P-SIGN
+            MOVE WS-SP-MNY-SHARE(WS-K)      TO WS-P-MNY-AMT
+            PERFORM EMIT-JOURNAL-LEG
+        END-IF
+    END-PERFORM
+
+    ADD WS-SPL-MNY-TOT TO WA-MNY-DAILY-DEBIT(WS-DR-IDX)
+        ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+    END-ADD
+
+    PERFORM VARYING WS-J FROM WS-I BY 1 UNTIL WS-J > WS-STG-CNT
+        IF WSG-DONE(WS-J) = 0
+            AND WSG-TXN-CODE(WS-J) = "SPL"
+            AND WSG-TXN-REF(WS-J) = WS-CMP-REF
+            MOVE 1 TO WSG-DONE(WS-J)
+            ADD 1 TO WS-RECS-POSTED
+        END-IF
+    END-PERFORM
+    .
+
+HANDLE-REV.
+    *> OPERATOR-only immutable reversal of a TXN-REF from master/journal.g<prev>.
+    MOVE 1 TO WSG-DONE(WS-I)
+    IF WS-CUR-AGENT NOT = "OPERATOR"
+        PERFORM REJECT-CURR-E031
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-REV-CNT WS-REV-BAD WS-REV-EOF
+    *> Block duplicate reversal of the same TXN-REF in one batch
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-REV-SEEN-CNT
+        IF WS-REV-SEEN-REF(WS-J) = WSG-TXN-REF(WS-I)
+            ADD 1 TO WS-RECS-REJECTED
+            MOVE "E021" TO WS-REJ-CODE-W
+            MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+            MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+            MOVE "Duplicate reversal of same TXN-REF in one batch" TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+            EXIT PARAGRAPH
+        END-IF
+    END-PERFORM
+    OPEN INPUT PREV-JRN-FILE
+    IF WS-FSTAT = "00"
+        PERFORM UNTIL WS-REV-EOF = 1
+            READ PREV-JRN-FILE INTO JRN-REC
+                AT END MOVE 1 TO WS-REV-EOF
+                NOT AT END
+                    IF JRN-TXN-REF = WSG-TXN-REF(WS-I) AND WS-REV-CNT < 64
+                        IF JRN-SOURCE = "CLSE"
+                            MOVE 1 TO WS-REV-BAD
+                        END-IF
+                        ADD 1 TO WS-REV-CNT
+                        MOVE JRN-ACCT-ID      TO WRV-ACCT(WS-REV-CNT)
+                        MOVE JRN-COUNTER-ACCT TO WRV-COUNTER(WS-REV-CNT)
+                        MOVE JRN-SIGN         TO WRV-SIGN(WS-REV-CNT)
+                        MOVE JRN-AMOUNT       TO WRV-MNY-AMT(WS-REV-CNT)
+                        MOVE JRN-MEMO         TO WRV-MEMO(WS-REV-CNT)
+                    END-IF
+            END-READ
+        END-PERFORM
+        CLOSE PREV-JRN-FILE
+    END-IF
+    IF WS-REV-CNT = 0
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E033" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Reversal target TXN-REF not found in previous generation journal"
+            TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-REV-CNT
+        MOVE WRV-ACCT(WS-J) TO WS-FIND-ACCT
+        PERFORM FIND-ACCOUNT
+        IF WS-FIND-IDX = 0 OR WA-STATUS(WS-FIND-IDX) = "C" OR WA-STATUS(WS-FIND-IDX) = "S"
+            MOVE 1 TO WS-REV-BAD
+        END-IF
+    END-PERFORM
+    IF WS-REV-BAD = 1
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E012" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Cannot reverse transaction touching closed or suspended account"
+            TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-REV-CNT
+        MOVE SPACES TO WS-P-REF
+        STRING "REV-" WSG-TXN-REF(WS-I)(1:8) DELIMITED BY SIZE INTO WS-P-REF
+        MOVE "REV"               TO WS-P-CODE
+        MOVE "OPERATOR"          TO WS-P-AGENT
+        MOVE "REVS"              TO WS-P-SRC
+        MOVE WRV-ACCT(WS-J)      TO WS-P-ACCT
+        MOVE WRV-COUNTER(WS-J)   TO WS-P-COUNTER
+        MOVE WRV-MNY-AMT(WS-J)   TO WS-P-MNY-AMT
+        IF WRV-SIGN(WS-J) = "+"
+            MOVE "-" TO WS-P-SIGN
+        ELSE
+            MOVE "+" TO WS-P-SIGN
+        END-IF
+        MOVE SPACES TO WS-P-MEMO
+        STRING "REVERSAL OF " FUNCTION TRIM(WSG-TXN-REF(WS-I)) " " WSG-MEMO(WS-I)(1:50)
+            DELIMITED BY SIZE INTO WS-P-MEMO
+        END-STRING
+        PERFORM EMIT-JOURNAL-LEG
+    END-PERFORM
+    IF WS-REV-SEEN-CNT < 64
+        ADD 1 TO WS-REV-SEEN-CNT
+        MOVE WSG-TXN-REF(WS-I) TO WS-REV-SEEN-REF(WS-REV-SEEN-CNT)
     END-IF
     ADD 1 TO WS-RECS-POSTED
     .
@@ -1988,57 +2497,62 @@ SORT-AND-MERGE-MASTER.
         USING JRN-UNSORTED-FILE
         GIVING JRN-SORTED-FILE
 
-    *> Classic sequential old-master + sorted-journal -> new-master merge
-    OPEN INPUT OLD-MASTER-FILE
+    *> Sequential master + sorted-journal -> new-master merge (supports OPN/LIM/CLS)
     OPEN INPUT JRN-SORTED-FILE
     OPEN OUTPUT NEW-MASTER-FILE
 
-    MOVE 0 TO WS-OM-EOF WS-JR-EOF WS-I
+    MOVE 0 TO WS-JR-EOF
     PERFORM READ-NEXT-JRN
 
-    PERFORM UNTIL WS-OM-EOF = 1
-        READ OLD-MASTER-FILE
-            AT END
-                MOVE 1 TO WS-OM-EOF
-            NOT AT END
-                ADD 1 TO WS-I
-                MOVE OM-REC TO NM-REC
-                MOVE WA-STATUS(WS-I)  TO NM-STATUS
-                MOVE WA-NEW-SEQ(WS-I) TO NM-LAST-SEQ
-                MOVE 0 TO WA-MNY-POST-NET(WS-I)
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-ACCT-CNT
+        INITIALIZE NM-REC
+        MOVE WA-ACCT-ID(WS-I)           TO NM-ACCT-ID
+        MOVE WA-AGENT-ID(WS-I)          TO NM-AGENT-ID
+        MOVE WA-ACCT-NAME(WS-I)         TO NM-ACCT-NAME
+        MOVE WA-CLASS(WS-I)             TO NM-CLASS
+        MOVE WA-TIER(WS-I)              TO NM-TIER
+        MOVE WA-STATUS(WS-I)            TO NM-STATUS
+        MOVE WA-MNY-OPEN-BAL(WS-I)      TO NM-BALANCE
+        MOVE WA-MNY-CREDIT-LIMIT(WS-I)  TO NM-CREDIT-LIMIT
+        MOVE WA-MNY-DAILY-LIMIT(WS-I)   TO NM-DAILY-LIMIT
+        MOVE WA-MNY-TXN-LIMIT(WS-I)     TO NM-TXN-LIMIT
+        MOVE WA-MNY-HITL-LIMIT(WS-I)    TO NM-HITL-LIMIT
+        MOVE WA-NEW-SEQ(WS-I)           TO NM-LAST-SEQ
+        MOVE WA-OPEN-DATE(WS-I)         TO NM-OPEN-DATE
+        MOVE WA-LAST-POST-DATE(WS-I)    TO NM-LAST-POST-DATE
+        MOVE WA-POST-COUNT(WS-I)        TO NM-POST-COUNT
+        MOVE 0 TO WA-MNY-POST-NET(WS-I)
 
-                PERFORM UNTIL WS-JR-EOF = 1 OR JRN-ACCT-ID > OM-ACCT-ID
-                    IF JRN-ACCT-ID = OM-ACCT-ID
-                        MOVE JRN-AMOUNT TO WS-MNY-LEG-SIGNED
-                        IF JRN-SIGN = "-"
-                            SUBTRACT WS-MNY-LEG-SIGNED FROM 0 GIVING WS-MNY-LEG-SIGNED
-                                ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
-                            END-SUBTRACT
-                        END-IF
-                        ADD WS-MNY-LEG-SIGNED TO NM-BALANCE
-                            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
-                        END-ADD
-                        ADD WS-MNY-LEG-SIGNED TO WA-MNY-POST-NET(WS-I)
-                            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
-                        END-ADD
-                        MOVE WS-BUS-DATE TO NM-LAST-POST-DATE
-                        ADD 1 TO NM-POST-COUNT
-                    END-IF
-                    PERFORM READ-NEXT-JRN
-                END-PERFORM
-
-                *> Invariant 7: Normalize zero balance to positive zero (+0.00)
-                IF NM-BALANCE = 0
-                    MOVE 0 TO NM-BALANCE
+        PERFORM UNTIL WS-JR-EOF = 1 OR JRN-ACCT-ID > NM-ACCT-ID
+            IF JRN-ACCT-ID = NM-ACCT-ID
+                MOVE JRN-AMOUNT TO WS-MNY-LEG-SIGNED
+                IF JRN-SIGN = "-"
+                    SUBTRACT WS-MNY-LEG-SIGNED FROM 0 GIVING WS-MNY-LEG-SIGNED
+                        ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                    END-SUBTRACT
                 END-IF
-                MOVE NM-BALANCE        TO WA-MNY-CLOSE-BAL(WS-I)
-                MOVE NM-LAST-POST-DATE TO WA-LAST-POST-DATE(WS-I)
-                MOVE NM-POST-COUNT     TO WA-POST-COUNT(WS-I)
-                WRITE NM-REC
-        END-READ
+                ADD WS-MNY-LEG-SIGNED TO NM-BALANCE
+                    ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                END-ADD
+                ADD WS-MNY-LEG-SIGNED TO WA-MNY-POST-NET(WS-I)
+                    ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                END-ADD
+                MOVE WS-BUS-DATE TO NM-LAST-POST-DATE
+                ADD 1 TO NM-POST-COUNT
+            END-IF
+            PERFORM READ-NEXT-JRN
+        END-PERFORM
+
+        *> Invariant 7: Normalize zero balance to positive zero (+0.00)
+        IF NM-BALANCE = 0
+            MOVE 0 TO NM-BALANCE
+        END-IF
+        MOVE NM-BALANCE        TO WA-MNY-CLOSE-BAL(WS-I)
+        MOVE NM-LAST-POST-DATE TO WA-LAST-POST-DATE(WS-I)
+        MOVE NM-POST-COUNT     TO WA-POST-COUNT(WS-I)
+        WRITE NM-REC
     END-PERFORM
 
-    CLOSE OLD-MASTER-FILE
     CLOSE JRN-SORTED-FILE
     CLOSE NEW-MASTER-FILE
     .
@@ -2268,10 +2782,14 @@ WRITE-AGENT-ADVICE-FILES.
                     IF WA-AGENT-ID(WS-J) = WAGT-ID(WS-I)
                         MOVE WA-MNY-OPEN-BAL(WS-J)  TO WS-DISP-MNY1
                         MOVE WA-MNY-CLOSE-BAL(WS-J) TO WS-DISP-MNY2
-                        SUBTRACT WA-MNY-CLOSE-BAL(WS-J) FROM WA-MNY-CREDIT-LIMIT(WS-J)
-                            GIVING WS-MNY-AVAIL
-                            ON SIZE ERROR MOVE 0 TO WS-MNY-AVAIL
-                        END-SUBTRACT
+                        IF WA-STATUS(WS-J) = "A"
+                            SUBTRACT WA-MNY-CLOSE-BAL(WS-J) FROM WA-MNY-CREDIT-LIMIT(WS-J)
+                                GIVING WS-MNY-AVAIL
+                                ON SIZE ERROR MOVE 0 TO WS-MNY-AVAIL
+                            END-SUBTRACT
+                        ELSE
+                            MOVE 0 TO WS-MNY-AVAIL
+                        END-IF
                         MOVE WS-MNY-AVAIL           TO WS-DISP-MNY3
                         MOVE WA-NEW-SEQ(WS-J)       TO WS-DISP-SEQ
                         MOVE SPACES TO FD-ADV-REC

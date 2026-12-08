@@ -16,8 +16,11 @@ ledgerbol treats every AI agent inbox file as **untrusted input**. Because there
 | Replay / duplicate batch submission | `HDR-BATCH-SEQ <= MAST-LAST-SEQ` is skipped idempotently | `E003` |
 | Inbox flooding / table overflow | Files exceeding 256 detail records are rejected cleanly rather than silently truncated or aborting other agents | `E008` |
 | Cross-agent theft (debiting another agent's account) | `WA-AGENT-ID(DR) = WS-CUR-AGENT` enforced on `XFR`, `CMP`, `HLD` | `E013` / `E018` |
-| Non-operator privilege escalation (`APR`/`REJ`/`FRZ`/`UFR`) | Restricted strictly to `OPERATOR` inbox | `E031` |
-| Bypassing single-txn, daily velocity, HITL or overdraft limits via `CMP` | `HANDLE-CMP-GROUP` aggregates group debits per account and enforces `MAST-TXN-LIMIT`, `MAST-DAILY-LIMIT`, `MAST-HITL-LIMIT` and `MAST-CREDIT-LIMIT` | `E018` |
+| Non-operator privilege escalation (`APR`/`REJ`/`FRZ`/`UFR`/`OPN`/`LIM`/`CLS`/`REV`) | Restricted strictly to `OPERATOR` inbox | `E031` |
+| Bypassing single-txn, daily velocity, HITL or overdraft limits via `CMP` or `SPL` | `HANDLE-CMP-GROUP` and `HANDLE-SPL-GROUP` aggregate debits and enforce `MAST-TXN-LIMIT`, `MAST-DAILY-LIMIT`, `MAST-HITL-LIMIT` and `MAST-CREDIT-LIMIT` | `E018` |
+| Closing an account with non-zero balance, active escrow holds, or system ownership | `HANDLE-CLS` requires zero balance, zero open holds, and non-`SYSTEM` owner | `E032` |
+| Reversing period-end close entries or double-reversing in one batch | `HANDLE-REV` blocks `CLSE` reversals and tracks reversed refs per batch | `E012` / `E021` |
+| Nested COBOL arithmetic inside `ON SIZE ERROR` silently hijacking `END-*` scope | Static auditor Rule 7 (`RULE-SCOPE`) fails the build on any nested verb | Build fails |
 | Bypassing single-txn, daily velocity or HITL limits via `HLD` | `HANDLE-HLD` enforces all per-account caps and capacity limits before locking funds | `E014` / `E015` / `E021` |
 | Escrow capture hijacking | `HANDLE-CAP` permits capture only by the hold owner or `OPERATOR` | `E022` |
 | Stale HITL approval on a newly frozen account | `HANDLE-APR` re-verifies debit account status `A` and sufficient funds at approval time | `E011` / `E016` |

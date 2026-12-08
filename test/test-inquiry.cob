@@ -85,6 +85,14 @@ MAIN-PARA.
     MOVE "Reject register rendered (R)" TO WS-DESC
     PERFORM ASSERT-CONTAINS
 
+    MOVE "AGENT POLICY GUARDRAILS" TO WS-NEEDLE
+    MOVE "Agent Policy Guardrails matrix rendered (G)" TO WS-DESC
+    PERFORM ASSERT-CONTAINS
+
+    MOVE "LIVE INCOME STATEMENT"   TO WS-NEEDLE
+    MOVE "Live Income Statement view rendered (I)" TO WS-DESC
+    PERFORM ASSERT-CONTAINS
+
     MOVE "PHOSPHOR MODE: AMBER"    TO WS-NEEDLE
     MOVE "Phosphor Green->Amber toggle worked (C)" TO WS-DESC
     PERFORM ASSERT-CONTAINS

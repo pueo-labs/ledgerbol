@@ -11,7 +11,7 @@
 > mfw the batch window is the trust model
 ```
 
-**Status: v1.0.0 complete (Waves 0 through 6 built and verified on GnuCOBOL 3.2).** All 32 COBOL source, library, auditor and test files compile with zero warnings and pass the static language-rule auditor and full test suite. See [ROADMAP.md](ROADMAP.md) and [docs/architecture.md](docs/architecture.md).
+**Status: v2.0.0 complete (Waves 0 through 9 built and verified on GnuCOBOL 3.2).** All 37 COBOL source, library, auditor and test files compile with zero warnings and pass the 7-rule static auditor, adversarial security suite, 1,000-tie rounding bias study, 7-day economy simulation, and 30-day continuous close + month-end P&L close (`g0000`..`g0031`). See [ROADMAP.md](ROADMAP.md) and [docs/architecture.md](docs/architecture.md).
 
 ## Screenshots (captured from live COBOL runs)
 
@@ -23,6 +23,10 @@
 
 ![ledgerbol 3270-style inquiry terminal in phosphor amber showing trial balance and 7 invariants](docs/img/inquiry-amber.svg)
 
+### 3270-style inquiry terminal (phosphor green, agent policy guardrails matrix)
+
+![ledgerbol 3270-style inquiry terminal in phosphor green showing per-account policy guardrails](docs/img/inquiry-guardrails.svg)
+
 ### 132-column greenbar audit report (tractor-feed batch close)
 
 ![ledgerbol 132-column greenbar audit report showing SHA-256 seals, 7 invariants, and trial balance](docs/img/greenbar-report.svg)
@@ -32,10 +36,12 @@
 COBOL was made for business records: fixed-layout files, exact decimal arithmetic, deterministic control totals and reports a person can audit. Autonomous AI agents act fast and sometimes wrongly. Giving them a live API with instant finality turns a prompt loop into an empty vault. A nightly batch window turns time into a trust boundary:
 
 - **Exact packed-decimal double entry:** Integer cents in `S9(13)V99 COMP-3`, single-step integer quotient-and-remainder interest and basis-point fees (zero double rounding), largest-remainder fee splits, explicit rounding modes and `ON SIZE ERROR` on every money operation.
-- **Agent guardrails as policy records:** Per-account single-transaction caps, daily velocity limits, overdraft/credit limits, and instant operator freezes (`FRZ`/`UFR`).
+- **Agent guardrails and lifecycle as policy records:** Per-account single-transaction caps, daily velocity limits, overdraft/credit limits, instant operator freezes (`FRZ`/`UFR`), dynamic account opening (`OPN`), live limit updates (`LIM`), safe zero-balance closure (`CLS`), and immutable journal reversals (`REV`).
 - **Human-in-the-loop (HITL) approval suspense:** High-value agent debits automatically divert to a pending approval queue (`H001`) instead of posting or vanishing, awaiting an operator `APR`/`REJ` batch or clean expiry.
 - **Two-phase on-ledger escrows:** Agents lock funds into `29000000` Escrow Holds Liability (`HLD`), capture on task completion (`CAP`), or release/expire (`REL`), proven conserved on the balance sheet every close.
-- **Atomic compound entries (`CMP`):** Multi-leg transactions sharing one reference must sum to zero or every leg rejects together.
+- **Atomic compound entries (`CMP`) and weighted exact splits (`SPL`):** Multi-leg `CMP` entries must sum to zero or every leg rejects together; weighted `SPL` payouts distribute arbitrary cent totals via deterministic largest-remainder math (`MATH-SPLIT`).
+- **Period-end P&L financial close (`ledgerbol-close`):** Closes temporary Revenue (`4xxxxxxx`) and Expense (`5xxxxxxx`) accounts into `31000000 Retained Earnings`, generates a 132-column Income Statement and Post-Closing Balance Sheet, and preserves SHA-256 chain continuity for `ledgerbol-verify`.
+- **Agent inbox packager and CSV exporter (`ledgerbol-inbox`, `ledgerbol-export`):** Package simple pipe-delimited staging files into 128-byte fixed-width inboxes with automatic control totals (`BUILD`), pre-flight check any inbox before batch close (`CHECK`), and export RFC-4180 CSV snapshots (`reports/accounts.csv`, `reports/journal.csv`).
 - **Data-driven banking schedules:** Tiered interest rates, flat + basis-point fees with multi-way revenue splits, and recurring daily stipends live in plain sequential schedule files.
 - **Tamper-evident pure-COBOL SHA-256 chain:** Every master generation and journal is sealed in pure COBOL (FIPS 180-4, zero C calls). An offline edit to yesterday's master halts the batch, and `ledgerbol-verify` replays and re-proves the entire chain from genesis `g0000`.
 - **Dry-run preview & per-agent advice:** Run the full close in `DRY-RUN` mode without advancing generations, and deliver machine-readable settlement advice files (`reports/advice/<agent-id>.gNNNN.txt`) with structured error codes so agents can self-correct.
@@ -69,11 +75,15 @@ GnuCOBOL 3.2's NEWS says that "while COLOR and CONTROL are parsed for SCREEN SEC
 ## Quick start
 
 ```sh
-./build.sh                         # audit COBOL rules, build all binaries
-./build.sh test                    # run unit, batch, greenbar, terminal & 7-day sim tests
+./build.sh                         # audit 7 COBOL rules, build all binaries
+./build.sh test                    # run unit, drift, batch, security, v2, 7d & 30d tests
 ./bin/ledgerbol-init               # initialize genesis master.g0000 and schedules
+./bin/ledgerbol-inbox BUILD a.pipe inbox/RESEARCHER.txn   # package agent inbox
+./bin/ledgerbol-inbox CHECK inbox/RESEARCHER.txn          # pre-flight check trailer
 ./bin/ledgerbol-batch              # run the nightly batch (or DRY-RUN)
+./bin/ledgerbol-close              # period-end P&L close + 132-col income statement
 ./bin/ledgerbol-report             # generate 132-column greenbar report
+./bin/ledgerbol-export             # export reports/accounts.csv and journal.csv
 ./bin/ledgerbol-verify             # replay and verify SHA-256 chain from genesis
 ./bin/ledgerbol-inquiry            # launch 3270-style green/amber inquiry screen
 less reports/greenbar.txt          # read the audit report

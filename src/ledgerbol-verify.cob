@@ -82,6 +82,9 @@ COPY "hold-rec.cpy".
        10 VA-MNY-EXP-BAL      PIC S9(13)V99 COMP-3.
 
 01  WS-I                      PIC 9(4) COMP-5 VALUE 0.
+01  WS-J                      PIC 9(4) COMP-5 VALUE 0.
+01  WS-INS-POS                PIC 9(4) COMP-5 VALUE 0.
+01  WS-SHFT                   PIC 9(4) COMP-5 VALUE 0.
 01  WS-FIND-IDX               PIC 9(4) COMP-5 VALUE 0.
 01  WS-MNY-TRIAL-BAL          PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-MNY-TXN-SUM            PIC S9(13)V99 COMP-3 VALUE 0.
@@ -243,9 +246,17 @@ VERIFY-GENERATION.
                     END-IF
                 END-PERFORM
                 IF WS-FIND-IDX = 0
-                    DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Unknown journal acct " JRN-ACCT-ID
-                    MOVE 0 TO WS-GEN-OK
-                    ADD 1 TO WS-FAILS
+                    *> Dynamically opened account in this generation starts at 0.00
+                    IF WS-ACCT-CNT < 256
+                        PERFORM INSERT-VER-ACCT-FROM-JRN
+                        ADD WS-MNY-LEG TO VA-MNY-EXP-BAL(WS-INS-POS)
+                            ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                        END-ADD
+                    ELSE
+                        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Account table overflow"
+                        MOVE 0 TO WS-GEN-OK
+                        ADD 1 TO WS-FAILS
+                    END-IF
                 ELSE
                     ADD WS-MNY-LEG TO VA-MNY-EXP-BAL(WS-FIND-IDX)
                         ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
@@ -274,6 +285,20 @@ VERIFY-GENERATION.
             AT END MOVE 1 TO WS-EOF
             NOT AT END
                 ADD 1 TO WS-I
+                *> If master.gNNNN has a newly opened account with 0 journal legs,
+                *> register it at 0.00 opening balance and assert MAST-BALANCE = 0.00!
+                IF WS-I > WS-ACCT-CNT OR MAST-ACCT-ID < VA-ACCT-ID(WS-I)
+                    IF WS-ACCT-CNT < 256
+                        COMPUTE WS-INS-POS = WS-I
+                        PERFORM VARYING WS-SHFT FROM WS-ACCT-CNT BY -1
+                                UNTIL WS-SHFT < WS-INS-POS
+                            MOVE WS-ACCT-ITEM(WS-SHFT) TO WS-ACCT-ITEM(WS-SHFT + 1)
+                        END-PERFORM
+                        ADD 1 TO WS-ACCT-CNT
+                        MOVE MAST-ACCT-ID TO VA-ACCT-ID(WS-INS-POS)
+                        MOVE 0            TO VA-MNY-EXP-BAL(WS-INS-POS)
+                    END-IF
+                END-IF
                 IF WS-I > WS-ACCT-CNT OR MAST-ACCT-ID NOT = VA-ACCT-ID(WS-I)
                     OR MAST-BALANCE NOT = VA-MNY-EXP-BAL(WS-I)
                     DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Roll-forward mismatch acct " MAST-ACCT-ID
@@ -354,4 +379,20 @@ VERIFY-GENERATION.
         DISPLAY "  [g" WS-GEN-STR "] PASS  date=" WS-BUS-DATE
                 "  seal=" WS-CHAIN-HASH(1:16) "..."
     END-IF
+    .
+
+INSERT-VER-ACCT-FROM-JRN.
+    COMPUTE WS-INS-POS = WS-ACCT-CNT + 1
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-ACCT-CNT
+        IF VA-ACCT-ID(WS-J) > JRN-ACCT-ID
+            MOVE WS-J TO WS-INS-POS
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    PERFORM VARYING WS-SHFT FROM WS-ACCT-CNT BY -1 UNTIL WS-SHFT < WS-INS-POS
+        MOVE WS-ACCT-ITEM(WS-SHFT) TO WS-ACCT-ITEM(WS-SHFT + 1)
+    END-PERFORM
+    ADD 1 TO WS-ACCT-CNT
+    MOVE JRN-ACCT-ID TO VA-ACCT-ID(WS-INS-POS)
+    MOVE 0           TO VA-MNY-EXP-BAL(WS-INS-POS)
     .

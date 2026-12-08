@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="808" height="520" viewBox="0 0 808 520">
+  <rect width="808" height="520" rx="10" fill="#141414" stroke="#2d2d2d" stroke-width="2"/>
+  <rect x="8" y="32" width="792" height="480" rx="6" fill="#061008"/>
+  <text x="20" y="22" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#33ff66" opacity="0.85">LEDGERBOL/3270  -  AGENT POLICY GUARDRAILS MATRIX (PHOSPHOR GREEN)</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" xml:space="preserve">
+    <rect x="16" y="44" width="776" height="19" fill="#28c850"/>
+    <text x="20" y="59" fill="#041006" font-weight="bold">LEDGERBOL/3270  GEN:g0003  DATE:2026-12-03  TB:0.00  SEAL:OK  [G]               </text>
+    <text x="20" y="78" fill="#33ff66">  AGENT POLICY GUARDRAILS &amp; LIMITS MATRIX (PER ACCOUNT)                         </text>
+    <text x="20" y="97" fill="#33ff66">  ACCT ID  AGENT       ST    TXN LIMIT  DAILY LIMIT   HITL LIMIT   CRDT LIMIT   </text>
+    <text x="20" y="116" fill="#33ff66">--------------------------------------------------------------------------------</text>
+    <text x="20" y="135" fill="#33ff66">  20000001 RESEARCHER  A       600.00       500.00       300.00       200.00    </text>
+    <text x="20" y="154" fill="#33ff66">  20000002 CODER       A       400.00       500.00       300.00       200.00    </text>
+    <text x="20" y="173" fill="#33ff66">  20000003 REVIEWER    A       300.00       400.00       250.00       100.00    </text>
+    <text x="20" y="192" fill="#33ff66">  20000004 DESIGNER    A       300.00       400.00       250.00       100.00    </text>
+    <text x="20" y="211" fill="#33ff66">  20000005 OPS         A       600.00     1,000.00       500.00       500.00    </text>
+    <text x="20" y="230" fill="#33ff66">  20000006 BROKER      A       600.00     1,000.00       500.00       500.00    </text>
+    <text x="20" y="249" fill="#33ff66">  20000007 ROGUE-BOT   A       150.00       200.00       100.00         0.00    </text>
+    <text x="20" y="268" fill="#33ff66">  20000008 AUDITOR     C       400.00       500.00       300.00       100.00    </text>
+    <text x="20" y="287" fill="#33ff66">  21000001 RESEARCHER  A       500.00       500.00       400.00         0.00    </text>
+    <text x="20" y="306" fill="#33ff66">  21000002 CODER       A       500.00       500.00       400.00         0.00    </text>
+    <text x="20" y="325" fill="#33ff66">                                                                                </text>
+    <text x="20" y="344" fill="#33ff66">                                                                                </text>
+    <text x="20" y="363" fill="#33ff66">                                                                                </text>
+    <text x="20" y="382" fill="#33ff66">                                                                                </text>
+    <text x="20" y="401" fill="#33ff66">                                                                                </text>
+    <text x="20" y="420" fill="#33ff66">                                                                                </text>
+    <text x="20" y="439" fill="#33ff66">                                                                                </text>
+    <text x="20" y="458" fill="#33ff66">MSG: AGENT POLICY GUARDRAILS MATRIX.                                            </text>
+    <text x="20" y="477" fill="#33ff66">COMMAND ==&gt; ________________________                                            </text>
+    <rect x="16" y="481" width="776" height="19" fill="#28c850"/>
+    <text x="20" y="496" fill="#041006" font-weight="bold">F1=HLP F2=CLR F3=EXIT F4=TB F5=ACCT F6=JRNL F7=PRV F8=NXT F9=HLD F10=REJ        </text>
+  </g>
+</svg>
