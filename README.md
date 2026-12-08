@@ -13,6 +13,8 @@
 
 **Status: v3.0.0 complete (Waves 0 through 14 built and verified on GnuCOBOL 3.2).** All 45 COBOL source, library, auditor and test files compile with zero warnings and pass the 7-rule static auditor, post-quantum `L-LMS-SHA256` signature and key rotation tests, 2-of-3 operator quorum tests, Maxwell Merkle Sum Tree solvency proof tests, air-gapped 2-bank HTLC atomic swap settlement, canonical `SPEC.md` conformance vectors (bit-for-bit cross-verified against Python `hashlib.sha256`), adversarial security suite, 1,000-tie rounding bias study, 7-day economy simulation, and 30-day continuous close + month-end P&L close (`g0000`..`g0031`). See [SPEC.md](SPEC.md), [DISCLAIMER.md](DISCLAIMER.md), [ROADMAP.md](ROADMAP.md), and [docs/architecture.md](docs/architecture.md).
 
+> **Independent research software.** LedgerBol models banking and crypto-style settlement with synthetic units only. It does not hold funds, accept real financial data, connect to rails, or provide a banking service. Research cryptography is not independently audited, validated, or a claim of confidentiality. The [roadmap](ROADMAP.md#proposed-waves-15-20-build-out-the-research-reference) separates shipped evidence from future work; see the [scope notice](DISCLAIMER.md).
+
 ## Screenshots (captured from live COBOL runs)
 
 ### 3270-style inquiry terminal (phosphor green, account journal walk)

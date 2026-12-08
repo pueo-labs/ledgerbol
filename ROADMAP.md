@@ -6,6 +6,23 @@ ledgerbol is built in disciplined, verifiable **waves**. Every wave ships workin
 
 **Testing.** Every test is a standalone COBOL program under `test/` with an `ASSERT` paragraph that prints `PASS` or `FAIL` and sets a nonzero `RETURN-CODE` on any failure. `./build.sh test` runs the static auditor first and then every test suite in order.
 
+## Proposed waves 15-20: build out the research reference
+
+The goal is a COBOL reference system that a separate team can reproduce and challenge, not a financial service. These are planned gates, not v3 claims. Use synthetic units and generated test data; never connect to real rails or accept production credentials. Core, protocol logic, generators and tests stay COBOL. Remote infrastructure, if ever approved, is explicitly outside the default build and settlement trust boundary.
+
+| Wave | Deliverable and evidence |
+| --- | --- |
+| 15. Recoverable close | [#1](https://github.com/pueo-labs/ledgerbol/issues/1): exact fixture, independent reconciliation, crash and restore matrix, durable commit and authority boundaries. Demonstrate a night shift can tell what ran, what to retry, and what posted. |
+| 16. Scale with evidence | [#4](https://github.com/pueo-labs/ledgerbol/issues/4): measure phase costs and hard limits in parallel with Wave 15; promote optimizations only after recovery and journal equivalence hold. Publish cold/warm throughput with caps and workload shapes. Build seeded traffic, expected-result checks and the stress runner in COBOL; only consider a small optional Rust helper for an explicitly demonstrated host capability gap. |
+| 17. Verifiable receipts and crypto agility | [#2](https://github.com/pueo-labs/ledgerbol/issues/2): versioned verification/rotation and restored-key tests with independent evidence; keep custom research signatures labeled and distinct from standards conformance or encryption. |
+| 18. Agent interoperability | [#3](https://github.com/pueo-labs/ledgerbol/issues/3): one independently verified read-only synthetic close via skill and COBOL MCP stdio. Then a scoped A2A fixture/profile; networked operation is optional, separate and never grants settlement authority. |
+| 19. Crypto-style reconciliation | [#5](https://github.com/pueo-labs/ledgerbol/issues/5): two independent synthetic ledgers with known final, refunded and unresolved cases. No live custody or proof claims about outside assets. |
+| 20. Money-mechanics lab | [#6](https://github.com/pueo-labs/ledgerbol/issues/6): visible postings and controls for bank money creation, payment and liquidity experiments, separated from factual or policy claims about real institutions. Prototype the first lab early against fixtures if it doesn't compete with Wave 15. |
+
+**Operator UI across waves:** [#8](https://github.com/pueo-labs/ledgerbol/issues/8) makes the existing phosphor inquiry screen a close-and-reconcile workbench. Ship one end-to-end read-only, keyboard-first exception workflow with real terminal evidence and the same receipt semantics as the agent interface.
+
+Design feedback: the [simulated COBOL, incumbent-bank and new-rails review](https://github.com/pueo-labs/ledgerbol/issues/1#issuecomment-7523741879) sets a shared acceptance demo: independently verify a synthetic proposal through the close, interrupt and restore, then reconcile the resulting balances and receipt. Fictional reviewers, not endorsements. Each wave should keep an exact-revision runnable receipt, its counterexample, and what remains unproved. No release or external integration follows automatically from a green result.
+
 ## Wave 0: Research, architecture and specification (complete)
 
 - Establish principles, exact decimal math proofs, prior art review and GnuCOBOL 3.2 scratch checks.
