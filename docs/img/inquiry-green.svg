@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="808" height="520" viewBox="0 0 808 520">
+  <rect width="808" height="520" rx="10" fill="#141414" stroke="#2d2d2d" stroke-width="2"/>
+  <rect x="8" y="32" width="792" height="480" rx="6" fill="#061008"/>
+  <text x="20" y="22" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#33ff66" opacity="0.85">LEDGERBOL/3270  -  ACCOUNT JOURNAL WALK (PHOSPHOR GREEN)</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" xml:space="preserve">
+    <rect x="16" y="44" width="776" height="19" fill="#28c850"/>
+    <text x="20" y="59" fill="#041006" font-weight="bold">LEDGERBOL/3270  GEN:g0007  DATE:2026-12-08  TB:0.00  SEAL:OK  [G]               </text>
+    <text x="20" y="78" fill="#33ff66">  ACCOUNT: 20000001  RESEARCHER OPERATING      AGENT: RESEARCHER    ST: A       </text>
+    <text x="20" y="97" fill="#33ff66">  GL BAL:       -663.11  AVAIL:        863.11  TIER: OPER  SEQ: 000002          </text>
+    <text x="20" y="116" fill="#33ff66">--------------------------------------------------------------------------------</text>
+    <text x="20" y="135" fill="#33ff66">  JOURNAL HISTORY (PAGE 1)   [P=PREV  N=NEXT  A=ACCTS  M=MENU]                  </text>
+    <text x="20" y="154" fill="#33ff66">  GEN  DATE     REF          CDE SRC COUNTER  S        AMOUNT MEMO              </text>
+    <text x="20" y="173" fill="#33ff66">--------------------------------------------------------------------------------</text>
+    <text x="20" y="192" fill="#33ff66">  0001 20261202 S7-D1-0001   XFR INBX 20000002 +         45.50 DAY 1 RESEARCH   </text>
+    <text x="20" y="211" fill="#33ff66">  0001 20261202 S7-D1-0001   FEE FEE  40000000 +          0.10 SCHEDULED TRAN   </text>
+    <text x="20" y="230" fill="#33ff66">  0001 20261202 HLD-S7-001   HLD ESCR 29000000 +         80.00 CODE AUDIT ESC   </text>
+    <text x="20" y="249" fill="#33ff66">  0001 20261202 HLD-S7-001   FEE FEE  40000000 +          0.10 SCHEDULED TRAN   </text>
+    <text x="20" y="268" fill="#33ff66">  0001 20261202 STND-000001  STD STND 51000000 -         10.00 DAILY COMPUTE    </text>
+    <text x="20" y="287" fill="#33ff66">  0001 20261202 INT-ACCRUAL  INT INTR 50000000 -          0.08 DAILY DEPOSIT    </text>
+    <text x="20" y="306" fill="#33ff66">  0002 20261203 HITL-S7-01   APR HITL 20000005 +        320.00 GPU RESERVATIO   </text>
+    <text x="20" y="325" fill="#33ff66">  0002 20261203 STND-000001  STD STND 51000000 -         10.00 DAILY COMPUTE    </text>
+    <text x="20" y="344" fill="#33ff66">  0002 20261203 INT-ACCRUAL  INT INTR 50000000 -          0.06 DAILY DEPOSIT    </text>
+    <text x="20" y="363" fill="#33ff66">  0003 20261204 STND-000001  STD STND 51000000 -         10.00 DAILY COMPUTE    </text>
+    <text x="20" y="382" fill="#33ff66">  0003 20261204 INT-ACCRUAL  INT INTR 50000000 -          0.06 DAILY DEPOSIT    </text>
+    <text x="20" y="401" fill="#33ff66">  0004 20261205 STND-000001  STD STND 51000000 -         10.00 DAILY COMPUTE    </text>
+    <text x="20" y="420" fill="#33ff66">                                                                                </text>
+    <text x="20" y="439" fill="#33ff66">                                                                                </text>
+    <text x="20" y="458" fill="#33ff66">MSG: LOADED ACCOUNT 20000001 (RESEARCHER).                                      </text>
+    <text x="20" y="477" fill="#33ff66">COMMAND ==&gt; ________________________                                            </text>
+    <rect x="16" y="481" width="776" height="19" fill="#28c850"/>
+    <text x="20" y="496" fill="#041006" font-weight="bold">F1=HLP F2=CLR F3=EXIT F4=TB F5=ACCT F6=JRNL F7=PRV F8=NXT F9=HLD F10=REJ        </text>
+  </g>
+</svg>

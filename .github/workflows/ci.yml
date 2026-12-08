@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GnuCOBOL 3.2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gnucobol3 libgmp-dev libncurses-dev
+          cobc --version
+          cobc --version | grep -q "3\.2\."
+
+      - name: Audit, build and run full test suite
+        run: |
+          chmod +x build.sh
+          ./build.sh test

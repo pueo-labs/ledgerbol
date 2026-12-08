@@ -21,6 +21,7 @@
 /.agents/
 *.log
 *.tmp
+*.wrk
 
 # Editors and OS
 .DS_Store

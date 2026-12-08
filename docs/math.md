@@ -55,7 +55,23 @@ for N >= 0, and the mirror image for N < 0 (apply the rule to |N| and restore th
 
 **Digit bound [derived].** |B| < 10^15 cents, r_u < 10^7, d <= 999 < 10^3, so |N| < 10^25, inside 31 digits with six digits to spare.
 
-## 4. Splitting a fee exactly
+## 4. Fee calculation and exact splits
+
+### 4.1 Basis-point fee without double rounding
+
+A fee schedule may specify a flat fee `F_flat` (integer cents) plus a rate `r_bps` in basis points (1 bps = 1/10,000, stored as `PIC 9(4) COMP-3`) applied to a positive transaction amount `A` (integer cents), clamped to `[F_min, F_max]`:
+
+    N = A x r_bps                        (exact integer, at most 19 digits)
+    D = 10000
+    q = N div D,   rem = N mod D         (DIVIDE N BY D GIVING q REMAINDER rem)
+    if 2 rem > D:   F_var = q + 1
+    if 2 rem < D:   F_var = q
+    if 2 rem = D:   F_var = q if q even else q + 1     (half-even)
+    F = clamp(F_flat + F_var, F_min, F_max)
+
+This uses the same single-step integer quotient-and-remainder proof as section 3: no floating or intermediate rounded decimal is ever formed **[derived]**.
+
+### 4.2 Splitting a fee exactly
 
 A fee of T cents split across k accounts in proportion to weights w_i (integers, W = sum w_i) must sum to exactly T. Largest remainder method **[derived]**:
 
@@ -69,13 +85,15 @@ Proof that it is exact: sum_i T w_i / W = T, and sum_i a_i = T - sum_i f_i / W, 
 
 Sign convention: debits positive, credits negative, every account carries a signed balance.
 
-1. **Transaction balance.** Every transaction's journal lines sum to zero. Rounding never breaks this: when a computed amount is rounded (interest, splits), the same rounded amount is posted to both sides, and any residual from a rule like a split goes to a named `ROUNDING` account. Since all postings are integers of cents, the check is exact **[derived]**.
+1. **Transaction balance.** Every transaction's journal lines sum to zero. Rounding never breaks this: when a computed amount is rounded (interest, fees, splits), the same rounded amount is posted to both sides, and any residual from a multi-party rule goes to the named `39990000` (`ROUNDING`) account. Since all postings are integers of cents, the check is exact **[derived]**.
 2. **Trial balance.** The sum of all account balances is zero. It follows from (1) by induction over postings, starting from an opening master that sums to zero **[derived]**.
 3. **Roll-forward.** For every account, opening balance + sum of postings = closing balance.
-4. **Control totals.** For each inbox file: detail record count, the sum of amounts and a hash total of account numbers (the sum of account numbers, meaningless as a number and useful as a checksum) must equal the trailer. For the whole batch: records read = posted + rejected.
-5. **Idempotency.** Each agent's header carries a batch sequence number; the master stores the last posted one per agent. A sequence number at or below it is skipped and reported, so running the batch twice posts nothing twice.
+4. **Control totals.** For each inbox file: detail record count, the sum of amounts and a hash total of account numbers (the sum of `DR-ACCT + CR-ACCT`, meaningless as a number and useful as a checksum) must equal the trailer. For the whole batch: records read = posted + held + rejected + skipped.
+5. **Escrow conservation.** Active escrow holds are tracked on-ledger in `29000000` (Escrow Holds Liability, credit normal). At close, `(-GL_BALANCE(29000000))` must equal the exact sum of all open hold records in `holds.gNNNN` **[derived]**.
+6. **Hash chain continuity.** Before posting begins, the pure-COBOL SHA-256 digest of the opening master must match `CTRL-MASTER-HASH` stored in `control.dat`. SHA-256 uses unsigned 32-bit binary arithmetic (`PIC 9(9) COMP-5`) and bitwise intrinsic functions, completely separate from packed-decimal money fields.
+7. **Zero normalization and idempotency.** Any zero closing balance is normalized to positive zero (`+0.00`) so packed negative zero (`x'0D'`) never leaks into reports. Each agent's header carries a batch sequence number; the master stores the last posted one per agent. A sequence number at or below it is skipped and reported, so running the batch twice posts nothing twice.
 
-Checks 1 to 4 must all pass before the next master generation is written. The greenbar report prints each check, its computed values and PASS or FAIL.
+Checks 1 to 7 must all pass before the next master generation is committed. The greenbar report prints each check, its computed values and PASS or FAIL.
 
 ## 6. Master generations instead of in-place updates
 

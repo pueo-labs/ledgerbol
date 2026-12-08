@@ -1,0 +1,235 @@
+# Architecture
+
+This document specifies the complete design of ledgerbol: a play-money core banking engine for AI agents written in 100% COBOL. It combines classic tape-era batch architecture (sequential files, fixed-width records, packed decimal, control totals, old-master/new-master updates, 132-column greenbar reports, 3270-style inquiry screens) with modern safety controls built specifically for autonomous agents.
+
+## 1. System overview
+
+Agents never connect to a network service. Each registered agent communicates with the bank strictly through fixed-width sequential files:
+
+```
+  inbox/<agent-id>.txn        schedules/{rates,fees,standing}.dat
+           |                                  |
+           v                                  v
+  +----------------------------------------------------------+
+  |                  ledgerbol-batch (COBOL)                 |
+  | 1. Verify previous master SHA-256 against control.dat    |
+  | 2. Ingest & validate inbox files (H/D/T + control hash)  |
+  | 3. Enforce policy guardrails (limits, freezes, HITL)     |
+  | 4. SORT validated work & run old-master/new-master merge |
+  | 5. Apply standing orders, tiered interest & fee splits   |
+  | 6. Prove all 7 batch invariants (abort on any failure)   |
+  | 7. Compute SHA-256 chain seal & commit next generation   |
+  +----------------------------------------------------------+
+           |                     |                    |
+           v                     v                    v
+  master/master.gNNNN     reports/greenbar.txt  reports/advice/
+  master/journal.gNNNN    (132-col audit)       <agent>.gNNNN.txt
+  master/holds.gNNNN             |
+  master/pending.gNNNN           v
+  master/rejects.gNNNN   ledgerbol-inquiry (3270-style curses)
+  master/control.dat     ledgerbol-verify  (full genesis replay)
+```
+
+## 2. Modern controls in a retro batch model
+
+1. **Per-account guardrails (policy limits):** Every account carries a single-transaction cap, a daily debit velocity limit, a credit/overdraft limit, and an account status (`A` Active, `F` Frozen, `S` Suspended, `C` Closed).
+2. **Human-in-the-loop (HITL) approval suspense queue:** Any debit exceeding an account's `MAST-HITL-LIMIT` is neither posted nor discarded; it is routed into `pending.gNNNN` with code `H001`. An `OPERATOR` inbox batch later submits `APR` (approve) or `REJ` (deny), or the item expires cleanly after its maturity window.
+3. **Double-entry escrow holds (two-phase agent commitments):** Agents lock funds via `HLD` (moving funds on-ledger from the payer to `29000000` Escrow Liability while opening a tracked hold record), settle via `CAP` to the payee, or unwind via `REL` or expiry. Escrow funds are strictly conserved on the balance sheet.
+4. **Atomic compound entries (`CMP`):** Multi-leg transactions sharing one `TXN-REF` (for example, one agent paying three collaborators in a single atomic batch action) must sum to zero across all legs or every leg rejects together.
+5. **Data-driven rate, fee and standing-order schedules:** Interest tiers, flat + basis-point fees with largest-remainder revenue splits, and recurring stipends live in plain sequential data files under `schedules/`.
+6. **Pure-COBOL SHA-256 tamper-evident chain:** Each generation hashes the previous chain seal together with the new master and journal files using a pure COBOL implementation of FIPS 180-4 SHA-256 (no C calls, no external crypto libraries). Any out-of-band edit to yesterday's master halts the batch before posting starts.
+7. **Dry-run simulation and time-travel verification:** `ledgerbol-batch` supports a dry-run mode that proves every invariant and writes preview reports without advancing `control.dat`. `ledgerbol-verify` independently replays from genesis `master.g0000` through the latest generation, re-proving every trial balance, roll-forward and hash link.
+8. **Per-agent settlement advice:** After every close, each agent receives `reports/advice/<agent-id>.gNNNN.txt` containing its opening balance, closing balance, available funds, accepted postings and rejected records with structured error codes so agents can inspect outcomes and self-correct.
+
+## 3. Chart of accounts
+
+All account numbers are 8-digit integers (`PIC 9(8)`). The leading digit identifies the accounting class. Under the bank's signed General Ledger convention, **debits are positive (`+`) and credits are negative (`-`)**.
+
+| Range | Class | Normal side | Purpose |
+|---|---|---|---|
+| `10000000` | 1 Asset | Debit (`+`) | Vault Reserve Cash |
+| `12000000` | 1 Asset | Debit (`+`) | Inter-Batch Clearing |
+| `20000001`-`20999999` | 2 Liability | Credit (`-`) | Agent Operating Accounts |
+| `21000001`-`21999999` | 2 Liability | Credit (`-`) | Agent Reserve Accounts (savings tier) |
+| `29000000` | 2 Liability | Credit (`-`) | Escrow Holds Liability |
+| `30000000` | 3 Equity | Credit (`-`) | Treasury Capital |
+| `31000000` | 3 Equity | Credit (`-`) | Retained Earnings |
+| `39990000` | 3 Equity | Credit (`-`) | Rounding Adjustment (`ROUNDING`) |
+| `40000000` | 4 Revenue | Credit (`-`) | Transaction Fee Revenue |
+| `41000000` | 4 Revenue | Credit (`-`) | Credit Line Interest Revenue |
+| `42000000` | 4 Revenue | Credit (`-`) | Protocol Pool Revenue (split fee share) |
+| `50000000` | 5 Expense | Debit (`+`) | Deposit Interest Expense |
+| `51000000` | 5 Expense | Debit (`+`) | Agent Stipend Expense |
+
+For an agent liability account (`2xxxxxxx`), a negative GL balance represents funds on deposit. On agent advice files and inquiry screens, spendable funds are displayed clearly alongside the signed GL balance:
+
+```
+Available Funds = (-GL_BALANCE) + CREDIT_LIMIT
+```
+
+(Because active escrow holds have already been moved on-ledger to `29000000`, `GL_BALANCE` already reflects locked funds.)
+
+## 4. File formats and fixed-width layouts
+
+Master accounts use fixed-length `RECORD SEQUENTIAL` files with `COMP-3` packed-decimal money fields. All human- and agent-facing files (inboxes, schedules, journals, holds, pending approvals, rejects, control file, reports and advice) use fixed-width `LINE SEQUENTIAL` ASCII records.
+
+### 4.1 Control file (`master/control.dat`, 160 bytes, LINE SEQUENTIAL)
+
+| Field | PIC | Bytes | Meaning |
+|---|---|---|---|
+| `CTRL-GEN-NUM` | `9(4)` | 1-4 | Current committed generation (`0000`..`9999`) |
+| `CTRL-BUS-DATE` | `9(8)` | 5-12 | Business date `YYYYMMDD` of committed generation |
+| `CTRL-MASTER-HASH` | `X(64)` | 13-76 | Hex SHA-256 of `master/master.gNNNN` |
+| `CTRL-CHAIN-HASH` | `X(64)` | 77-140 | Cumulative chain SHA-256 linking genesis to `NNNN` |
+| `CTRL-ACCT-COUNT` | `9(6)` | 141-146 | Number of accounts in current master |
+| `CTRL-HOLD-COUNT` | `9(6)` | 147-152 | Number of open holds in `holds.gNNNN` |
+| `CTRL-PEND-COUNT` | `9(6)` | 153-158 | Number of pending HITL approvals in `pending.gNNNN` |
+| `CTRL-STATUS` | `X(2)` | 159-160 | `OK` on committed close |
+
+### 4.2 Master account file (`master/master.gNNNN`, 115 bytes, RECORD SEQUENTIAL)
+
+Sorted strictly ascending by `MAST-ACCT-ID`.
+
+| Field | PIC | Storage | Meaning |
+|---|---|---|---|
+| `MAST-ACCT-ID` | `9(8)` | 8 | 8-digit account number (primary key) |
+| `MAST-AGENT-ID` | `X(12)` | 12 | Owning agent ID (`SYSTEM` for bank accounts) |
+| `MAST-ACCT-NAME` | `X(24)` | 24 | Human-readable account title |
+| `MAST-CLASS` | `9(1)` | 1 | COA class `1`-`5` |
+| `MAST-TIER` | `X(4)` | 4 | Rate tier (`OPER`, `RSRV`, `CRDT`, `SYST`) |
+| `MAST-STATUS` | `X(1)` | 1 | `A` Active, `F` Frozen, `S` Suspended, `C` Closed |
+| `MAST-BALANCE` | `S9(13)V99 COMP-3` | 8 | Signed GL balance in integer cents |
+| `MAST-CREDIT-LIMIT` | `S9(13)V99 COMP-3` | 8 | Maximum permitted overdraft (positive cents) |
+| `MAST-DAILY-LIMIT` | `S9(13)V99 COMP-3` | 8 | Maximum total debits per batch |
+| `MAST-TXN-LIMIT` | `S9(13)V99 COMP-3` | 8 | Maximum single transaction amount |
+| `MAST-HITL-LIMIT` | `S9(13)V99 COMP-3` | 8 | Debits above this route to HITL approval (`0` = off) |
+| `MAST-LAST-SEQ` | `9(6) COMP-3` | 4 | Last posted inbox batch sequence number |
+| `MAST-OPEN-DATE` | `9(8)` | 8 | Opening date `YYYYMMDD` |
+| `MAST-LAST-POST-DATE` | `9(8)` | 8 | Last activity date `YYYYMMDD` |
+| `MAST-POST-COUNT` | `9(9) COMP-3` | 5 | Cumulative count of posted journal lines |
+
+### 4.3 Agent inbox file (`inbox/<agent-id>.txn`, 128 bytes, LINE SEQUENTIAL)
+
+Each file consists of one `H` header record, zero or more `D` detail records, and one `T` trailer record.
+
+- **Header (`H`):**
+  `[1]` `H` | `[2-13]` `AGENT-ID` | `[14-19]` `BATCH-SEQ (9(6))` | `[20-27]` `BUS-DATE (YYYYMMDD)` | `[28-35]` `PRIMARY-ACCT (9(8))` | `[36-128]` filler/comment.
+- **Detail (`D`):**
+  `[1]` `D` | `[2-13]` `TXN-REF (X(12))` | `[14-16]` `TXN-CODE (X(3))` | `[17-24]` `DR-ACCT (9(8))` | `[25-32]` `CR-ACCT (9(8))` | `[33]` `DC-FLAG (X(1))` | `[34-48]` `AMOUNT (9(13)V99)` | `[49-56]` `EXPIRY-DATE (9(8))` | `[57-60]` `FEE-CODE (X(4))` | `[61-128]` `MEMO (X(68))`.
+- **Trailer (`T`):**
+  `[1]` `T` | `[2-7]` `DETAIL-COUNT (9(6))` | `[8-22]` `AMOUNT-SUM (9(13)V99)` | `[23-38]` `ACCT-HASH (9(16))` | `[39-128]` filler.
+
+Where `ACCT-HASH = SUM(DR-ACCT + CR-ACCT)` over all `D` records in the file.
+
+### 4.4 Supported transaction codes
+
+| Code | Who can submit | Behavior |
+|---|---|---|
+| `XFR` | Account owner or `OPERATOR` | Standard 2-leg transfer: Debit `DR-ACCT`, Credit `CR-ACCT` by `AMOUNT`. Applies fee schedule if configured. |
+| `CMP` | Account owner or `OPERATOR` | One leg of a multi-leg compound transaction (`DC-FLAG = D` uses `DR-ACCT`, `C` uses `CR-ACCT`). All legs sharing `TXN-REF` must sum to zero or the whole group rejects (`E018`). |
+| `HLD` | Payer owner or `OPERATOR` | Opens an escrow hold: Debit `DR-ACCT`, Credit `29000000`, creates hold record naming payee `CR-ACCT` and `EXPIRY-DATE`. |
+| `CAP` | Payer owner or `OPERATOR` | Captures an open hold (`TXN-REF` = hold ID): Debit `29000000`, Credit payee `CR-ACCT`. |
+| `REL` | Payer, payee or `OPERATOR` | Releases an open hold (`TXN-REF` = hold ID): Debit `29000000`, Credit original payer `DR-ACCT`. |
+| `APR` | `OPERATOR` only | Approves a pending HITL item (`TXN-REF` = pending ID) and posts it in the current batch. |
+| `REJ` | `OPERATOR` only | Denies a pending HITL item (`TXN-REF` = pending ID). |
+| `FRZ` | `OPERATOR` only | Freezes `DR-ACCT` (`MAST-STATUS = F`; rejects future debits, still receives credits and interest). |
+| `UFR` | `OPERATOR` only | Unfreezes `DR-ACCT` (`MAST-STATUS = A`). |
+
+### 4.5 Auxiliary generation files
+
+- `master/journal.gNNNN` (160 bytes, LINE SEQUENTIAL): Every posted journal leg, sorted by `(JRN-ACCT-ID, JRN-ENTRY-SEQ)`, carrying generation, date, entry sequence, txn ref, code, agent, account, counterparty, sign, amount, source tag (`INBX`/`INTR`/`FEE `/`STND`/`ESCR`/`HITL`/`RNDG`) and memo.
+- `master/holds.gNNNN` (128 bytes, LINE SEQUENTIAL): Open and closed escrow holds carried forward each night.
+- `master/pending.gNNNN` (128 bytes, LINE SEQUENTIAL): HITL pending approvals awaiting operator action or expiry.
+- `master/rejects.gNNNN` (160 bytes, LINE SEQUENTIAL): Every file-level and record-level rejection with reason code and details.
+
+### 4.6 Data-driven schedules (`schedules/`)
+
+- `schedules/rates.dat` (64 bytes): Tier code (`OPER`, `RSRV`, `CRDT`), balance side (`C` credit deposit or `D` debit overdraft), annual rate (`9V9(6)`), offset GL account (`50000000` expense or `41000000` revenue).
+- `schedules/fees.dat` (96 bytes): Transaction code (`XFR`, `HLD`), flat fee cents, basis-point rate (`9(4)` in 1/10,000ths), min/max bounds, and up to 3 revenue split accounts with integer weights (distributed via the largest-remainder method).
+- `schedules/standing.dat` (128 bytes): Recurring standing orders (e.g., daily agent compute stipend from `51000000` to active operating accounts).
+
+## 5. Reason code catalog
+
+| Code | Scope | Meaning |
+|---|---|---|
+| `E001` | File | Missing or malformed `H` header record |
+| `E002` | File | Header agent ID does not match inbox file owner |
+| `E003` | File | Batch sequence number `<= MAST-LAST-SEQ` (idempotent skip) |
+| `E004` | File | Missing or malformed `T` trailer record |
+| `E005` | File | Trailer detail count mismatch (entire file rejected) |
+| `E006` | File | Trailer amount sum mismatch (entire file rejected) |
+| `E007` | File | Trailer account hash total mismatch (entire file rejected) |
+| `E008` | Record | Invalid record type or non-numeric field |
+| `E010` | Record | Unknown debit or credit account |
+| `E011` | Record | Debit account is frozen (`F`) |
+| `E012` | Record | Account is suspended (`S`) or closed (`C`) |
+| `E013` | Record | Unauthorized debit account for submitting agent |
+| `E014` | Record | Single-transaction cap (`MAST-TXN-LIMIT`) exceeded |
+| `E015` | Record | Daily velocity cap (`MAST-DAILY-LIMIT`) exceeded |
+| `E016` | Record | Insufficient funds / credit limit exceeded |
+| `E017` | Record | Amount must be strictly positive |
+| `E018` | Group | Compound `CMP` legs for `TXN-REF` do not sum to zero |
+| `E020` | Record | Escrow hold ID not found or not open |
+| `E021` | Record | Duplicate escrow hold ID |
+| `E022` | Record | Unauthorized escrow capture or release |
+| `E030` | Record | Pending HITL approval ID not found or not pending |
+| `E031` | Record | Operator-only code submitted by non-operator |
+| `H001` | Record | Exceeds `MAST-HITL-LIMIT`; routed to pending approval queue |
+| `F099` | Batch | `ON SIZE ERROR` or invariant failure; batch aborted |
+
+## 6. The seven batch invariants
+
+Every nightly run proves all seven invariants before writing `control.dat`. If any check fails, the batch exits nonzero and leaves yesterday's generation current.
+
+1. **Transaction balance:** Sum of journal lines for every posted transaction equals `0.00`.
+2. **Trial balance:** Sum of all account balances in `master.gNNNN` equals `0.00`.
+3. **Roll-forward:** For every account, `opening_balance + sum(posted_lines) = closing_balance`.
+4. **Control totals:** Every accepted inbox file matched detail count, amount sum and account hash total; batch-wide `records_read = posted + held + rejected + skipped`.
+5. **Escrow conservation:** `(-GL_BALANCE(29000000)) = SUM(open hold amounts in holds.gNNNN)`.
+6. **Hash chain continuity:** SHA-256 of the opening master equals `CTRL-MASTER-HASH` in `control.dat` before posting begins.
+7. **Zero normalization:** No zero balance retains a packed negative-zero nibble (`x'0D'`) on commit or prints as `-0.00`.
+
+## 7. 132-column greenbar audit report layout
+
+`ledgerbol-report` reads a committed (or dry-run) generation and produces `reports/greenbar.gNNNN.txt` (copied to `reports/greenbar.txt`):
+
+1. **Cover & Executive Control Summary** (generation, date, SHA-256 master & chain seals, file & record counts).
+2. **Seven-Invariant Proof Scorecard** (expected, actual, delta, `PASS`/`FAIL` for every check).
+3. **General Ledger Trial Balance & Balance Sheet** (control breaks by COA class `1`-`5`, class subtotals, grand total `0.00`).
+4. **Per-Agent Statements** (opening, debits, credits, fees, interest, closing GL balance, available funds, last batch seq).
+5. **Escrow Hold Register & HITL Pending Approvals Queue**.
+6. **Reject & Exception Register** (file, record, agent, txn ref, code, explanation).
+7. **Rounding Account (`39990000`) & Drift Summary**.
+
+## 8. 3270-style inquiry screen map (`ledgerbol-inquiry`)
+
+80x24 curses `SCREEN SECTION` application in phosphor green (`FOREGROUND-COLOR 2`) with an amber toggle (`FOREGROUND-COLOR 6 HIGHLIGHT`) on black background:
+
+- **Line 1:** Top status bar (`LEDGERBOL/3270  GEN:NNNN  DATE:YYYY-MM-DD  TB:0.00  SEAL:OK`)
+- **Lines 2-22:** Active screen viewport
+- **Line 23:** Command / status message line (`==> `)
+- **Line 24:** Function-key legend (`F1=HELP F2=PHOSPHOR F3=EXIT F4=TRIAL F5=ACCTS F6=JRNL F7=PREV F8=NEXT F9=HOLDS F10=REJECTS`)
+
+Screens:
+1. **Main Menu & Generation Health** (system summary, chain seal, quick jump)
+2. **Account Directory & Lookup** (filter by account ID or agent ID, shows GL balance and available funds)
+3. **Account Detail & Paged Journal Walk** (walks directly from selected account to its journal lines with F7/F8 paging)
+4. **Trial Balance & Invariant Dashboard** (class totals and 7-check status)
+5. **Escrow Holds & Pending HITL Queue**
+6. **Reject Register Browser**
+7. **Help & Reason Code Reference**
+
+## 9. Program inventory (100% COBOL)
+
+| Program | Path | Role |
+|---|---|---|
+| `ledgerbol-audit` | `tools/audit/ledgerbol-audit.cob` | Static COBOL language-rule auditor |
+| `math-interest` | `src/lib/math-interest.cob` | Exact integer quotient/remainder daily interest subprogram |
+| `math-split` | `src/lib/math-split.cob` | Largest-remainder fee/payment splitter subprogram |
+| `math-fee` | `src/lib/math-fee.cob` | Flat + basis-point single-rounded fee subprogram |
+| `sha256` | `src/lib/sha256.cob` | Pure-COBOL FIPS 180-4 SHA-256 subprogram |
+| `ledgerbol-init` | `src/ledgerbol-init.cob` | Genesis master (`g0000`), COA and agent initializer |
+| `ledgerbol-batch` | `src/ledgerbol-batch.cob` | Nightly batch posting, guardrails, schedules, invariants, sealing |
+| `ledgerbol-report` | `src/ledgerbol-report.cob` | 132-column greenbar audit report generator |
+| `ledgerbol-verify` | `src/ledgerbol-verify.cob` | Genesis-to-tip chain and invariant replay verifier |
+| `ledgerbol-inquiry` | `src/ledgerbol-inquiry.cob` | 3270-style phosphor green/amber inquiry terminal |

@@ -1,0 +1,156 @@
+>>SOURCE FORMAT FREE
+IDENTIFICATION DIVISION.
+PROGRAM-ID. MATH-SPLIT.
+*> Largest-remainder exact fee/payment splitter (see docs/math.md section 4.2).
+*> Guarantees SUM(shares) = LK-MNY-TOTAL to the exact cent, breaking equal
+*> remainders deterministically by ascending account number.
+
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01  WS-TOTAL-CENTS            PIC S9(15) COMP-3 VALUE 0.
+01  WS-ABS-TOTAL-CENTS        PIC 9(15) COMP-3 VALUE 0.
+01  WS-NEG-FLAG               PIC 9 VALUE 0.
+01  WS-WEIGHT-SUM             PIC 9(12) COMP-3 VALUE 0.
+01  WS-PROD-CENTS             PIC S9(31) COMP-3 VALUE 0.
+01  WS-SUM-BASE-CENTS         PIC 9(15) COMP-3 VALUE 0.
+01  WS-REM-TO-DIST            PIC 9(6) COMP-5 VALUE 0.
+01  WS-I                      PIC 9(2) COMP-5 VALUE 0.
+01  WS-R                      PIC 9(6) COMP-5 VALUE 0.
+01  WS-BEST-IDX               PIC 9(2) COMP-5 VALUE 0.
+01  WS-BEST-REM               PIC 9(12) COMP-3 VALUE 0.
+01  WS-BEST-ACCT              PIC 9(8) VALUE 99999999.
+01  WS-SIGNED-CENTS           PIC S9(15) COMP-3 VALUE 0.
+
+01  WS-WORK-TBL.
+    05 WS-WORK-ITEM OCCURS 16 TIMES.
+       10 WS-BASE-CENTS       PIC 9(15) COMP-3.
+       10 WS-REM-VAL          PIC 9(12) COMP-3.
+       10 WS-USED-FLAG        PIC 9.
+
+LINKAGE SECTION.
+01  LK-MNY-TOTAL              PIC S9(13)V99 COMP-3.
+01  LK-COUNT                  PIC 9(2) COMP-5.
+01  LK-SPLIT-TBL.
+    05 LK-SPLIT-ITEM OCCURS 16 TIMES.
+       10 LK-ACCT-ID          PIC 9(8).
+       10 LK-WEIGHT           PIC 9(9) COMP-3.
+       10 LK-MNY-SHARE        PIC S9(13)V99 COMP-3.
+01  LK-ERR-FLAG               PIC 9.
+
+PROCEDURE DIVISION USING LK-MNY-TOTAL LK-COUNT LK-SPLIT-TBL LK-ERR-FLAG.
+MAIN-PARA.
+    MOVE 0 TO LK-ERR-FLAG
+    IF LK-COUNT = 0 OR LK-COUNT > 16
+        MOVE 1 TO LK-ERR-FLAG
+        GOBACK
+    END-IF
+
+    MOVE 0 TO WS-WEIGHT-SUM
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > LK-COUNT
+        MOVE 0 TO LK-MNY-SHARE(WS-I)
+        MOVE 0 TO WS-BASE-CENTS(WS-I)
+        MOVE 0 TO WS-REM-VAL(WS-I)
+        MOVE 0 TO WS-USED-FLAG(WS-I)
+        ADD LK-WEIGHT(WS-I) TO WS-WEIGHT-SUM
+    END-PERFORM
+
+    IF WS-WEIGHT-SUM = 0
+        MOVE 1 TO LK-ERR-FLAG
+        GOBACK
+    END-IF
+
+    IF LK-MNY-TOTAL = 0
+        GOBACK
+    END-IF
+
+    MULTIPLY LK-MNY-TOTAL BY 100 GIVING WS-TOTAL-CENTS
+        ROUNDED MODE IS NEAREST-EVEN
+        ON SIZE ERROR
+            MOVE 1 TO LK-ERR-FLAG
+            GOBACK
+    END-MULTIPLY
+
+    IF WS-TOTAL-CENTS < 0
+        MOVE 1 TO WS-NEG-FLAG
+        SUBTRACT WS-TOTAL-CENTS FROM 0 GIVING WS-ABS-TOTAL-CENTS
+            ON SIZE ERROR
+                MOVE 1 TO LK-ERR-FLAG
+                GOBACK
+        END-SUBTRACT
+    ELSE
+        MOVE 0 TO WS-NEG-FLAG
+        MOVE WS-TOTAL-CENTS TO WS-ABS-TOTAL-CENTS
+    END-IF
+
+    MOVE 0 TO WS-SUM-BASE-CENTS
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > LK-COUNT
+        COMPUTE WS-PROD-CENTS ROUNDED MODE IS NEAREST-EVEN =
+            WS-ABS-TOTAL-CENTS * LK-WEIGHT(WS-I)
+            ON SIZE ERROR
+                MOVE 1 TO LK-ERR-FLAG
+                GOBACK
+        END-COMPUTE
+        DIVIDE WS-PROD-CENTS BY WS-WEIGHT-SUM
+            GIVING WS-BASE-CENTS(WS-I) REMAINDER WS-REM-VAL(WS-I)
+            ON SIZE ERROR
+                MOVE 1 TO LK-ERR-FLAG
+                GOBACK
+        END-DIVIDE
+        ADD WS-BASE-CENTS(WS-I) TO WS-SUM-BASE-CENTS
+            ON SIZE ERROR
+                MOVE 1 TO LK-ERR-FLAG
+                GOBACK
+        END-ADD
+    END-PERFORM
+
+    SUBTRACT WS-SUM-BASE-CENTS FROM WS-ABS-TOTAL-CENTS GIVING WS-REM-TO-DIST
+        ON SIZE ERROR
+            MOVE 1 TO LK-ERR-FLAG
+            GOBACK
+    END-SUBTRACT
+
+    PERFORM VARYING WS-R FROM 1 BY 1 UNTIL WS-R > WS-REM-TO-DIST
+        MOVE 0 TO WS-BEST-IDX
+        MOVE 0 TO WS-BEST-REM
+        MOVE 99999999 TO WS-BEST-ACCT
+        PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > LK-COUNT
+            IF WS-USED-FLAG(WS-I) = 0
+                IF WS-BEST-IDX = 0
+                    OR WS-REM-VAL(WS-I) > WS-BEST-REM
+                    OR (WS-REM-VAL(WS-I) = WS-BEST-REM
+                        AND LK-ACCT-ID(WS-I) < WS-BEST-ACCT)
+                    MOVE WS-I TO WS-BEST-IDX
+                    MOVE WS-REM-VAL(WS-I) TO WS-BEST-REM
+                    MOVE LK-ACCT-ID(WS-I) TO WS-BEST-ACCT
+                END-IF
+            END-IF
+        END-PERFORM
+        IF WS-BEST-IDX > 0
+            ADD 1 TO WS-BASE-CENTS(WS-BEST-IDX)
+                ON SIZE ERROR
+                    MOVE 1 TO LK-ERR-FLAG
+                    GOBACK
+            END-ADD
+            MOVE 1 TO WS-USED-FLAG(WS-BEST-IDX)
+        END-IF
+    END-PERFORM
+
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > LK-COUNT
+        IF WS-NEG-FLAG = 1 AND WS-BASE-CENTS(WS-I) > 0
+            SUBTRACT WS-BASE-CENTS(WS-I) FROM 0 GIVING WS-SIGNED-CENTS
+                ON SIZE ERROR
+                    MOVE 1 TO LK-ERR-FLAG
+                    GOBACK
+            END-SUBTRACT
+        ELSE
+            MOVE WS-BASE-CENTS(WS-I) TO WS-SIGNED-CENTS
+        END-IF
+        DIVIDE WS-SIGNED-CENTS BY 100 GIVING LK-MNY-SHARE(WS-I)
+            ROUNDED MODE IS NEAREST-EVEN
+            ON SIZE ERROR
+                MOVE 1 TO LK-ERR-FLAG
+                GOBACK
+        END-DIVIDE
+    END-PERFORM
+
+    GOBACK.

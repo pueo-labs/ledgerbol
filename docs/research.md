@@ -20,20 +20,20 @@ From [DEPENDENCIES.md](https://sourceforge.net/p/gnucobol/code/HEAD/tree/tags/gn
 ## Screen color
 
 - NEWS for 3.2: "extended screen io with single-fields: runtime-adjustable attributes by support of extension clauses COLOR and CONTROL for ACCEPT and DISPLAY statements ... note: while COLOR and CONTROL are parsed for SCREEN SECTION they are ignored at runtime". It also notes color codes 8 to 15 with implied highlight, and blink and bold under PDCurses.
-- **Scratch check:** a SCREEN SECTION field with `FOREGROUND-COLOR 2 HIGHLIGHT`, run under `TERM=xterm-256color`, emitted `ESC [32m` (green foreground) and `ESC [40m` (black background). Green works through the standard clause. Amber has no curses color of its own; the candidate is the yellow/brown color plus the terminal's palette, to be proven in Stage 1. The numeric color assignments beyond green are **[unverified]** against the GnuCOBOL manual.
+- **Verified proof (`test/phosphor-proof.cob`, `test/test-phosphor.cob`):** under `TERM=xterm-256color` with ncursesw, `FOREGROUND-COLOR 2 BACKGROUND-COLOR 0` emits green (`32`) and black background (`40`), and `FOREGROUND-COLOR 6 HIGHLIGHT BACKGROUND-COLOR 0` emits yellow/amber candidate (`33`) with highlight on black (`40`). True amber hue depends on the terminal palette mapping ANSI color 3/11.
 
-## Arithmetic
+## Arithmetic and bitwise operations
 
 - Decimal arithmetic is backed by GMP (above).
-- NEWS documents COBOL 2014 rounding behavior: "ROUNDING MODE PROHIBITED ... changed to match the specification by doing that, raising EC-SIZE-TRUNCATION".
-- **Scratch check:** see the rounding table in [math.md](math.md): plain `ROUNDED` is half away from zero, `ROUNDED MODE IS NEAREST-EVEN` is half-even, omitting `ROUNDED` truncates, and a 31-digit packed field round-trips.
-- NEWS caution: PACKED-DECIMAL "may contain negative zero (x'0D') after arithmetic". Comparisons treat it as zero, but reports must format it as zero, which is a Stage 4 test.
+- **Verified behavior (`test/test-math.cob`):** `ROUNDED MODE IS NEAREST-EVEN`, `ROUNDED MODE IS NEAREST-AWAY-FROM-ZERO`, and `ROUNDED MODE IS TOWARD-GREATER` all match [math.md](math.md). `ROUNDED MODE IS PROHIBITED` in GnuCOBOL 3.2 raises `ON SIZE ERROR` (`EC-SIZE-TRUNCATION`) whenever the source operand has more declared decimal places than the destination (or on division by 100), even when the runtime fractional part is `.00`. Therefore exact scaling conversions (`* 100`, `* 1000000`, `/ 100`) use `ROUNDED MODE IS NEAREST-EVEN` with `ON SIZE ERROR`, while actual interest and basis-point rounding use explicit integer `DIVIDE ... GIVING ... REMAINDER`.
+- **Verified behavior (`src/lib/sha256.cob`, `test/test-sha256.cob`):** GnuCOBOL 3.2 does not provide `B-XOR` or `B-AND` intrinsic functions (`cobc --list-intrinsics` lists `BIT-OF`, `BIT-TO-CHAR`, `HEX-OF`, `HEX-TO-CHAR`). `src/lib/sha256.cob` therefore implements 32-bit XOR and AND with pure ISO COBOL 16x16 nibble lookup tables and exact integer power-of-2 rotation, verified bit-for-bit against NIST FIPS 180-4 vectors.
+- NEWS caution: PACKED-DECIMAL "may contain negative zero (x'0D') after arithmetic". Comparisons treat it as zero, and ledgerbol normalizes zero closing balances and tests report formatting in Wave 4.
 
 ## Files
 
 - 3.2 supports LINE SEQUENTIAL per COBOL 2023, with validation on read and write by default (`COB_LS_VALIDATE`). ([NEWS](https://sourceforge.net/p/gnucobol/code/HEAD/tree/tags/gnucobol-3.2/NEWS))
-- Variable-length RECORD SEQUENTIAL reads check stored record lengths in 3.2 (io status 04 or 39 on mismatch). Inbox files are fixed-length LINE SEQUENTIAL to avoid that class of surprise.
-- Opening a missing file returns a status the batch treats as "no work from this agent today"; the exact status code is confirmed in Stage 3 **[unverified]**.
+- Variable-length RECORD SEQUENTIAL reads check stored record lengths in 3.2 (io status 04 or 39 on mismatch). Fixed-length RECORD SEQUENTIAL is used for packed-decimal master files, while inbox, schedule, journal, hold, pending, reject and report files use fixed-width LINE SEQUENTIAL.
+- Opening a missing LINE SEQUENTIAL file returns ISO COBOL file status `35` ("file not found"), which `ledgerbol-batch` treats as "no work from this agent today".
 
 ## Licenses
 

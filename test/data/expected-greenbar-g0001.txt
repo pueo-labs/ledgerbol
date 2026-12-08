@@ -1,0 +1,105 @@
+====================================================================================================================================
+LEDGERBOL CORE BANKING SYSTEM  -  NIGHTLY GREENBAR AUDIT REPORT (132-COL)       GEN: 0001   DATE: 2026-12-02          PAGE 0001
+====================================================================================================================================
+SECTION 1: EXECUTIVE BATCH SUMMARY & CRYPTOGRAPHIC SEALS
+------------------------------------------------------------------------------------------------------------------------------------
+  GENERATION       : g0001        BUSINESS DATE : 2026-12-02        DRY-RUN MODE : N
+  INBOX FILES      : FOUND=000003  MISSING=000005  SKIPPED=000000  REJECTED=000001
+  DETAIL RECORDS   : READ=000010   POSTED=000006   HELD(HITL)=000001   REJECTED=000003   SKIPPED=000000
+  JOURNAL LEGS     : 000042        TOTAL ACCOUNTS: 0020
+
+  PREV CHAIN SEAL  : 8bf32e244ec69cabdfa851ee2e8b2394c8e8c484fc5e49c367d1fa90de0b3b4e
+  MASTER SHA-256   : d139e3f54edf25c6c19da286edf3990cd8531c38047c9014a85df4a3cac2200e
+  JOURNAL SHA-256  : 9d9babd7bdb0644f9bee97eb97144964bdff858239c0838cddc38ba3e46766eb
+  NEW CHAIN SEAL   : 7361d27503dfa656d50a9911eff52b15224081863f1db834cb4394a03b71d9f9
+
+SECTION 2: SEVEN-INVARIANT RECONCILIATION SCORECARD
+------------------------------------------------------------------------------------------------------------------------------------
+  #   INVARIANT CHECK                         EXPECTED                 ACTUAL                   STATUS
+------------------------------------------------------------------------------------------------------------------------------------
+  1   TRANSACTION BALANCE (SUM OF JRN LEGS)                 0.00                     0.00       PASS
+  2   GENERAL LEDGER TRIAL BALANCE                          0.00                     0.00       PASS
+  3   PER-ACCOUNT ROLL-FORWARD                ALL ACCTS MATCH          ALL ACCTS MATCH          PASS
+  4   CONTROL TOTALS (READ=POST+HELD+REJ+SKP) READ=000010              ACCOUNTED=000010         PASS
+  5   ESCROW CONSERVATION (-GL29M = REG)                   50.00                    50.00       PASS
+  6   OPENING MASTER SHA-256 CONTINUITY       CTRL HASH MATCH          CTRL HASH MATCH          PASS
+  7   PACKED-DECIMAL ZERO NORMALIZATION       NO NEGATIVE ZERO         NO NEGATIVE ZERO         PASS
+
+SECTION 3: GENERAL LEDGER TRIAL BALANCE BY ACCOUNT CLASS (DEBITS +, CREDITS -)
+------------------------------------------------------------------------------------------------------------------------------------
+ACCT ID   AGENT        ACCOUNT NAME              ST         OPENING BAL      PERIOD DEBITS     PERIOD CREDITS        CLOSING BAL
+------------------------------------------------------------------------------------------------------------------------------------
+10000000  SYSTEM       VAULT RESERVE CASH        A           100,000.00               0.00               0.00         100,000.00
+12000000  SYSTEM       INTER-BATCH CLEARING      A                 0.00               0.00               0.00               0.00
+  SUBTOTAL CLASS 1 ASSETS                                   100,000.00               0.00               0.00         100,000.00
+------------------------------------------------------------------------------------------------------------------------------------
+20000001  RESEARCHER   RESEARCHER OPERATING      A            -1,000.00             180.25              10.08            -829.83
+20000002  CODER        CODER OPERATING           A            -1,000.00              25.07             110.10          -1,085.03
+20000003  REVIEWER     REVIEWER OPERATING        A            -1,000.00               0.00              55.10          -1,055.10
+20000004  DESIGNER     DESIGNER OPERATING        A            -1,000.00               0.00              10.10          -1,010.10
+20000005  OPS          OPS OPERATING             A            -1,000.00               0.00               0.10          -1,000.10
+20000006  BROKER       BROKER OPERATING          A            -1,000.00               0.00               0.10          -1,000.10
+20000007  ROGUE-BOT    ROGUE-BOT OPERATING       A              -500.00               0.00               0.05            -500.05
+21000001  RESEARCHER   RESEARCHER RESERVE        A              -500.00               0.00               0.07            -500.07
+21000002  CODER        CODER RESERVE             A              -500.00               0.00               0.07            -500.07
+29000000  SYSTEM       ESCROW HOLDS LIABILITY    A                 0.00               0.00              50.00             -50.00
+  SUBTOTAL CLASS 2 LIAB                                      -7,500.00             205.32             235.77          -7,530.45
+------------------------------------------------------------------------------------------------------------------------------------
+30000000  SYSTEM       TREASURY CAPITAL          A           -92,500.00               0.00               0.00         -92,500.00
+31000000  SYSTEM       RETAINED EARNINGS         A                 0.00               0.00               0.00               0.00
+39990000  SYSTEM       ROUNDING ADJUSTMENT       A                 0.00               0.00               0.00               0.00
+  SUBTOTAL CLASS 3 EQUITY                                   -92,500.00               0.00               0.00         -92,500.00
+------------------------------------------------------------------------------------------------------------------------------------
+40000000  SYSTEM       TRANSACTION FEE REVENUE   A                 0.00               0.00               0.21              -0.21
+41000000  SYSTEM       CREDIT INTEREST REVENUE   A                 0.00               0.00               0.00               0.00
+42000000  SYSTEM       PROTOCOL POOL REVENUE     A                 0.00               0.00               0.11              -0.11
+====================================================================================================================================
+LEDGERBOL CORE BANKING SYSTEM  -  NIGHTLY GREENBAR AUDIT REPORT (132-COL)       GEN: 0001   DATE: 2026-12-02          PAGE 0002
+====================================================================================================================================
+  SUBTOTAL CLASS 4 REVENUE                                        0.00               0.00               0.32              -0.32
+------------------------------------------------------------------------------------------------------------------------------------
+50000000  SYSTEM       DEPOSIT INTEREST EXPENSE  A                 0.00               0.77               0.00               0.77
+51000000  SYSTEM       AGENT STIPEND EXPENSE     A                 0.00              30.00               0.00              30.00
+  SUBTOTAL CLASS 5 EXPENSE                                        0.00              30.77               0.00              30.77
+------------------------------------------------------------------------------------------------------------------------------------
+====================================================================================================================================
+GRAND TOTAL (TRIAL BALANCE MUST EQUAL 0.00)                       0.00             236.09             236.09               0.00
+====================================================================================================================================
+
+SECTION 4: PER-AGENT ACCOUNT STATEMENTS & SPENDABLE FUNDS
+------------------------------------------------------------------------------------------------------------------------------------
+AGENT        ACCT ID   TIER ST        OPENING GL         CLOSING GL       CREDIT LIMIT    AVAILABLE FUNDS  LAST-SEQ  POSTS
+------------------------------------------------------------------------------------------------------------------------------------
+RESEARCHER   20000001  OPER A           -1,000.00            -829.83             200.00           1,029.83   000001 000000007
+CODER        20000002  OPER A           -1,000.00          -1,085.03             200.00           1,285.03   000001 000000005
+REVIEWER     20000003  OPER A           -1,000.00          -1,055.10             100.00           1,155.10   000000 000000004
+DESIGNER     20000004  OPER A           -1,000.00          -1,010.10             100.00           1,110.10   000000 000000002
+OPS          20000005  OPER A           -1,000.00          -1,000.10             500.00           1,500.10   000000 000000001
+BROKER       20000006  OPER A           -1,000.00          -1,000.10             500.00           1,500.10   000000 000000001
+ROGUE-BOT    20000007  OPER A             -500.00            -500.05               0.00             500.05   000000 000000001
+RESEARCHER   21000001  RSRV A             -500.00            -500.07               0.00             500.07   000000 000000001
+CODER        21000002  RSRV A             -500.00            -500.07               0.00             500.07   000000 000000001
+
+SECTION 5: ESCROW HOLD REGISTER & HITL PENDING APPROVAL QUEUE
+------------------------------------------------------------------------------------------------------------------------------------
+  ESCROW HOLDS: HOLD-ID       PAYER     PAYEE                AMOUNT  CREATED   EXPIRY    ST AGENT        MEMO
+                HLD-R-0001    20000001  20000004              50.00  20261202  20261210  O  RESEARCHER   UI MOCKUP ESCROW FOR D
+
+  HITL QUEUE  : PEND-ID       AGENT        DR-ACCT   CR-ACCT              AMOUNT  CREATED   EXPIRY    ST MEMO
+                HITL-R-001    RESEARCHER   20000001  20000005             310.00  20261202  20261205  P  LARGE GPU CLUSTER PURC
+
+SECTION 6: REJECT & EXCEPTION REGISTER
+------------------------------------------------------------------------------------------------------------------------------------
+  REC#    AGENT        TXN-REF       CODE  REASON DETAIL
+------------------------------------------------------------------------------------------------------------------------------------
+  000007  RESEARCHER   HITL-R-001    H001  Exceeds HITL limit; routed to pending approval queue
+  000003  CODER        CMP-BAD-01    E018  Compound entry unbalanced or invalid leg (group rejected)
+  000004  CODER        CMP-BAD-01    E018  Compound entry unbalanced or invalid leg (group rejected)
+  000003  ROGUE-BOT    TRAILER       E006  Trailer amount control total mismatch (entire file rejected)
+
+SECTION 7: ROUNDING ADJUSTMENT ACCOUNT (39990000) & DRIFT WATCH
+------------------------------------------------------------------------------------------------------------------------------------
+  39990000 ROUNDING ADJUSTMENT   OPENING=              0.00   DELTA=              0.00   CLOSING=              0.00
+====================================================================================================================================
+  *** END OF GREENBAR AUDIT REPORT  -  PLAY MONEY ONLY  -  NOT FINANCIAL OR ACCOUNTING ADVICE ***
+====================================================================================================================================
