@@ -11,9 +11,9 @@
 > mfw the batch window and SHA-256 are the trust model
 ```
 
-**Status: v3.0.0 complete (Waves 0 through 14 built and verified on GnuCOBOL 3.2).** All 45 COBOL source, library, auditor and test files compile with zero warnings and pass the 7-rule static auditor, post-quantum `L-LMS-SHA256` signature and key rotation tests, 2-of-3 operator quorum tests, Maxwell Merkle Sum Tree solvency proof tests, air-gapped 2-bank HTLC atomic swap settlement, canonical `SPEC.md` conformance vectors (bit-for-bit cross-verified against Python `hashlib.sha256`), adversarial security suite, 1,000-tie rounding bias study, 7-day economy simulation, and 30-day continuous close + month-end P&L close (`g0000`..`g0031`). See [SPEC.md](SPEC.md), [DISCLAIMER.md](DISCLAIMER.md), [ROADMAP.md](ROADMAP.md), and [docs/architecture.md](docs/architecture.md).
+**Status: v4.0.0 complete (Waves 0 through 20 + Operator Workbench built and verified on GnuCOBOL 3.2).** All 56 COBOL source, library, auditor and test files compile with zero warnings and pass the 7-rule static auditor, crash-safe writer locks + canonical 10-artifact generation manifests + external checkpoint rollback protection, `O(log N)` binary search + 256x256 byte-lookup SHA-256 (4.34x measured PQ speedup), pure-COBOL FIPS 180-4 SHA-512 + beyond-CNSA dual-hash red-team battery + durable leaf custody (`KEYGEN-SAFE`/`SIGN-SAFE`), local read-only MCP `2026-07-28` stdio server, 2-node synthetic settlement reconciliation (`FINAL`/`REFUNDED`/`UNRESOLVED`), auditable COBOL money-mechanics lab, unified safe CLI front-door (`bin/ledgerbol`), 3270 close-and-reconcile workbench (Green/Amber/Monochrome + zero-ANSI shift handoff receipts), canonical `SPEC.md` conformance vectors, 7-day economy simulation, and 30-day continuous close + month-end P&L close (`g0000`..`g0031`). See [SPEC.md](SPEC.md), [DISCLAIMER.md](DISCLAIMER.md), [ROADMAP.md](ROADMAP.md), and [docs/architecture.md](docs/architecture.md).
 
-> **Independent research software.** LedgerBol models banking and crypto-style settlement with synthetic units only. It does not hold funds, accept real financial data, connect to rails, or provide a banking service. Research cryptography is not independently audited, validated, or a claim of confidentiality. The [roadmap](ROADMAP.md#proposed-waves-15-20-build-out-the-research-reference) separates shipped evidence from future work; see the [scope notice](DISCLAIMER.md).
+> **Independent research software.** LedgerBol models banking and crypto-style settlement with synthetic units only. It does not hold funds, accept real financial data, connect to rails, or provide a banking service. Research cryptography is not independently audited, validated, or a claim of confidentiality. See [ROADMAP.md](ROADMAP.md) and the [scope notice](DISCLAIMER.md).
 
 ## Screenshots (captured from live COBOL runs)
 
@@ -37,6 +37,12 @@
 
 COBOL was made for business records: fixed-layout files, exact decimal arithmetic, deterministic control totals and reports a person can audit. Autonomous AI agents act fast and sometimes wrongly. Giving them a live API with instant finality turns a prompt loop into an empty vault. A nightly batch window turns time into a trust boundary:
 
+- **Crash-safe single-writer commits, canonical manifests & external checkpoints (Wave 15):** Single-writer `master/batch.lock`, fail-closed strict CLI parser (`rc=2`), identical replay (`E003`) vs. conflicting retry (`E044`) digest tracking, self-sealing `master/manifest.gNNNN` binding all 10 authoritative generation artifacts, and external checkpoint rollback/fork verification (`ledgerbol-verify --checkpoint`).
+- **Measured pure-COBOL scale & seeded stress kit (Wave 16):** Phase timing (`master/metrics.gNNNN`), deterministic COBOL seeded workload generator (`bin/ledgerbol-gen`), `O(log N)` binary account search, and endian-independent 256x256 byte-lookup SHA-256 (4.34x measured PQ speedup, byte-for-byte identical ledger outputs).
+- **Beyond-CNSA 2.0 dual-hash hardening & durable leaf custody (Wave 17):** 100% pure-COBOL FIPS 180-4 `SHA-512` (256-bit post-quantum Grover preimage margin), `POLICY|STRICT` fail-closed v2 envelopes binding `LEDGER-ID`, `PURPOSE`, `EXPIRY`, `SHA-256`, and `SHA-512` (`E045`-`E047`), revocation lists, and crash-safe durable leaf counters (`ledgerbol-pq KEYGEN-SAFE`/`SIGN-SAFE`, zero secrets on argv).
+- **Local pure-COBOL MCP `2026-07-28` stdio server & Agent Skill (Wave 18):** `bin/ledgerbol-mcp` exposes strictly read-only, principal-scoped reconciliation receipts over newline-delimited JSON-RPC 2.0 with zero snapshot mutation and cross-principal scope isolation (`-32003 SCOPE_DENIED`).
+- **2-node synthetic settlement reconciliation & money-mechanics lab (Waves 19-20):** `bin/ledgerbol-reconcile` classifies cross-node synthetic swaps (`SYN-USD` / `SYN-JOULE`) into `FINAL`, `REFUNDED`, or `UNRESOLVED` with per-asset conservation; `bin/ledgerbol-lab` turns popular banking claims into falsifiable packed-decimal COBOL experiments.
+- **Unified safe CLI front-door & 3270 close-and-reconcile workbench (Issue #8):** `bin/ledgerbol` provides safe read-only `status`/`receipt`/`explain`/`help` with `--json` and space-path support; `bin/ledgerbol-inquiry` adds Close Cockpit evidence state, Exception Triage (`X`), zero-ANSI plain shift receipts (`Y`), and Green/Amber/Monochrome palettes.
 - **Post-quantum stateful hash-based signatures (`L-LMS-SHA256`):** 100% pure-COBOL Merkle signature scheme (`src/lib/pq-lms.cob`, `ledgerbol-pq`) modeled on NIST SP 800-208 / RFC 8554 (`w=4`, 133 Winternitz chains, tree height `h=1..10`) relying strictly on SHA-256 collision and preimage resistance (zero elliptic curves, zero RSA). Monotonic batch sequences enforce one-time leaf non-reuse on-ledger, with on-ledger key rotation (`ROT`).
 - **M-of-N post-quantum operator quorum:** Privileged `OPERATOR` batches (`APR`, `REJ`, `FRZ`, `UFR`, `OPN`, `LIM`, `CLS`, `REV`, `ROT`) can require `M` distinct valid `L-LMS-SHA256` signatures from `N` registered operator keys (`schedules/quorum.dat`), rejecting duplicate-signer replays (`E041`).
 - **Maxwell Signed-Balance Merkle Sum Trees (`MST-SHA256`):** Every close automatically publishes `master/merkle.gNNNN` committing every account balance and proving global `0.00` solvency at the root (`src/lib/merkle-sum.cob`). Any participant can generate and independently verify `O(log N)` inclusion-and-solvency proofs (`ledgerbol-prove`) without seeing other accounts' balances.
@@ -83,26 +89,33 @@ GnuCOBOL 3.2's NEWS says that "while COLOR and CONTROL are parsed for SCREEN SEC
 
 ```sh
 ./build.sh                         # audit 7 COBOL rules, build all binaries
-./build.sh test                    # run all unit, PQ, Merkle, HTLC, conformance, v2, 7d & 30d tests
+./build.sh test                    # run all unit, PQ, SHA-512, MCP, lab, UX, v2, v3, 7d & 30d tests
+./bin/ledgerbol                    # show safe front-door CLI help (no side effects)
+./bin/ledgerbol status --json      # read-only close cockpit summary in strict JSON
+./bin/ledgerbol explain E044       # plain-English reason code lookup
 ./bin/ledgerbol-init               # initialize genesis master.g0000 and schedules
-./bin/ledgerbol-pq KEYGEN seed 02 agent.pub               # generate L-LMS-SHA256 PQ keypair
-./bin/ledgerbol-inbox BUILD a.pipe inbox/RESEARCHER.txn   # package agent inbox
-./bin/ledgerbol-pq SIGN seed 02 0000 RESEARCHER inbox/RESEARCHER.txn inbox/RESEARCHER.sig
-./bin/ledgerbol-batch              # run the nightly batch (or DRY-RUN)
-./bin/ledgerbol-prove PROVE 20000001 proof.txt            # emit O(log N) solvency proof
-./bin/ledgerbol-prove VERIFY <mst-root> proof.txt         # verify inclusion + 0.00 solvency
-./bin/ledgerbol-close              # period-end P&L close + 132-col income statement
-./bin/ledgerbol-report             # generate 132-column greenbar report
-./bin/ledgerbol-export             # export reports/accounts.csv and journal.csv
-./bin/ledgerbol-verify             # replay SHA-256 chain & Merkle Sum Roots from genesis
-./bin/ledgerbol-inquiry            # launch 3270-style green/amber inquiry screen
-less reports/greenbar.txt          # read the audit report
+./bin/ledgerbol-pq KEYGEN-SAFE seed.txt key.state 02 agent.pub   # durable PQ keygen
+./bin/ledgerbol-inbox BUILD a.pipe inbox/RESEARCHER.txn          # package agent inbox
+./bin/ledgerbol-batch 20261202 DRY-RUN --out-dir ./preview       # isolated read-only preview
+./bin/ledgerbol-batch 20261202                                   # commit next generation
+./bin/ledgerbol-prove PROVE 20000001 proof.txt                   # emit O(log N) solvency proof
+./bin/ledgerbol-verify --checkpoint ext.chk                      # replay + external checkpoint
+./bin/ledgerbol-reconcile node-a SYN-USD node-b SYN-JOULE SWAP1 --json
+./bin/ledgerbol-mcp --snapshot . --principal RESEARCHER          # local MCP 2026-07-28 stdio
+./bin/ledgerbol-lab LOAN-CREATION BASE                           # auditable money-mechanics lab
+./bin/ledgerbol-inquiry                                          # 3270 green/amber/mono workbench
 ```
 
 ## Docs
 
-- [SPEC.md](SPEC.md): canonical v3.0 protocol specification (deterministic state machine, `L-LMS-SHA256`, `MST-SHA256`, HTLCs, M-of-N quorum).
-- [DISCLAIMER.md](DISCLAIMER.md): non-financial research scope and experimental cryptography notice.
+- [SPEC.md](SPEC.md): canonical v3.0+ protocol specification (deterministic state machine, `L-LMS-SHA256`, `MST-SHA256`, HTLCs, M-of-N quorum).
+- [DISCLAIMER.md](DISCLAIMER.md): non-financial research scope, ethical/legal boundaries, and experimental cryptography notice.
+- [docs/pq-profile.md](docs/pq-profile.md): post-quantum verification, beyond-CNSA dual-hash hardening (`SHA-256` + `SHA-512`), and durable key-custody profile.
+- [docs/benchmarks.md](docs/benchmarks.md): verified single-node capacity envelope, phase metrics, and measured 4.34x SHA-256/PQ optimization.
+- [docs/cli-contract.md](docs/cli-contract.md): safe CLI front-door contract, exit codes, and 3270 close-and-reconcile workbench.
+- [docs/money-lab.md](docs/money-lab.md): falsifiable COBOL money-mechanics claim cards (loan creation, illiquidity vs. insolvency, audit scope).
+- [docs/post-singularity-economics.md](docs/post-singularity-economics.md): research note on post-singularity cost curves, physical scarcity floors, and lawful/ethical guardrails.
+- [skills/ledgerbol-reconcile/SKILL.md](skills/ledgerbol-reconcile/SKILL.md): Agent Skill for read-only synthetic close inspection via `ledgerbol-mcp`.
 - [vectors/conformance-v3.dat](vectors/conformance-v3.dat): cross-verified canonical protocol conformance vectors.
 - [ROADMAP.md](ROADMAP.md): wave-by-wave build and validation plan.
 - [PRINCIPLES.md](PRINCIPLES.md): design goals and explicit non-goals.

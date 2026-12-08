@@ -30,6 +30,12 @@ FILE-CONTROL.
     SELECT MERK-FILE ASSIGN TO WS-MERK-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
+    SELECT MANIF-FILE ASSIGN TO WS-MANIF-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT CHK-FILE ASSIGN TO WS-CHK-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
 
 DATA DIVISION.
 FILE SECTION.
@@ -50,6 +56,12 @@ COPY "summary-rec.cpy".
 
 FD  MERK-FILE.
 01  FD-MERK-REC               PIC X(160).
+
+FD  MANIF-FILE.
+01  FD-MANIF-REC              PIC X(160).
+
+FD  CHK-FILE.
+01  FD-CHK-REC                PIC X(160).
 
 WORKING-STORAGE SECTION.
 COPY "jrn-rec.cpy".
@@ -72,6 +84,34 @@ COPY "hold-rec.cpy".
 01  WS-HOLD-PATH              PIC X(64) VALUE SPACES.
 01  WS-SUM-PATH               PIC X(64) VALUE SPACES.
 01  WS-MERK-PATH              PIC X(64) VALUE SPACES.
+01  WS-MANIF-PATH             PIC X(64) VALUE SPACES.
+01  WS-CHK-PATH               PIC X(256) VALUE SPACES.
+01  WS-CHK-MODE               PIC X(1) VALUE "N".
+01  WS-CHK-GEN                PIC 9(4) VALUE 0.
+01  WS-CHK-HASH               PIC X(64) VALUE SPACES.
+01  WS-CHK-MATCHED            PIC 9 VALUE 0.
+01  WS-ARGC                   PIC 9(4) COMP-5 VALUE 0.
+01  WS-ARG-I                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-ARG-VAL                PIC X(256) VALUE SPACES.
+01  WS-ARG-UP                 PIC X(256) VALUE SPACES.
+01  WS-EXPECT-CHK             PIC X(1) VALUE "N".
+01  WS-MF-PATH                PIC X(64) VALUE SPACES.
+01  WS-MF-ACT-HASH            PIC X(64) VALUE SPACES.
+01  WS-MF-H-MAST              PIC X(64) VALUE SPACES.
+01  WS-MF-H-JRN               PIC X(64) VALUE SPACES.
+01  WS-MF-H-HOLD              PIC X(64) VALUE SPACES.
+01  WS-MF-H-PEND              PIC X(64) VALUE SPACES.
+01  WS-MF-H-REJ               PIC X(64) VALUE SPACES.
+01  WS-MF-H-HTLC              PIC X(64) VALUE SPACES.
+01  WS-MF-H-MERK              PIC X(64) VALUE SPACES.
+01  WS-MF-H-PQ                PIC X(64) VALUE SPACES.
+01  WS-MF-H-RPL               PIC X(64) VALUE SPACES.
+01  WS-MF-H-SUM               PIC X(64) VALUE SPACES.
+01  WS-MF-PARENT              PIC X(64) VALUE SPACES.
+01  WS-MF-CHAIN               PIC X(64) VALUE SPACES.
+01  WS-MF-SEAL-FILE           PIC X(64) VALUE SPACES.
+01  WS-MF-SEAL-CALC           PIC X(64) VALUE SPACES.
+01  WS-MF-LINES               PIC 9(3) COMP-5 VALUE 0.
 
 01  WS-MST-OP                 PIC X(1) VALUE "B".
 01  WS-MST-TGT                PIC 9(4) COMP-5 VALUE 1.
@@ -121,6 +161,11 @@ COPY "hold-rec.cpy".
 
 PROCEDURE DIVISION.
 MAIN-PARA.
+    PERFORM PARSE-VERIFY-ARGS
+    IF WS-CHK-MODE = "R"
+        PERFORM LOAD-EXTERNAL-CHECKPOINT
+    END-IF
+
     OPEN INPUT CTRL-FILE
     IF WS-FSTAT NOT = "00"
         DISPLAY "VERIFY FAIL: Cannot open master/control.dat"
@@ -140,12 +185,39 @@ MAIN-PARA.
     MOVE CTRL-MASTER-HASH TO WS-TIP-MAST-HASH
     MOVE CTRL-CHAIN-HASH  TO WS-TIP-CHAIN-HASH
 
+    IF WS-CHK-MODE = "R" AND WS-TIP-GEN < WS-CHK-GEN
+        DISPLAY "VERIFY FAIL: Rollback detected! Tip g" WS-TIP-GEN
+                " is behind external checkpoint g" WS-CHK-GEN
+        ADD 1 TO WS-FAILS
+    END-IF
+
     DISPLAY "LEDGERBOL-VERIFY: Replaying genesis g0000 -> g" WS-TIP-GEN
     PERFORM VERIFY-GENESIS
+    IF WS-CHK-MODE = "R" AND WS-CHK-GEN = 0
+        IF WS-CHAIN-HASH = WS-CHK-HASH
+            MOVE 1 TO WS-CHK-MATCHED
+        ELSE
+            DISPLAY "VERIFY FAIL: Genesis chain seal mismatches external checkpoint"
+            ADD 1 TO WS-FAILS
+        END-IF
+    END-IF
 
     PERFORM VARYING WS-GEN FROM 1 BY 1 UNTIL WS-GEN > WS-TIP-GEN
         PERFORM VERIFY-GENERATION
+        IF WS-CHK-MODE = "R" AND WS-GEN = WS-CHK-GEN
+            IF WS-CHAIN-HASH = WS-CHK-HASH
+                MOVE 1 TO WS-CHK-MATCHED
+            ELSE
+                DISPLAY "VERIFY FAIL: Fork/rewrite detected at checkpoint g" WS-CHK-GEN
+                ADD 1 TO WS-FAILS
+            END-IF
+        END-IF
     END-PERFORM
+
+    IF WS-CHK-MODE = "R" AND WS-CHK-MATCHED = 0
+        DISPLAY "VERIFY FAIL: External checkpoint g" WS-CHK-GEN " was not anchored"
+        ADD 1 TO WS-FAILS
+    END-IF
 
     IF WS-MAST-HASH NOT = WS-TIP-MAST-HASH
         DISPLAY "VERIFY FAIL: Tip master hash != control.dat"
@@ -164,10 +236,84 @@ MAIN-PARA.
         DISPLAY "VERIFY RESULT: FAIL (" WS-FAILS " errors)"
         MOVE 1 TO RETURN-CODE
     ELSE
+        IF WS-CHK-MODE = "W"
+            PERFORM WRITE-EXTERNAL-CHECKPOINT
+        END-IF
         DISPLAY "VERIFY RESULT: PASS (all generations g0000..g" WS-TIP-GEN " proved)"
         MOVE 0 TO RETURN-CODE
     END-IF
     STOP RUN.
+
+PARSE-VERIFY-ARGS.
+    ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
+    MOVE "N" TO WS-CHK-MODE WS-EXPECT-CHK
+    PERFORM VARYING WS-ARG-I FROM 1 BY 1 UNTIL WS-ARG-I > WS-ARGC
+        MOVE SPACES TO WS-ARG-VAL WS-ARG-UP
+        ACCEPT WS-ARG-VAL FROM ARGUMENT-VALUE
+        MOVE FUNCTION UPPER-CASE(FUNCTION TRIM(WS-ARG-VAL)) TO WS-ARG-UP
+        EVALUATE TRUE
+            WHEN WS-EXPECT-CHK NOT = "N"
+                MOVE FUNCTION TRIM(WS-ARG-VAL) TO WS-CHK-PATH
+                MOVE WS-EXPECT-CHK TO WS-CHK-MODE
+                MOVE "N" TO WS-EXPECT-CHK
+            WHEN WS-ARG-UP = "--CHECKPOINT"
+                MOVE "R" TO WS-EXPECT-CHK
+            WHEN WS-ARG-UP = "--WRITE-CHECKPOINT"
+                MOVE "W" TO WS-EXPECT-CHK
+            WHEN OTHER
+                DISPLAY "VERIFY USAGE ERROR: Unknown argument: " FUNCTION TRIM(WS-ARG-VAL)
+                    UPON SYSERR
+                MOVE 2 TO RETURN-CODE
+                STOP RUN
+        END-EVALUATE
+    END-PERFORM
+    IF WS-EXPECT-CHK NOT = "N"
+        DISPLAY "VERIFY USAGE ERROR: Missing path after checkpoint option" UPON SYSERR
+        MOVE 2 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    .
+
+LOAD-EXTERNAL-CHECKPOINT.
+    OPEN INPUT CHK-FILE
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "VERIFY FAIL: Cannot open external checkpoint " FUNCTION TRIM(WS-CHK-PATH)
+        MOVE 1 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    MOVE SPACES TO FD-CHK-REC
+    READ CHK-FILE
+        AT END
+            DISPLAY "VERIFY FAIL: Empty external checkpoint file"
+            CLOSE CHK-FILE
+            MOVE 1 TO RETURN-CODE
+            STOP RUN
+    END-READ
+    CLOSE CHK-FILE
+    IF FD-CHK-REC(1:7) NOT = "CHK-V1|" OR FD-CHK-REC(8:4) IS NOT NUMERIC
+        DISPLAY "VERIFY FAIL: Malformed external checkpoint format"
+        MOVE 1 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    MOVE FD-CHK-REC(8:4)  TO WS-CHK-GEN
+    MOVE FD-CHK-REC(13:64) TO WS-CHK-HASH
+    .
+
+WRITE-EXTERNAL-CHECKPOINT.
+    OPEN OUTPUT CHK-FILE
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "VERIFY FAIL: Cannot write checkpoint " FUNCTION TRIM(WS-CHK-PATH)
+        MOVE 1 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    MOVE SPACES TO FD-CHK-REC
+    STRING "CHK-V1|" WS-TIP-GEN "|" WS-CHAIN-HASH
+        DELIMITED BY SIZE INTO FD-CHK-REC
+    END-STRING
+    WRITE FD-CHK-REC
+    CLOSE CHK-FILE
+    DISPLAY "CHECKPOINT WRITTEN: g" WS-TIP-GEN " -> " FUNCTION TRIM(WS-CHK-PATH)
+    .
 
 VERIFY-GENESIS.
     MOVE "master/master.g0000" TO WS-MAST-PATH
@@ -436,9 +582,176 @@ VERIFY-GENERATION.
         CLOSE MERK-FILE
     END-IF
 
+    *> Independently verify canonical generation manifest if master/manifest.gNNNN exists
+    PERFORM VERIFY-GEN-MANIFEST
+
     IF WS-GEN-OK = 1
         DISPLAY "  [g" WS-GEN-STR "] PASS  date=" WS-BUS-DATE
                 "  seal=" WS-CHAIN-HASH(1:16) "..."
+    END-IF
+    .
+
+VERIFY-GEN-MANIFEST.
+    MOVE SPACES TO WS-MANIF-PATH
+    STRING "master/manifest.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MANIF-PATH
+    OPEN INPUT MANIF-FILE
+    IF WS-FSTAT NOT = "00"
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE SPACES TO WS-MF-H-MAST WS-MF-H-JRN WS-MF-H-HOLD WS-MF-H-PEND
+                   WS-MF-H-REJ WS-MF-H-HTLC WS-MF-H-MERK WS-MF-H-PQ
+                   WS-MF-H-RPL WS-MF-H-SUM WS-MF-PARENT WS-MF-CHAIN
+                   WS-MF-SEAL-FILE
+    MOVE 0 TO WS-EOF WS-MF-LINES
+    PERFORM UNTIL WS-EOF = 1
+        READ MANIF-FILE
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                ADD 1 TO WS-MF-LINES
+                EVALUATE TRUE
+                    WHEN FD-MANIF-REC(1:10) = "MF-PARENT|"
+                        MOVE FD-MANIF-REC(11:64) TO WS-MF-PARENT
+                    WHEN FD-MANIF-REC(1:14) = "MF-SHA|MASTER|"
+                        MOVE FD-MANIF-REC(15:64) TO WS-MF-H-MAST
+                    WHEN FD-MANIF-REC(1:15) = "MF-SHA|JOURNAL|"
+                        MOVE FD-MANIF-REC(16:64) TO WS-MF-H-JRN
+                    WHEN FD-MANIF-REC(1:13) = "MF-SHA|HOLDS|"
+                        MOVE FD-MANIF-REC(14:64) TO WS-MF-H-HOLD
+                    WHEN FD-MANIF-REC(1:15) = "MF-SHA|PENDING|"
+                        MOVE FD-MANIF-REC(16:64) TO WS-MF-H-PEND
+                    WHEN FD-MANIF-REC(1:15) = "MF-SHA|REJECTS|"
+                        MOVE FD-MANIF-REC(16:64) TO WS-MF-H-REJ
+                    WHEN FD-MANIF-REC(1:12) = "MF-SHA|HTLC|"
+                        MOVE FD-MANIF-REC(13:64) TO WS-MF-H-HTLC
+                    WHEN FD-MANIF-REC(1:14) = "MF-SHA|MERKLE|"
+                        MOVE FD-MANIF-REC(15:64) TO WS-MF-H-MERK
+                    WHEN FD-MANIF-REC(1:14) = "MF-SHA|PQKEYS|"
+                        MOVE FD-MANIF-REC(15:64) TO WS-MF-H-PQ
+                    WHEN FD-MANIF-REC(1:14) = "MF-SHA|REPLAY|"
+                        MOVE FD-MANIF-REC(15:64) TO WS-MF-H-RPL
+                    WHEN FD-MANIF-REC(1:15) = "MF-SHA|SUMMARY|"
+                        MOVE FD-MANIF-REC(16:64) TO WS-MF-H-SUM
+                    WHEN FD-MANIF-REC(1:9) = "MF-CHAIN|"
+                        MOVE FD-MANIF-REC(10:64) TO WS-MF-CHAIN
+                    WHEN FD-MANIF-REC(1:8) = "MF-SEAL|"
+                        MOVE FD-MANIF-REC(9:64) TO WS-MF-SEAL-FILE
+                END-EVALUATE
+        END-READ
+    END-PERFORM
+    CLOSE MANIF-FILE
+
+    IF WS-MF-LINES < 17
+        OR WS-MF-PARENT NOT = WS-PREV-CHAIN
+        OR WS-MF-H-MAST NOT = WS-MAST-HASH
+        OR WS-MF-H-JRN  NOT = WS-JRN-HASH
+        OR WS-MF-CHAIN  NOT = WS-CHAIN-HASH
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest header/chain/master mismatch"
+        MOVE 0 TO WS-GEN-OK
+        ADD 1 TO WS-FAILS
+        EXIT PARAGRAPH
+    END-IF
+
+    *> Verify every bound sidecar artifact digest on disk
+    MOVE SPACES TO WS-MF-PATH
+    STRING "master/holds.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MF-PATH
+    PERFORM CHECK-MF-FILE-HASH
+    IF WS-MF-ACT-HASH NOT = WS-MF-H-HOLD
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest HOLDS digest mismatch"
+        MOVE 0 TO WS-GEN-OK
+        ADD 1 TO WS-FAILS
+    END-IF
+
+    MOVE SPACES TO WS-MF-PATH
+    STRING "master/pending.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MF-PATH
+    PERFORM CHECK-MF-FILE-HASH
+    IF WS-MF-ACT-HASH NOT = WS-MF-H-PEND
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest PENDING digest mismatch"
+        MOVE 0 TO WS-GEN-OK
+        ADD 1 TO WS-FAILS
+    END-IF
+
+    MOVE SPACES TO WS-MF-PATH
+    STRING "master/rejects.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MF-PATH
+    PERFORM CHECK-MF-FILE-HASH
+    IF WS-MF-ACT-HASH NOT = WS-MF-H-REJ
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest REJECTS digest mismatch"
+        MOVE 0 TO WS-GEN-OK
+        ADD 1 TO WS-FAILS
+    END-IF
+
+    MOVE SPACES TO WS-MF-PATH
+    STRING "master/htlc.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MF-PATH
+    PERFORM CHECK-MF-FILE-HASH
+    IF WS-MF-ACT-HASH NOT = WS-MF-H-HTLC
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest HTLC digest mismatch"
+        MOVE 0 TO WS-GEN-OK
+        ADD 1 TO WS-FAILS
+    END-IF
+
+    MOVE SPACES TO WS-MF-PATH
+    STRING "master/merkle.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MF-PATH
+    PERFORM CHECK-MF-FILE-HASH
+    IF WS-MF-ACT-HASH NOT = WS-MF-H-MERK
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest MERKLE digest mismatch"
+        MOVE 0 TO WS-GEN-OK
+        ADD 1 TO WS-FAILS
+    END-IF
+
+    MOVE SPACES TO WS-MF-PATH
+    STRING "master/pq-keys.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MF-PATH
+    PERFORM CHECK-MF-FILE-HASH
+    IF WS-MF-ACT-HASH NOT = WS-MF-H-PQ
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest PQKEYS digest mismatch"
+        MOVE 0 TO WS-GEN-OK
+        ADD 1 TO WS-FAILS
+    END-IF
+
+    MOVE SPACES TO WS-MF-PATH
+    STRING "master/replay.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MF-PATH
+    PERFORM CHECK-MF-FILE-HASH
+    IF WS-MF-ACT-HASH NOT = WS-MF-H-RPL
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest REPLAY digest mismatch"
+        MOVE 0 TO WS-GEN-OK
+        ADD 1 TO WS-FAILS
+    END-IF
+
+    MOVE SPACES TO WS-MF-PATH
+    STRING "master/summary.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MF-PATH
+    PERFORM CHECK-MF-FILE-HASH
+    IF WS-MF-ACT-HASH NOT = WS-MF-H-SUM
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest SUMMARY digest mismatch"
+        MOVE 0 TO WS-GEN-OK
+        ADD 1 TO WS-FAILS
+    END-IF
+
+    *> Verify canonical self-seal
+    MOVE "M" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "MF-V1|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-STR "|" WS-BUS-DATE "|"
+           WS-MF-PARENT "|" WS-MF-H-MAST "|" WS-MF-H-JRN "|"
+           WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
+           WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
+           WS-MF-CHAIN
+        DELIMITED BY SIZE INTO WS-SHA-DATA
+    END-STRING
+    MOVE 822 TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-SEAL-CALC WS-SHA-ERR
+    IF WS-MF-SEAL-CALC NOT = WS-MF-SEAL-FILE
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest self-seal mismatch"
+        MOVE 0 TO WS-GEN-OK
+        ADD 1 TO WS-FAILS
+    END-IF
+    .
+
+CHECK-MF-FILE-HASH.
+    MOVE "F" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA WS-MF-ACT-HASH
+    MOVE WS-MF-PATH TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-MF-PATH)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-ACT-HASH WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0
+        MOVE ALL "X" TO WS-MF-ACT-HASH
     END-IF
     .
 

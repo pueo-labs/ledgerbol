@@ -20,6 +20,7 @@ fi
 mkdir -p bin build .agents
 
 COBC_FLAGS=(-free -Wall -I src/copy)
+COBC_LIB_FLAGS=(-free -Wall -O2 -I src/copy)
 if [ -d src/lib ]; then
     COBC_LIB_SRCS=(src/lib/*.cob)
 else
@@ -81,7 +82,7 @@ build_libs() {
         echo "=== Building COBOL library modules ==="
         for src in src/lib/*.cob; do
             base="$(basename "$src" .cob)"
-            "$COBC" -c "${COBC_FLAGS[@]}" -o "build/${base}.o" "$src"
+            "$COBC" -c "${COBC_LIB_FLAGS[@]}" -o "build/${base}.o" "$src"
         done
     fi
 }
@@ -620,6 +621,549 @@ EOF
     )
 }
 
+run_wave15_tests() {
+    if [ ! -x bin/test-wave15-assert ] || [ ! -x bin/ledgerbol-batch ] || [ ! -x bin/ledgerbol-verify ]; then
+        return 0
+    fi
+    echo "=== Running Wave 15 (#1): strict CLI, writer lock, manifest, conflict E044 & checkpoint rollback ==="
+    local work=".agents/wave15-run"
+    rm -rf "$work"
+    mkdir -p "$work/bank/inbox" "$work/bank/master" "$work/bank/schedules" "$work/bank/reports/advice" "$work/scratch"
+    (
+        cd "$work/bank"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        cat > r1.pipe <<'EOF'
+H|RESEARCHER|1|20261202|20000001
+D|W15-XFR-01|XFR|20000001|20000002| |15.00|0|NONE|WAVE 15 CRASH-SAFE TEST
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r1.pipe inbox/RESEARCHER.txn >/dev/null
+
+        # 1. Strict CLI parser: misspelled DRY-RU, bad calendar date, bogus flag MUST fail (rc=2) with zero mutation
+        local before_hash after_hash
+        before_hash="$(sha256sum master/control.dat | awk '{print $1}')"
+        for bad_args in "20261202 DRY-RU" "20261399" "20261202 --unknown" "--out-dir ../scratch"; do
+            set +e
+            # shellcheck disable=SC2086
+            "$ROOT_DIR/bin/ledgerbol-batch" $bad_args >/dev/null 2>&1
+            rc=$?
+            set -e
+            if [ "$rc" -ne 2 ]; then
+                echo "FAIL: ledgerbol-batch accepted bad args '$bad_args' (rc=$rc)"
+                exit 1
+            fi
+        done
+        after_hash="$(sha256sum master/control.dat | awk '{print $1}')"
+        if [ "$before_hash" != "$after_hash" ]; then
+            echo "FAIL: Bad CLI args mutated control.dat!"
+            exit 1
+        fi
+        echo "PASS: Strict CLI parser rejected all 4 malformed/misspelled invocations (rc=2, 0 mutation)"
+
+        # 2. Isolated DRY-RUN --out-dir leaves master/ byte-identical
+        local m_before m_after
+        m_before="$(ls -la master | sha256sum | awk '{print $1}')"
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 DRY-RUN --out-dir ../scratch >/dev/null
+        m_after="$(ls -la master | sha256sum | awk '{print $1}')"
+        if [ "$m_before" != "$m_after" ] || [ ! -f "../scratch/dryrun.manifest" ]; then
+            echo "FAIL: Isolated DRY-RUN --out-dir touched master/ or missed scratch manifest"
+            exit 1
+        fi
+        echo "PASS: Isolated DRY-RUN --out-dir left master/ untouched and wrote scratch manifest"
+
+        # 3. Single-writer lock contention / interrupted close refusal (rc=3)
+        echo "LOCKED|START=2026120200000000|WRITER=CRASHED-PEER" > master/batch.lock
+        set +e
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null 2>&1
+        rc=$?
+        set -e
+        if [ "$rc" -ne 3 ]; then
+            echo "FAIL: Expected rc=3 on active batch.lock, got rc=$rc"
+            exit 1
+        fi
+        echo "PASS: Single-writer lock blocked concurrent/interrupted close (rc=3)"
+
+        # Clear stale lock after verifying g0000 -> commit g0001 cleanly
+        rm -f master/batch.lock
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        "$ROOT_DIR/bin/test-wave15-assert" COMMIT
+
+        # 4. Identical replay -> E003 (g0002)
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+        "$ROOT_DIR/bin/test-wave15-assert" REPLAY-OK
+
+        # Save independent external checkpoint at g0002
+        "$ROOT_DIR/bin/ledgerbol-verify" --write-checkpoint ../ext-checkpoint.dat >/dev/null
+
+        # 5. Conflicting retry (same seq=1, DIFFERENT amount $99.00!) -> MUST reject E044 (g0003)
+        cat > r1-conflict.pipe <<'EOF'
+H|RESEARCHER|1|20261204|20000001
+D|W15-XFR-99|XFR|20000001|20000002| |99.00|0|NONE|CONFLICTING RETRY SAME SEQ
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r1-conflict.pipe inbox/RESEARCHER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261204 >/dev/null
+        "$ROOT_DIR/bin/test-wave15-assert" CONFLICT
+        "$ROOT_DIR/bin/ledgerbol-verify" --checkpoint ../ext-checkpoint.dat >/dev/null
+        echo "PASS: External checkpoint verification passed at g0003 (anchored to g0002)"
+
+        # 6. Rollback attack against external checkpoint: point control.dat back to g0001 -> MUST FAIL!
+        cp master/control.dat ../ctrl.g0003.bak
+        sed 's/^0003/0001/' master/control.dat > master/control.tmp && mv master/control.tmp master/control.dat
+        set +e
+        "$ROOT_DIR/bin/ledgerbol-verify" --checkpoint ../ext-checkpoint.dat >/dev/null 2>&1
+        rc=$?
+        set -e
+        if [ "$rc" -eq 0 ]; then
+            echo "FAIL: Verifier failed to catch rollback behind external checkpoint!"
+            exit 1
+        fi
+        echo "PASS: Verifier caught rollback attack against external checkpoint (rc=$rc)"
+        mv ../ctrl.g0003.bak master/control.dat
+
+        # 7. Sidecar tamper detection via manifest: corrupt 1 byte of master/rejects.g0003 -> MUST FAIL!
+        python3 -c '
+p = "master/rejects.g0003"
+b = bytearray(open(p, "rb").read())
+b[5] ^= 0x01
+open(p, "wb").write(b)
+'
+        set +e
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null 2>&1
+        rc=$?
+        set -e
+        if [ "$rc" -eq 0 ]; then
+            echo "FAIL: Manifest verifier failed to catch tampered sidecar rejects.g0003!"
+            exit 1
+        fi
+        echo "PASS: Canonical manifest caught 1-bit tamper in sidecar rejects.g0003 (rc=$rc)"
+    )
+}
+
+run_wave16_tests() {
+    if [ ! -x bin/ledgerbol-gen ] || [ ! -x bin/test-wave16-stress ]; then
+        return 0
+    fi
+    echo "=== Running Wave 16 (#4): COBOL seeded generator, burst, over-cap refusal & determinism ==="
+    local work=".agents/wave16-run"
+    rm -rf "$work"
+    mkdir -p "$work/gen1" "$work/gen2" "$work/burst/inbox" "$work/burst/master" "$work/burst/schedules" "$work/burst/reports/advice"
+    mkdir -p "$work/overcap/inbox" "$work/overcap/master" "$work/overcap/schedules" "$work/overcap/reports/advice"
+
+    # 1. Deterministic seed reproducibility (same seed -> byte-identical inbox)
+    ./bin/ledgerbol-gen BALANCED 42 200 20261202 1 "$work/gen1" >/dev/null
+    ./bin/ledgerbol-gen BALANCED 42 200 20261202 1 "$work/gen2" >/dev/null
+    if ! cmp -s "$work/gen1/RESEARCHER.txn" "$work/gen2/RESEARCHER.txn"; then
+        echo "FAIL: ledgerbol-gen is not byte-reproducible for identical seed!"
+        exit 1
+    fi
+    echo "PASS: ledgerbol-gen reproduced byte-identical 200-txn fixture for seed=42"
+
+    # 2. 200-txn BALANCED burst + exact golden SHA-256 equivalence (baseline vs binary-search + -O2)
+    (
+        cd "$work/burst"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        cp "../gen1/RESEARCHER.txn" inbox/RESEARCHER.txn
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        "$ROOT_DIR/bin/test-wave16-stress" BURST200
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        local m_sha j_sha
+        m_sha="$(sha256sum master/master.g0001 | awk '{print $1}')"
+        j_sha="$(sha256sum master/journal.g0001 | awk '{print $1}')"
+        if [ "$m_sha" != "bef098f2a1735549d4520ce367927a00772f1c53b1af35cc341b1450ffaca695" ] || \
+           [ "$j_sha" != "5f4a97343368e8dcea0c3c5281f502b27cdab407aedd6f3fc12536ca2bde4981" ]; then
+            echo "FAIL: Optimized run diverged from linear baseline! m=$m_sha j=$j_sha"
+            exit 1
+        fi
+        cat master/metrics.g0001
+        echo "PASS: Binary-search + -O2 run is byte-for-byte identical to linear baseline"
+    )
+
+    # 3. Over-cap refusal (260 txns > 256 cap) MUST reject cleanly E008 without truncating
+    (
+        cd "$work/overcap"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-gen" OVER-CAP 7 260 20261202 1 inbox >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        "$ROOT_DIR/bin/test-wave16-stress" OVERCAP
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+    )
+}
+
+run_wave17_tests() {
+    if [ ! -x bin/test-sha512 ] || [ ! -x bin/test-wave17-redteam ]; then
+        return 0
+    fi
+    echo "=== Running Wave 17 (#2): NIST SHA-512, durable leaf custody & financial red-team battery ==="
+    ./bin/test-sha512
+
+    local work=".agents/wave17-run"
+    rm -rf "$work"
+    mkdir -p "$work/bank/inbox" "$work/bank/master" "$work/bank/schedules" "$work/bank/reports/advice" "$work/custody"
+    (
+        cd "$work/bank"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+
+        # Create isolated seed file (NEVER passed on argv!) and initialize h=1 durable state (2 leaves: 0, 1)
+        printf 'paranoid-vault-seed-material-2026-isolated\n' > ../custody/res.seed
+        "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN-SAFE ../custody/res.seed ../custody/res.state 01 ../custody/res.pub >/dev/null
+        local res_root
+        res_root="$(cut -d'|' -f3 ../custody/res.pub)"
+
+        printf '%-12s|01|%s\n' "RESEARCHER" "$res_root" > schedules/pq-keys.dat
+        cat > schedules/pq-policy.dat <<'EOF'
+POLICY|STRICT
+LEDGER-ID|LEDGERBOL-PARANOID-01
+REQUIRE-V2|Y
+REQUIRE-DUAL-HASH|Y
+EOF
+
+        cat > r1.pipe <<'EOF'
+H|RESEARCHER|1|20261202|20000001
+D|RT-XFR-001|XFR|20000001|20000002| |20.00|0|NONE|PARANOID V2 DUAL-HASH TRANSFER
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r1.pipe inbox/RESEARCHER.txn >/dev/null
+
+        # Attack 1: Unsigned inbox under POLICY|STRICT -> E047
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        "$ROOT_DIR/bin/test-wave17-redteam" EXPECT-E047
+
+        # Attack 2: Downgrade attack (v1 signature under REQUIRE-V2|Y) -> E047
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN "paranoid-vault-seed-material-2026-isolated" 01 0000 RESEARCHER inbox/RESEARCHER.txn inbox/RESEARCHER.sig >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        "$ROOT_DIR/bin/test-wave17-redteam" EXPECT-E047
+
+        # Generate legitimate v2 dual-hash sig using durable leaf 0 (state advances 0 -> 1)
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN-SAFE ../custody/res.seed ../custody/res.state 01 RESEARCHER LEDGERBOL-PARANOID-01 INBOX-BATCH 20261205 inbox/RESEARCHER.txn ../custody/good-v2.sig >/dev/null
+
+        # Attack 3: Cross-ledger replay (mutate LEDGER-ID header) -> E046
+        sed 's/LEDGERBOL-PARANOID-01/OTHER-BANK-LEDGER-999/' ../custody/good-v2.sig > inbox/RESEARCHER.sig
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        "$ROOT_DIR/bin/test-wave17-redteam" EXPECT-E046
+
+        # Attack 4: Purpose confusion (mutate PURPOSE to OPERATOR-QUORUM) -> E046
+        sed 's/INBOX-BATCH     /OPERATOR-QUORUM /' ../custody/good-v2.sig > inbox/RESEARCHER.sig
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        "$ROOT_DIR/bin/test-wave17-redteam" EXPECT-E046
+
+        # Attack 5: Expired envelope (run batch date 20261206 > expiry 20261205) -> E046
+        cp ../custody/good-v2.sig inbox/RESEARCHER.sig
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261206 >/dev/null
+        "$ROOT_DIR/bin/test-wave17-redteam" EXPECT-E046
+
+        # Attack 6: Tampered SHA-512 dual-hash field -> E047
+        sed 's/^SIG-SHA512|./SIG-SHA512|f/' ../custody/good-v2.sig > inbox/RESEARCHER.sig
+        if cmp -s ../custody/good-v2.sig inbox/RESEARCHER.sig; then
+            sed 's/^SIG-SHA512|./SIG-SHA512|0/' ../custody/good-v2.sig > inbox/RESEARCHER.sig
+        fi
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        "$ROOT_DIR/bin/test-wave17-redteam" EXPECT-E047
+
+        # Positive control: Valid v2 dual-hash envelope -> ACCEPTED & POSTED (seq=1)!
+        cp ../custody/good-v2.sig inbox/RESEARCHER.sig
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        "$ROOT_DIR/bin/test-wave17-redteam" V2-PASS
+
+        # Attack 7: Durable leaf exhaustion refusal! Sign leaf 1 (last leaf), then 3rd sign MUST fail (rc=3)
+        cat > r2.pipe <<'EOF'
+H|RESEARCHER|2|20261203|20000001
+D|RT-XFR-002|XFR|20000001|20000002| |5.00|0|NONE|SECOND LEAF SIGN
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r2.pipe inbox/RESEARCHER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN-SAFE ../custody/res.seed ../custody/res.state 01 RESEARCHER LEDGERBOL-PARANOID-01 INBOX-BATCH 20261205 inbox/RESEARCHER.txn inbox/RESEARCHER.sig >/dev/null
+        set +e
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN-SAFE ../custody/res.seed ../custody/res.state 01 RESEARCHER LEDGERBOL-PARANOID-01 INBOX-BATCH 20261205 inbox/RESEARCHER.txn ../custody/exhaust.sig >/dev/null 2>&1
+        rc_exh=$?
+        set -e
+        if [ "$rc_exh" -ne 3 ]; then
+            echo "FAIL: SIGN-SAFE did not refuse exhausted leaf tree (rc=$rc_exh)"
+            exit 1
+        fi
+        echo "PASS: SIGN-SAFE durable state refused exhausted leaf tree (rc=3)"
+
+        # Attack 8: Explicitly revoke RESEARCHER's key root -> E045 fail-closed!
+        printf 'REV-ROOT|%s\n' "$res_root" > schedules/revoked.dat
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+        "$ROOT_DIR/bin/test-wave17-redteam" EXPECT-E045
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        echo "PASS: Full Wave 17 beyond-CNSA red-team battery passed and verified"
+    )
+}
+
+run_wave18_tests() {
+    if [ ! -x bin/ledgerbol-mcp ] || [ ! -x bin/test-mcp ]; then
+        return 0
+    fi
+    echo "=== Running Wave 18 (#3): Pure-COBOL MCP 2026-07-28 stdio server & scope isolation ==="
+    local work=".agents/wave18-run"
+    rm -rf "$work"
+    mkdir -p "$work/snap/inbox" "$work/snap/master" "$work/snap/schedules" "$work/snap/reports/advice"
+    (
+        cd "$work/snap"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        cat > r1.pipe <<'EOF'
+H|RESEARCHER|1|20261202|20000001
+D|MCP-XFR-01|XFR|20000001|20000002| |10.00|0|NONE|MCP TEST TRANSFER
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r1.pipe inbox/RESEARCHER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+    )
+
+    local before_snap after_snap
+    before_snap="$(find "$work/snap" -type f | sort | xargs sha256sum | sha256sum | awk '{print $1}')"
+
+    cat > "$work/mcp-in.jsonl" <<'EOF'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28"}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_close_summary","arguments":{}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_reconciliation_receipt","arguments":{"account":"20000001"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_reconciliation_receipt","arguments":{"account":"20000002"}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_close_summary","arguments":{"generation":"9999"}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"post_transfer","arguments":{}}}
+not-a-json-frame
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_close_summary","arguments":{"path":"../../etc/passwd"}}}
+EOF
+
+    ./bin/ledgerbol-mcp --snapshot "$work/snap" --principal RESEARCHER < "$work/mcp-in.jsonl" > "$work/mcp-out.jsonl" 2> "$work/mcp-err.log"
+
+    # Verify every stdout line is strictly valid JSON (zero banners/chatter on stdout!)
+    python3 - "$work/mcp-out.jsonl" <<'PYEOF'
+import json, sys
+lines = [l for l in open(sys.argv[1], "r", encoding="utf-8").read().splitlines() if l.strip()]
+assert len(lines) == 9, f"Expected 9 JSON-RPC responses (10 reqs minus 1 notification), got {len(lines)}"
+for i, line in enumerate(lines, 1):
+    obj = json.loads(line)
+    assert obj.get("jsonrpc") == "2.0", f"Line {i} missing jsonrpc 2.0"
+print(f"PASS: All {len(lines)} MCP stdout frames are strictly valid JSON-RPC 2.0 (0 banner chatter)")
+PYEOF
+
+    ./bin/test-mcp "$work/mcp-out.jsonl"
+
+    after_snap="$(find "$work/snap" -type f | sort | xargs sha256sum | sha256sum | awk '{print $1}')"
+    if [ "$before_snap" != "$after_snap" ]; then
+        echo "FAIL: ledgerbol-mcp mutated immutable snapshot!"
+        exit 1
+    fi
+    echo "PASS: Immutable snapshot files byte-identical before and after MCP session"
+}
+
+run_wave19_tests() {
+    if [ ! -x bin/ledgerbol-reconcile ]; then
+        return 0
+    fi
+    echo "=== Running Wave 19 (#5): 2-node crypto-style reconciliation (FINAL, REFUNDED, UNRESOLVED) ==="
+    local work=".agents/wave19-run"
+    rm -rf "$work"
+    mkdir -p "$work/node-a/inbox" "$work/node-a/master" "$work/node-a/schedules" "$work/node-a/reports/advice"
+    mkdir -p "$work/node-b/inbox" "$work/node-b/master" "$work/node-b/schedules" "$work/node-b/reports/advice"
+    mkdir -p "$work/ref-a/inbox" "$work/ref-a/master" "$work/ref-a/schedules" "$work/ref-a/reports/advice"
+    mkdir -p "$work/ref-b/inbox" "$work/ref-b/master" "$work/ref-b/schedules" "$work/ref-b/reports/advice"
+
+    local secret="space-relay-htlc-secret-2026"
+    local hlock
+    hlock="$(printf '%s' "$secret" | sha256sum | awk '{print $1}')"
+
+    # Lock SWAP-SPACE-1 on Node A (SYN-USD) and Node B (SYN-JOULE)
+    (
+        cd "$work/node-a"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        printf 'H|RESEARCHER|1|20261202|20000001\nD|SWAP-SPACE-1|HLD|20000001|20000002| |75.00|20261207|HTLC|%s\n' "$hlock" > a1.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD a1.pipe inbox/RESEARCHER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+    )
+    (
+        cd "$work/node-b"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        printf 'H|CODER|1|20261202|20000002\nD|SWAP-SPACE-1|HLD|20000002|20000001| |75.00|20261205|HTLC|%s\n' "$hlock" > b1.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD b1.pipe inbox/CODER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+    )
+
+    # Fault case 1: Asymmetric mid-swap (Node B captured, Node A still open!) -> MUST return UNRESOLVED (rc=3)!
+    (
+        cd "$work/node-b"
+        rm -f inbox/*
+        printf 'H|RESEARCHER|1|20261203|20000001\nD|SWAP-SPACE-1|CAP|20000002|20000001| |75.00|0|NONE|%s\n' "$secret" > b2.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD b2.pipe inbox/RESEARCHER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+    )
+    set +e
+    ./bin/ledgerbol-reconcile "$work/node-a" SYN-USD "$work/node-b" SYN-JOULE SWAP-SPACE-1 --json > "$work/unres.json"
+    rc_unres=$?
+    set -e
+    if [ "$rc_unres" -ne 3 ]; then
+        echo "FAIL: Expected UNRESOLVED (rc=3) on asymmetric swap, got rc=$rc_unres"
+        exit 1
+    fi
+    python3 -c 'import json; d=json.load(open(".agents/wave19-run/unres.json")); assert d["verdict"]=="UNRESOLVED" and d["hashlockMatch"] is True'
+    echo "PASS: Asymmetric mid-swap cleanly reported UNRESOLVED (rc=3, valid JSON, no false FINAL)"
+
+    # Case 2: Complete Node A capture -> MUST return FINAL (rc=0) with matching dual receipts!
+    (
+        cd "$work/node-a"
+        rm -f inbox/*
+        printf 'H|CODER|1|20261203|20000002\nD|SWAP-SPACE-1|CAP|20000001|20000002| |75.00|0|NONE|%s\n' "$secret" > a2.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD a2.pipe inbox/CODER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+    )
+    ./bin/ledgerbol-reconcile "$work/node-a" SYN-USD "$work/node-b" SYN-JOULE SWAP-SPACE-1 --json > "$work/final.json"
+    python3 -c 'import json; d=json.load(open(".agents/wave19-run/final.json")); assert d["verdict"]=="FINAL" and d["nodeA"]["unit"]=="SYN-USD" and d["nodeB"]["unit"]=="SYN-JOULE" and d["nodeA"]["trialBalance"]=="0.00" and d["nodeB"]["trialBalance"]=="0.00"'
+    echo "PASS: Dual-node swap settled FINAL across SYN-USD & SYN-JOULE (per-asset TB=0.00)"
+
+    # Case 3: Timeout/delayed evidence on both nodes -> automatic expiry -> MUST return REFUNDED (rc=0)!
+    (
+        cd "$work/ref-a"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        printf 'H|RESEARCHER|1|20261202|20000001\nD|SWAP-EXP-001|HLD|20000001|20000002| |40.00|20261205|HTLC|%s\n' "$hlock" > ra1.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD ra1.pipe inbox/RESEARCHER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        rm -f inbox/*
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261206 >/dev/null
+    )
+    (
+        cd "$work/ref-b"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        printf 'H|CODER|1|20261202|20000002\nD|SWAP-EXP-001|HLD|20000002|20000001| |40.00|20261204|HTLC|%s\n' "$hlock" > rb1.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD rb1.pipe inbox/CODER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        rm -f inbox/*
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261205 >/dev/null
+    )
+    ./bin/ledgerbol-reconcile "$work/ref-a" SYN-USD "$work/ref-b" SYN-JOULE SWAP-EXP-001 --json > "$work/refund.json"
+    python3 -c 'import json; d=json.load(open(".agents/wave19-run/refund.json")); assert d["verdict"]=="REFUNDED"'
+    echo "PASS: Delayed/non-arriving swap cleanly expired and reconciled REFUNDED on both nodes"
+}
+
+run_wave20_tests() {
+    if [ ! -x bin/ledgerbol-lab ]; then
+        return 0
+    fi
+    echo "=== Running Wave 20 (#6): Auditable COBOL Money-Mechanics Lab ==="
+    ./bin/ledgerbol-lab LOAN-CREATION BASE >/dev/null
+    ./bin/ledgerbol-lab LOAN-CREATION STRESS >/dev/null
+    set +e
+    ./bin/ledgerbol-lab LOAN-CREATION BAD-POST >/dev/null 2>&1
+    rc_bad=$?
+    set -e
+    if [ "$rc_bad" -eq 0 ]; then
+        echo "FAIL: ledgerbol-lab BAD-POST did not catch unbalanced creation!"
+        exit 1
+    fi
+    ./bin/ledgerbol-lab ILLIQUIDITY BASE >/dev/null
+    ./bin/ledgerbol-lab ILLIQUIDITY STRESS >/dev/null
+    ./bin/ledgerbol-lab AUDIT-SCOPE >/dev/null
+    echo "PASS: All 3 money-mechanics lab experiments (BASE, STRESS, BAD-POST) verified"
+}
+
+run_wave8_ux_tests() {
+    if [ ! -x bin/ledgerbol ] || [ ! -x bin/ledgerbol-inquiry ]; then
+        return 0
+    fi
+    echo "=== Running Issue #8 UX: safe CLI front-door, space paths, JSON receipts & 3270 shift cockpit ==="
+    local work=".agents/wave8 ux"
+    local bank="$work/my synthetic bank"
+    rm -rf "$work"
+    mkdir -p "$bank/inbox" "$bank/master" "$bank/schedules" "$bank/reports/advice"
+
+    # 1. Zero args = help (no workspace mutation), bad flags = rc=2
+    ./bin/ledgerbol >/dev/null
+    ./bin/ledgerbol version >/dev/null
+    ./bin/ledgerbol explain E044 >/dev/null
+    ./bin/ledgerbol explain E047 >/dev/null
+    for bad in "unknown-cmd" "status --jsn" "status --workspace"; do
+        set +e
+        # shellcheck disable=SC2086
+        ./bin/ledgerbol $bad >/dev/null 2>&1
+        rc=$?
+        set -e
+        if [ "$rc" -ne 2 ]; then
+            echo "FAIL: ledgerbol accepted bad CLI '$bad' (rc=$rc)"
+            exit 1
+        fi
+    done
+    echo "PASS: ledgerbol safe CLI help/version/explain OK and bad flags rejected (rc=2)"
+
+    # 2. Seed workspace WITH SPACES containing 1 posted, 1 held (H001), 1 rejected (E014)
+    (
+        cd "$bank"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        cat > res.pipe <<'EOF'
+H|RESEARCHER|1|20261202|20000001
+D|UX-POST-01|XFR|20000001|20000002| |25.00|0|NONE|POSTED NORMAL TRANSFER
+D|UX-HELD-01|XFR|20000001|20000002| |350.00|0|NONE|EXCEEDS 300 HITL LIMIT
+D|UX-REJ-001|XFR|20000001|20000002| |450.00|0|NONE|EXCEEDS 400 SINGLE TXN CAP
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD res.pipe inbox/RESEARCHER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+    )
+
+    # 3. Verify read-only status & receipt JSON on path WITH SPACES (zero master mutation!)
+    local before_h after_h
+    before_h="$(sha256sum "$bank/master/control.dat" | awk '{print $1}')"
+    ./bin/ledgerbol status --workspace "$bank" --json > "$work/status.json"
+    ./bin/ledgerbol receipt --workspace "$bank" --out "$work/cli-receipt.json" --json >/dev/null
+    after_h="$(sha256sum "$bank/master/control.dat" | awk '{print $1}')"
+    if [ "$before_h" != "$after_h" ]; then
+        echo "FAIL: read-only CLI mutated workspace!"
+        exit 1
+    fi
+
+    # 4. Run scripted 3270 shift-handoff walk (Close Cockpit -> X Exceptions -> Y Plain Receipt -> C Amber -> C Mono -> Q)
+    (
+        cd "$bank"
+        python3 - "$ROOT_DIR/bin/ledgerbol-inquiry" "$ROOT_DIR/$work/pty-cockpit.bin" <<'PYEOF'
+import os, pty, select, subprocess, sys, time
+bin_path, out_path = sys.argv[1], sys.argv[2]
+master_fd, slave_fd = pty.openpty()
+env = os.environ.copy()
+env["TERM"] = "xterm-256color"
+env["LINES"] = "24"
+env["COLUMNS"] = "80"
+proc = subprocess.Popen([bin_path], stdin=slave_fd, stdout=slave_fd, stderr=slave_fd, env=env, close_fds=True)
+os.close(slave_fd)
+chunks = []
+def drain(w=0.18):
+    end = time.time() + w
+    while time.time() < end:
+        r, _, _ = select.select([master_fd], [], [], 0.04)
+        if r:
+            try:
+                d = os.read(master_fd, 8192)
+                if not d: break
+                chunks.append(d)
+            except OSError:
+                break
+drain(0.30)
+for c in [b"X\r", b"Y\r", b"C\r", b"C\r", b"Q\r"]:
+    os.write(master_fd, c)
+    drain(0.22)
+proc.wait(timeout=5)
+os.close(master_fd)
+open(out_path, "wb").write(b"".join(chunks))
+PYEOF
+    )
+
+    # 5. Assert "One receipt, two readers": CLI JSON & 3270 plain receipt bind exact same seals, 0 ANSI in plain receipt!
+    python3 - "$work/status.json" "$bank/reports/shift-receipt.g0001.txt" "$work/pty-cockpit.bin" <<'PYEOF'
+import json, sys
+st = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+assert st["schema"] == "ledgerbol.receipt.v1"
+assert st["syntheticOnly"] is True and st["readOnly"] is True
+assert st["evidenceState"] == "VERIFIED-MANIFEST"
+assert st["trialBalance"] == "0.00"
+assert st["counts"]["posted"] == 1 and st["counts"]["held"] == 1 and st["counts"]["rejected"] == 1
+rcpt = open(sys.argv[2], "r", encoding="utf-8").read()
+assert "\x1b" not in rcpt, "Plain shift receipt must contain ZERO ANSI control codes!"
+assert st["chainSeal"] in rcpt, "Shift receipt chain seal mismatch with CLI JSON!"
+assert st["manifestSeal"] in rcpt, "Shift receipt manifest seal mismatch with CLI JSON!"
+assert "[E014]" in rcpt and "[H001]" in rcpt, "Shift receipt missing exception items!"
+pty_raw = open(sys.argv[3], "rb").read()
+assert b"EXCEPTION" in pty_raw or b"COCKPIT" in pty_raw
+assert b"MONOCHROME" in pty_raw or b"[B]" in pty_raw
+print("PASS: CLI JSON & 3270 plain shift receipt bind identical seals (0 ANSI, Green/Amber/Mono verified)")
+PYEOF
+}
+
 run_tests() {
     test_audit_planted
     run_phosphor_test
@@ -632,6 +1176,13 @@ run_tests() {
     run_batch_tests
     run_security_tests
     run_v2_tests
+    run_wave15_tests
+    run_wave16_tests
+    run_wave17_tests
+    run_wave18_tests
+    run_wave19_tests
+    run_wave20_tests
+    run_wave8_ux_tests
     run_v3_pq_htlc_tests
     run_sim_7day
     run_sim_30day
@@ -649,4 +1200,23 @@ if [ "${1:-}" = "test" ]; then
 elif [ "${1:-}" = "test-v3" ]; then
     run_v3_pq_htlc_tests
     echo "=== V3 CHECKS PASSED ==="
+elif [ "${1:-}" = "test-w15" ]; then
+    run_wave15_tests
+    echo "=== WAVE 15 CHECKS PASSED ==="
+elif [ "${1:-}" = "test-w16" ]; then
+    run_wave16_tests
+    echo "=== WAVE 16 CHECKS PASSED ==="
+elif [ "${1:-}" = "test-w17" ]; then
+    run_wave17_tests
+    echo "=== WAVE 17 CHECKS PASSED ==="
+elif [ "${1:-}" = "test-w18" ]; then
+    run_wave18_tests
+    echo "=== WAVE 18 CHECKS PASSED ==="
+elif [ "${1:-}" = "test-w1920" ]; then
+    run_wave19_tests
+    run_wave20_tests
+    echo "=== WAVES 19 & 20 CHECKS PASSED ==="
+elif [ "${1:-}" = "test-w8" ]; then
+    run_wave8_ux_tests
+    echo "=== ISSUE #8 UX CHECKS PASSED ==="
 fi

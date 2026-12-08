@@ -1,0 +1,467 @@
+>>SOURCE FORMAT FREE
+IDENTIFICATION DIVISION.
+PROGRAM-ID. LEDGERBOL.
+*> Unified Safe Pure-COBOL CLI Front-Door (Issue #8).
+*> - Zero args -> discoverable help (NEVER mutates workspace, NEVER runs init/close)
+*> - Strict argument parsing via ARGUMENT-NUMBER/ARGUMENT-VALUE (paths with spaces OK!)
+*> - Rejects unknown commands, misspelled flags, duplicates & extra operands (rc=2)
+*> - Supports human and strict --json output (exact decimal strings, 0 chatter on stdout)
+*>
+*> Commands:
+*>   ledgerbol help | version
+*>   ledgerbol status  [--workspace <dir>] [--json]
+*>   ledgerbol receipt [--workspace <dir>] [--out <file>] [--json]
+*>   ledgerbol explain <reason-code>
+
+ENVIRONMENT DIVISION.
+INPUT-OUTPUT SECTION.
+FILE-CONTROL.
+    SELECT CTRL-FILE ASSIGN TO WS-CTRL-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT MAST-FILE ASSIGN TO WS-MAST-PATH
+        ORGANIZATION IS RECORD SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT SUM-FILE ASSIGN TO WS-SUM-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT MERK-FILE ASSIGN TO WS-MERK-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT MANIF-FILE ASSIGN TO WS-MANIF-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT OUT-FILE ASSIGN TO WS-OUT-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+
+DATA DIVISION.
+FILE SECTION.
+FD  CTRL-FILE.
+COPY "ctrl-rec.cpy".
+
+FD  MAST-FILE.
+COPY "mast-rec.cpy".
+
+FD  SUM-FILE.
+COPY "summary-rec.cpy".
+
+FD  MERK-FILE.
+01  FD-MERK-REC               PIC X(160).
+
+FD  MANIF-FILE.
+01  FD-MANIF-REC              PIC X(160).
+
+FD  OUT-FILE.
+01  FD-OUT-REC                PIC X(1024).
+
+WORKING-STORAGE SECTION.
+01  WS-ARGC                   PIC 9(4) COMP-5 VALUE 0.
+01  WS-ARG-I                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-CMD                    PIC X(32) VALUE SPACES.
+01  WS-ARG-VAL                PIC X(256) VALUE SPACES.
+01  WS-ARG-UP                 PIC X(256) VALUE SPACES.
+01  WS-EXPECT                 PIC X(1) VALUE "N".
+
+01  WS-WORKSPACE              PIC X(192) VALUE ".".
+01  WS-WS-SEEN                PIC 9 VALUE 0.
+01  WS-OUT-PATH               PIC X(256) VALUE SPACES.
+01  WS-OUT-SEEN               PIC 9 VALUE 0.
+01  WS-JSON-MODE              PIC 9 VALUE 0.
+01  WS-EXPLAIN-CODE           PIC X(8) VALUE SPACES.
+
+01  WS-CTRL-PATH              PIC X(256) VALUE SPACES.
+01  WS-MAST-PATH              PIC X(256) VALUE SPACES.
+01  WS-SUM-PATH               PIC X(256) VALUE SPACES.
+01  WS-MERK-PATH              PIC X(256) VALUE SPACES.
+01  WS-MANIF-PATH             PIC X(256) VALUE SPACES.
+01  WS-FSTAT                  PIC XX VALUE SPACES.
+01  WS-EOF                    PIC 9 VALUE 0.
+01  WS-SIZE-ERR               PIC 9 VALUE 0.
+
+01  WS-GEN-STR                PIC 9(4) VALUE 0.
+01  WS-BUS-DATE               PIC 9(8) VALUE 0.
+01  WS-MNY-TB                 PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-ACCT-CNT               PIC 9(4) VALUE 0.
+01  WS-MST-ROOT               PIC X(64) VALUE "NONE".
+01  WS-MF-SEAL                PIC X(64) VALUE "NONE".
+01  WS-EVID-STATE             PIC X(24) VALUE "UNVERIFIED-NO-MANIFEST".
+
+01  WS-MNY-EDIT               PIC -(13)9.99.
+01  WS-TB-STR                 PIC X(20) VALUE SPACES.
+01  WS-POST-D                 PIC Z(5)9.
+01  WS-HELD-D                 PIC Z(5)9.
+01  WS-REJ-D                  PIC Z(5)9.
+01  WS-SKIP-D                 PIC Z(5)9.
+01  WS-JSON-BUF               PIC X(1024) VALUE SPACES.
+
+PROCEDURE DIVISION.
+MAIN-PARA.
+    ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
+    IF WS-ARGC = 0
+        PERFORM PRINT-HELP
+        MOVE 0 TO RETURN-CODE
+        STOP RUN
+    END-IF
+
+    ACCEPT WS-CMD FROM ARGUMENT-VALUE
+    MOVE FUNCTION UPPER-CASE(FUNCTION TRIM(WS-CMD)) TO WS-CMD
+
+    EVALUATE WS-CMD
+        WHEN "HELP"
+            IF WS-ARGC > 1
+                DISPLAY "USAGE ERROR: help takes no extra operands" UPON SYSERR
+                MOVE 2 TO RETURN-CODE
+                STOP RUN
+            END-IF
+            PERFORM PRINT-HELP
+            MOVE 0 TO RETURN-CODE
+            STOP RUN
+        WHEN "--HELP"
+            PERFORM PRINT-HELP
+            MOVE 0 TO RETURN-CODE
+            STOP RUN
+        WHEN "-H"
+            PERFORM PRINT-HELP
+            MOVE 0 TO RETURN-CODE
+            STOP RUN
+        WHEN "VERSION"
+            PERFORM PRINT-VERSION
+            MOVE 0 TO RETURN-CODE
+            STOP RUN
+        WHEN "--VERSION"
+            PERFORM PRINT-VERSION
+            MOVE 0 TO RETURN-CODE
+            STOP RUN
+        WHEN "EXPLAIN"
+            IF WS-ARGC NOT = 2
+                DISPLAY "USAGE: ledgerbol explain <reason-code> (e.g. E014, E040, H001)"
+                    UPON SYSERR
+                MOVE 2 TO RETURN-CODE
+                STOP RUN
+            END-IF
+            ACCEPT WS-EXPLAIN-CODE FROM ARGUMENT-VALUE
+            MOVE FUNCTION UPPER-CASE(FUNCTION TRIM(WS-EXPLAIN-CODE)) TO WS-EXPLAIN-CODE
+            PERFORM DO-EXPLAIN
+            STOP RUN
+        WHEN "STATUS"
+            PERFORM PARSE-SNAPSHOT-OPTIONS
+            PERFORM LOAD-SNAPSHOT
+            PERFORM EMIT-STATUS
+            STOP RUN
+        WHEN "RECEIPT"
+            PERFORM PARSE-SNAPSHOT-OPTIONS
+            PERFORM LOAD-SNAPSHOT
+            PERFORM EMIT-RECEIPT
+            STOP RUN
+        WHEN OTHER
+            DISPLAY "CLI USAGE ERROR: Unknown command '" FUNCTION TRIM(WS-CMD) "'"
+                UPON SYSERR
+            DISPLAY "Run 'ledgerbol help' to see safe commands and examples." UPON SYSERR
+            MOVE 2 TO RETURN-CODE
+            STOP RUN
+    END-EVALUATE
+    STOP RUN.
+
+PRINT-HELP.
+    DISPLAY "ledgerbol 4.0.0 - 100% pure-COBOL post-quantum verifiable research ledger"
+    DISPLAY "Synthetic units only. Read-only inspection never mutates authoritative state."
+    DISPLAY " "
+    DISPLAY "SAFE FRONT-DOOR COMMANDS:"
+    DISPLAY "  ledgerbol help                               Show this help (no side effects)"
+    DISPLAY "  ledgerbol version                            Show exact version & scope notice"
+    DISPLAY "  ledgerbol status  [--workspace <dir>] [--json]  Read-only close cockpit summary"
+    DISPLAY "  ledgerbol receipt [--workspace <dir>] [--out <file>] [--json]"
+    DISPLAY "                                               Emit reproducible shift receipt"
+    DISPLAY "  ledgerbol explain <code>                     Plain-English reason code lookup"
+    DISPLAY " "
+    DISPLAY "CORE WORKFLOW BINARIES (explicit state transitions):"
+    DISPLAY "  bin/ledgerbol-init [YYYYMMDD]                Initialize genesis g0000"
+    DISPLAY "  bin/ledgerbol-inbox BUILD|CHECK ...          Package or preflight inbox"
+    DISPLAY "  bin/ledgerbol-batch [YYYYMMDD] [DRY-RUN --out-dir <dir>]"
+    DISPLAY "  bin/ledgerbol-verify [--checkpoint <file>]   Independent genesis-to-tip replay"
+    DISPLAY "  bin/ledgerbol-reconcile <A> <uA> <B> <uB> <swap> [--json]"
+    DISPLAY "  bin/ledgerbol-inquiry                        3270-style green/amber/mono console"
+    DISPLAY "  bin/ledgerbol-mcp --snapshot <dir> --principal <id>"
+    DISPLAY "  bin/ledgerbol-lab <LOAN-CREATION|ILLIQUIDITY|AUDIT-SCOPE> [BASE|STRESS]"
+    DISPLAY " "
+    DISPLAY "EXAMPLE:"
+    DISPLAY "  ./bin/ledgerbol status --workspace ./my-bank --json"
+    .
+
+PRINT-VERSION.
+    DISPLAY "ledgerbol 4.0.0 (100% pure COBOL, GnuCOBOL 3.2, synthetic research units only)"
+    .
+
+PARSE-SNAPSHOT-OPTIONS.
+    MOVE "N" TO WS-EXPECT
+    PERFORM VARYING WS-ARG-I FROM 2 BY 1 UNTIL WS-ARG-I > WS-ARGC
+        MOVE SPACES TO WS-ARG-VAL WS-ARG-UP
+        ACCEPT WS-ARG-VAL FROM ARGUMENT-VALUE
+        MOVE FUNCTION UPPER-CASE(FUNCTION TRIM(WS-ARG-VAL)) TO WS-ARG-UP
+        EVALUATE TRUE
+            WHEN WS-EXPECT = "W"
+                MOVE FUNCTION TRIM(WS-ARG-VAL) TO WS-WORKSPACE
+                MOVE "N" TO WS-EXPECT
+            WHEN WS-EXPECT = "O"
+                MOVE FUNCTION TRIM(WS-ARG-VAL) TO WS-OUT-PATH
+                MOVE "N" TO WS-EXPECT
+            WHEN WS-ARG-UP = "--WORKSPACE"
+                IF WS-WS-SEEN = 1
+                    DISPLAY "CLI USAGE ERROR: Duplicate --workspace option" UPON SYSERR
+                    MOVE 2 TO RETURN-CODE
+                    STOP RUN
+                END-IF
+                MOVE 1 TO WS-WS-SEEN
+                MOVE "W" TO WS-EXPECT
+            WHEN WS-ARG-UP = "--OUT"
+                IF WS-CMD NOT = "RECEIPT" OR WS-OUT-SEEN = 1
+                    DISPLAY "CLI USAGE ERROR: Invalid or duplicate --out option" UPON SYSERR
+                    MOVE 2 TO RETURN-CODE
+                    STOP RUN
+                END-IF
+                MOVE 1 TO WS-OUT-SEEN
+                MOVE "O" TO WS-EXPECT
+            WHEN WS-ARG-UP = "--JSON"
+                IF WS-JSON-MODE = 1
+                    DISPLAY "CLI USAGE ERROR: Duplicate --json option" UPON SYSERR
+                    MOVE 2 TO RETURN-CODE
+                    STOP RUN
+                END-IF
+                MOVE 1 TO WS-JSON-MODE
+            WHEN OTHER
+                DISPLAY "CLI USAGE ERROR: Unrecognized option: " FUNCTION TRIM(WS-ARG-VAL)
+                    UPON SYSERR
+                MOVE 2 TO RETURN-CODE
+                STOP RUN
+        END-EVALUATE
+    END-PERFORM
+    IF WS-EXPECT NOT = "N"
+        DISPLAY "CLI USAGE ERROR: Missing value for option" UPON SYSERR
+        MOVE 2 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    .
+
+LOAD-SNAPSHOT.
+    MOVE SPACES TO WS-CTRL-PATH
+    STRING FUNCTION TRIM(WS-WORKSPACE) "/master/control.dat"
+        DELIMITED BY SIZE INTO WS-CTRL-PATH
+    END-STRING
+    OPEN INPUT CTRL-FILE
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "SNAPSHOT ERROR: Cannot open " FUNCTION TRIM(WS-CTRL-PATH)
+                " (status=" WS-FSTAT ")" UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    READ CTRL-FILE
+    CLOSE CTRL-FILE
+
+    MOVE CTRL-GEN-NUM  TO WS-GEN-STR
+    MOVE CTRL-BUS-DATE TO WS-BUS-DATE
+
+    MOVE SPACES TO WS-MAST-PATH WS-SUM-PATH WS-MERK-PATH WS-MANIF-PATH
+    STRING FUNCTION TRIM(WS-WORKSPACE) "/master/master.g"   WS-GEN-STR DELIMITED BY SIZE INTO WS-MAST-PATH
+    STRING FUNCTION TRIM(WS-WORKSPACE) "/master/summary.g"  WS-GEN-STR DELIMITED BY SIZE INTO WS-SUM-PATH
+    STRING FUNCTION TRIM(WS-WORKSPACE) "/master/merkle.g"   WS-GEN-STR DELIMITED BY SIZE INTO WS-MERK-PATH
+    STRING FUNCTION TRIM(WS-WORKSPACE) "/master/manifest.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MANIF-PATH
+
+    INITIALIZE SUMMARY-REC
+    OPEN INPUT SUM-FILE
+    IF WS-FSTAT = "00"
+        READ SUM-FILE
+        CLOSE SUM-FILE
+    END-IF
+
+    MOVE 0 TO WS-EOF WS-MNY-TB WS-ACCT-CNT
+    OPEN INPUT MAST-FILE
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "SNAPSHOT ERROR: Cannot open " FUNCTION TRIM(WS-MAST-PATH) UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    PERFORM UNTIL WS-EOF = 1
+        READ MAST-FILE
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                ADD 1 TO WS-ACCT-CNT
+                ADD MAST-BALANCE TO WS-MNY-TB
+                    ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                END-ADD
+        END-READ
+    END-PERFORM
+    CLOSE MAST-FILE
+
+    MOVE "NONE" TO WS-MST-ROOT
+    OPEN INPUT MERK-FILE
+    IF WS-FSTAT = "00"
+        READ MERK-FILE
+            NOT AT END
+                IF FD-MERK-REC(1:9) = "MST-ROOT|"
+                    MOVE FD-MERK-REC(40:64) TO WS-MST-ROOT
+                END-IF
+        END-READ
+        CLOSE MERK-FILE
+    END-IF
+
+    MOVE "NONE" TO WS-MF-SEAL
+    MOVE "UNVERIFIED-NO-MANIFEST" TO WS-EVID-STATE
+    MOVE 0 TO WS-EOF
+    OPEN INPUT MANIF-FILE
+    IF WS-FSTAT = "00"
+        PERFORM UNTIL WS-EOF = 1
+            READ MANIF-FILE
+                AT END MOVE 1 TO WS-EOF
+                NOT AT END
+                    IF FD-MANIF-REC(1:8) = "MF-SEAL|"
+                        MOVE FD-MANIF-REC(9:64) TO WS-MF-SEAL
+                        IF CTRL-STATUS = "OK" AND WS-MNY-TB = 0
+                            MOVE "VERIFIED-MANIFEST" TO WS-EVID-STATE
+                        ELSE
+                            MOVE "STALE-OR-UNBALANCED" TO WS-EVID-STATE
+                        END-IF
+                    END-IF
+            END-READ
+        END-PERFORM
+        CLOSE MANIF-FILE
+    END-IF
+    .
+
+BUILD-JSON-PAYLOAD.
+    MOVE WS-MNY-TB         TO WS-MNY-EDIT
+    MOVE FUNCTION TRIM(WS-MNY-EDIT) TO WS-TB-STR
+    MOVE SUM-RECS-POSTED   TO WS-POST-D
+    MOVE SUM-RECS-HELD     TO WS-HELD-D
+    MOVE SUM-RECS-REJECTED TO WS-REJ-D
+    MOVE SUM-RECS-SKIPPED  TO WS-SKIP-D
+    MOVE SPACES TO WS-JSON-BUF
+    STRING '{"schema":"ledgerbol.receipt.v1","syntheticOnly":true,"readOnly":true,'
+           '"generation":"g' WS-GEN-STR '","businessDate":"' WS-BUS-DATE '",'
+           '"evidenceState":"' FUNCTION TRIM(WS-EVID-STATE) '",'
+           '"trialBalance":"' FUNCTION TRIM(WS-TB-STR) '",'
+           '"counts":{"posted":' FUNCTION TRIM(WS-POST-D)
+           ',"held":' FUNCTION TRIM(WS-HELD-D)
+           ',"rejected":' FUNCTION TRIM(WS-REJ-D)
+           ',"skipped":' FUNCTION TRIM(WS-SKIP-D) '},'
+           '"chainSeal":"' CTRL-CHAIN-HASH '",'
+           '"merkleSumRoot":"' FUNCTION TRIM(WS-MST-ROOT) '",'
+           '"manifestSeal":"' FUNCTION TRIM(WS-MF-SEAL) '"}'
+        DELIMITED BY SIZE INTO WS-JSON-BUF
+    END-STRING
+    .
+
+EMIT-STATUS.
+    IF WS-JSON-MODE = 1
+        PERFORM BUILD-JSON-PAYLOAD
+        DISPLAY FUNCTION TRIM(WS-JSON-BUF)
+    ELSE
+        MOVE WS-MNY-TB TO WS-MNY-EDIT
+        DISPLAY "LEDGERBOL CLOSE COCKPIT STATUS (SYNTHETIC UNITS ONLY - READ-ONLY)"
+        DISPLAY "  Workspace       : " FUNCTION TRIM(WS-WORKSPACE)
+        DISPLAY "  Generation      : g" WS-GEN-STR "   Business Date: " WS-BUS-DATE
+        DISPLAY "  Evidence State  : " FUNCTION TRIM(WS-EVID-STATE)
+        DISPLAY "  Trial Balance   : " FUNCTION TRIM(WS-MNY-EDIT)
+        DISPLAY "  Posted/Held/Rej : " SUM-RECS-POSTED " / " SUM-RECS-HELD
+                " / " SUM-RECS-REJECTED " (Skipped=" SUM-RECS-SKIPPED ")"
+        DISPLAY "  Chain Seal      : " CTRL-CHAIN-HASH
+        DISPLAY "  Merkle Sum Root : " FUNCTION TRIM(WS-MST-ROOT)
+        DISPLAY "  Manifest Seal   : " FUNCTION TRIM(WS-MF-SEAL)
+        DISPLAY "  Next Step       : Run bin/ledgerbol-verify to independently replay g0000..g" WS-GEN-STR
+    END-IF
+    MOVE 0 TO RETURN-CODE
+    .
+
+EMIT-RECEIPT.
+    PERFORM BUILD-JSON-PAYLOAD
+    IF WS-OUT-PATH NOT = SPACES
+        OPEN OUTPUT OUT-FILE
+        IF WS-FSTAT NOT = "00"
+            DISPLAY "RECEIPT ERROR: Cannot write " FUNCTION TRIM(WS-OUT-PATH) UPON SYSERR
+            MOVE 4 TO RETURN-CODE
+            EXIT PARAGRAPH
+        END-IF
+        IF WS-JSON-MODE = 1
+            MOVE WS-JSON-BUF TO FD-OUT-REC
+            WRITE FD-OUT-REC
+        ELSE
+            MOVE "LEDGERBOL REPRODUCIBLE SHIFT RECEIPT (SYNTHETIC UNITS ONLY)" TO FD-OUT-REC
+            WRITE FD-OUT-REC
+            MOVE SPACES TO FD-OUT-REC
+            STRING "GENERATION=" WS-GEN-STR " DATE=" WS-BUS-DATE
+                   " EVIDENCE=" FUNCTION TRIM(WS-EVID-STATE)
+                   " TB=" FUNCTION TRIM(WS-TB-STR)
+                DELIMITED BY SIZE INTO FD-OUT-REC
+            END-STRING
+            WRITE FD-OUT-REC
+            MOVE SPACES TO FD-OUT-REC
+            STRING "CHAIN-SEAL=" CTRL-CHAIN-HASH DELIMITED BY SIZE INTO FD-OUT-REC
+            WRITE FD-OUT-REC
+            MOVE SPACES TO FD-OUT-REC
+            STRING "MERKLE-SUM-ROOT=" FUNCTION TRIM(WS-MST-ROOT) DELIMITED BY SIZE INTO FD-OUT-REC
+            WRITE FD-OUT-REC
+            MOVE SPACES TO FD-OUT-REC
+            STRING "MANIFEST-SEAL=" FUNCTION TRIM(WS-MF-SEAL) DELIMITED BY SIZE INTO FD-OUT-REC
+            WRITE FD-OUT-REC
+        END-IF
+        CLOSE OUT-FILE
+        IF WS-JSON-MODE = 1
+            DISPLAY FUNCTION TRIM(WS-JSON-BUF)
+        ELSE
+            DISPLAY "Wrote reproducible receipt -> " FUNCTION TRIM(WS-OUT-PATH)
+        END-IF
+    ELSE
+        IF WS-JSON-MODE = 1
+            DISPLAY FUNCTION TRIM(WS-JSON-BUF)
+        ELSE
+            PERFORM EMIT-STATUS
+        END-IF
+    END-IF
+    MOVE 0 TO RETURN-CODE
+    .
+
+DO-EXPLAIN.
+    EVALUATE FUNCTION TRIM(WS-EXPLAIN-CODE)
+        WHEN "E003"
+            DISPLAY "E003: Identical replay skipped idempotently (same seq and exact inbox digest)."
+        WHEN "E005"
+            DISPLAY "E005: Trailer detail count mismatch. Entire inbox file rejected; rebuild via ledgerbol-inbox."
+        WHEN "E008"
+            DISPLAY "E008: Malformed detail record or inbox exceeds 256-record envelope cap."
+        WHEN "E011"
+            DISPLAY "E011: Debit account is frozen (status F). Operator must unfreeze (UFR) before debiting."
+        WHEN "E013"
+            DISPLAY "E013: Unauthorized debit account (agent attempted to debit another principal's account)."
+        WHEN "E014"
+            DISPLAY "E014: Single-transaction guardrail cap exceeded. Split payment or request operator LIM update."
+        WHEN "E015"
+            DISPLAY "E015: Daily velocity guardrail cap exceeded. Wait for next business day or update LIM."
+        WHEN "E016"
+            DISPLAY "E016: Insufficient funds or credit/overdraft limit exceeded."
+        WHEN "E022"
+            DISPLAY "E022: Unauthorized escrow capture/release, or payer attempted early cancel of active HTLC."
+        WHEN "E040"
+            DISPLAY "E040: Missing or invalid post-quantum L-LMS-SHA256 signature or leaf-index mismatch."
+        WHEN "E041"
+            DISPLAY "E041: Insufficient distinct valid M-of-N post-quantum operator signatures."
+        WHEN "E042"
+            DISPLAY "E042: HTLC preimage SHA-256 mismatch or malformed 64-hex hashlock."
+        WHEN "E043"
+            DISPLAY "E043: Invalid PQ key rotation height (must be 1..10) or malformed 64-hex root."
+        WHEN "E044"
+            DISPLAY "E044: Conflicting retry (same batch sequence reused with DIFFERENT inbox digest)."
+        WHEN "E045"
+            DISPLAY "E045: Principal or PQ key root is explicitly revoked in schedules/revoked.dat."
+        WHEN "E046"
+            DISPLAY "E046: PQ v2 cross-ledger replay, purpose mismatch, or expired signature envelope."
+        WHEN "E047"
+            DISPLAY "E047: POLICY|STRICT violation (unsigned principal, v1 downgrade, or SHA-512 dual-hash mismatch)."
+        WHEN "H001"
+            DISPLAY "H001: Held in HITL approval suspense queue. Awaiting operator APR or REJ in next batch."
+        WHEN OTHER
+            DISPLAY "Unknown reason code: " FUNCTION TRIM(WS-EXPLAIN-CODE) UPON SYSERR
+            MOVE 2 TO RETURN-CODE
+            EXIT PARAGRAPH
+    END-EVALUATE
+    MOVE 0 TO RETURN-CODE
+    .

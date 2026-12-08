@@ -56,7 +56,7 @@ FILE-CONTROL.
     SELECT JRN-SORTED-FILE ASSIGN TO WS-NEW-JRN-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
-    SELECT SORT-WORK-FILE ASSIGN TO "master/sort.wrk".
+    SELECT SORT-WORK-FILE ASSIGN TO WS-SORT-WRK-PATH.
     SELECT REJ-FILE ASSIGN TO WS-NEW-REJ-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
@@ -82,6 +82,30 @@ FILE-CONTROL.
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
     SELECT MERK-FILE ASSIGN TO WS-NEW-MERK-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT LOCK-FILE ASSIGN TO "master/batch.lock"
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-LOCK-STAT.
+    SELECT OLD-REPLAY-FILE ASSIGN TO WS-OLD-REPLAY-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT NEW-REPLAY-FILE ASSIGN TO WS-NEW-REPLAY-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT PQ-SNAP-FILE ASSIGN TO WS-NEW-PQSNAP-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT MANIFEST-FILE ASSIGN TO WS-NEW-MANIF-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT METRICS-FILE ASSIGN TO WS-NEW-METRIC-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT PQ-POLICY-FILE ASSIGN TO "schedules/pq-policy.dat"
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT REVOKED-FILE ASSIGN TO "schedules/revoked.dat"
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
 
@@ -160,7 +184,7 @@ FD  QUORUM-FILE.
 01  FD-QRM-REC                PIC X(128).
 
 FD  SIG-FILE.
-01  FD-SIG-REC                PIC X(128).
+01  FD-SIG-REC                PIC X(160).
 
 FD  OLD-HTLC-FILE.
 01  FD-OLD-HTLC-REC           PIC X(80).
@@ -170,6 +194,30 @@ FD  NEW-HTLC-FILE.
 
 FD  MERK-FILE.
 01  FD-MERK-REC               PIC X(160).
+
+FD  LOCK-FILE.
+01  FD-LOCK-REC               PIC X(128).
+
+FD  OLD-REPLAY-FILE.
+01  FD-OLD-REPLAY-REC         PIC X(128).
+
+FD  NEW-REPLAY-FILE.
+01  FD-NEW-REPLAY-REC         PIC X(128).
+
+FD  PQ-SNAP-FILE.
+01  FD-PQ-SNAP-REC            PIC X(128).
+
+FD  MANIFEST-FILE.
+01  FD-MANIF-REC              PIC X(160).
+
+FD  METRICS-FILE.
+01  FD-METRIC-REC             PIC X(160).
+
+FD  PQ-POLICY-FILE.
+01  FD-POL-REC                PIC X(128).
+
+FD  REVOKED-FILE.
+01  FD-REV-REC                PIC X(128).
 
 WORKING-STORAGE SECTION.
 COPY "inbox-rec.cpy".
@@ -188,7 +236,60 @@ COPY "sched-rec.cpy".
 01  WS-CMD-LINE               PIC X(128) VALUE SPACES.
 01  WS-TOK1                   PIC X(32) VALUE SPACES.
 01  WS-TOK2                   PIC X(32) VALUE SPACES.
+01  WS-ARGC                   PIC 9(4) COMP-5 VALUE 0.
+01  WS-ARG-I                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-ARG-VAL                PIC X(256) VALUE SPACES.
+01  WS-ARG-UP                 PIC X(256) VALUE SPACES.
+01  WS-DATE-SEEN              PIC 9 VALUE 0.
+01  WS-DRY-SEEN               PIC 9 VALUE 0.
+01  WS-EXPECT-OUTDIR          PIC 9 VALUE 0.
+01  WS-OUT-DIR                PIC X(192) VALUE SPACES.
 01  WS-DRY-RUN                PIC X(1) VALUE "N".
+01  WS-LOCK-STAT              PIC XX VALUE SPACES.
+01  WS-LOCK-HELD              PIC 9 VALUE 0.
+01  WS-SORT-WRK-PATH          PIC X(256) VALUE "master/sort.wrk".
+01  WS-OLD-REPLAY-PATH        PIC X(256) VALUE SPACES.
+01  WS-NEW-REPLAY-PATH        PIC X(256) VALUE SPACES.
+01  WS-NEW-PQSNAP-PATH        PIC X(256) VALUE SPACES.
+01  WS-NEW-MANIF-PATH         PIC X(256) VALUE SPACES.
+01  WS-NEW-METRIC-PATH        PIC X(256) VALUE SPACES.
+01  WS-REPLAY-CNT             PIC 9(4) COMP-5 VALUE 0.
+01  WS-REPLAY-TBL.
+    05 WS-REPLAY-ITEM OCCURS 256 TIMES.
+       10 WRP-AGENT-ID        PIC X(12).
+       10 WRP-SEQ             PIC 9(6).
+       10 WRP-HASH            PIC X(64).
+01  WS-CUR-INB-HASH           PIC X(64) VALUE SPACES.
+01  WS-REPLAY-MATCH           PIC 9 VALUE 0.
+01  WS-MF-H-HOLD              PIC X(64) VALUE SPACES.
+01  WS-MF-H-PEND              PIC X(64) VALUE SPACES.
+01  WS-MF-H-REJ               PIC X(64) VALUE SPACES.
+01  WS-MF-H-HTLC              PIC X(64) VALUE SPACES.
+01  WS-MF-H-MERK              PIC X(64) VALUE SPACES.
+01  WS-MF-H-PQ                PIC X(64) VALUE SPACES.
+01  WS-MF-H-RPL               PIC X(64) VALUE SPACES.
+01  WS-MF-H-SUM               PIC X(64) VALUE SPACES.
+01  WS-MF-SEAL                PIC X(64) VALUE SPACES.
+01  WS-T-START                PIC X(21) VALUE SPACES.
+01  WS-T-LOAD                 PIC X(21) VALUE SPACES.
+01  WS-T-INGEST               PIC X(21) VALUE SPACES.
+01  WS-T-POST                 PIC X(21) VALUE SPACES.
+01  WS-T-SORT                 PIC X(21) VALUE SPACES.
+01  WS-T-INV                  PIC X(21) VALUE SPACES.
+01  WS-T-COMMIT               PIC X(21) VALUE SPACES.
+01  WS-T-END                  PIC X(21) VALUE SPACES.
+01  WS-T-CS-A                 PIC 9(9) COMP-5 VALUE 0.
+01  WS-T-CS-B                 PIC 9(9) COMP-5 VALUE 0.
+01  WS-T-TMP                  PIC X(21) VALUE SPACES.
+01  WS-MS-LOAD                PIC 9(7) VALUE 0.
+01  WS-MS-INGEST              PIC 9(7) VALUE 0.
+01  WS-MS-POST                PIC 9(7) VALUE 0.
+01  WS-MS-SORT                PIC 9(7) VALUE 0.
+01  WS-MS-INV                 PIC 9(7) VALUE 0.
+01  WS-MS-COMMIT              PIC 9(7) VALUE 0.
+01  WS-MS-TOTAL               PIC 9(7) VALUE 0.
+01  WS-MET-ACCTS-D            PIC 9(4) VALUE 0.
+01  WS-MET-AGTS-D             PIC 9(4) VALUE 0.
 01  WS-PREV-GEN               PIC 9(4) VALUE 0.
 01  WS-NEXT-GEN               PIC 9(4) VALUE 0.
 01  WS-PREV-GEN-STR           PIC 9(4) VALUE 0.
@@ -197,24 +298,24 @@ COPY "sched-rec.cpy".
 01  WS-DATE-INT               PIC 9(9) COMP-5 VALUE 0.
 01  WS-EXP-DATE-CALC          PIC 9(8) VALUE 0.
 
-01  WS-OLD-MAST-PATH          PIC X(64) VALUE SPACES.
-01  WS-NEW-MAST-PATH          PIC X(64) VALUE SPACES.
-01  WS-OLD-HOLD-PATH          PIC X(64) VALUE SPACES.
-01  WS-NEW-HOLD-PATH          PIC X(64) VALUE SPACES.
-01  WS-OLD-PEND-PATH          PIC X(64) VALUE SPACES.
-01  WS-PREV-JRN-PATH          PIC X(64) VALUE SPACES.
-01  WS-NEW-PEND-PATH          PIC X(64) VALUE SPACES.
-01  WS-JRN-UNSORT-PATH        PIC X(64) VALUE "master/jrn-unsorted.tmp".
-01  WS-NEW-JRN-PATH           PIC X(64) VALUE SPACES.
-01  WS-NEW-REJ-PATH           PIC X(64) VALUE SPACES.
-01  WS-NEW-SUM-PATH           PIC X(64) VALUE SPACES.
-01  WS-INBOX-PATH             PIC X(64) VALUE SPACES.
-01  WS-SIG-PATH               PIC X(64) VALUE SPACES.
+01  WS-OLD-MAST-PATH          PIC X(256) VALUE SPACES.
+01  WS-NEW-MAST-PATH          PIC X(256) VALUE SPACES.
+01  WS-OLD-HOLD-PATH          PIC X(256) VALUE SPACES.
+01  WS-NEW-HOLD-PATH          PIC X(256) VALUE SPACES.
+01  WS-OLD-PEND-PATH          PIC X(256) VALUE SPACES.
+01  WS-PREV-JRN-PATH          PIC X(256) VALUE SPACES.
+01  WS-NEW-PEND-PATH          PIC X(256) VALUE SPACES.
+01  WS-JRN-UNSORT-PATH        PIC X(256) VALUE "master/jrn-unsorted.tmp".
+01  WS-NEW-JRN-PATH           PIC X(256) VALUE SPACES.
+01  WS-NEW-REJ-PATH           PIC X(256) VALUE SPACES.
+01  WS-NEW-SUM-PATH           PIC X(256) VALUE SPACES.
+01  WS-INBOX-PATH             PIC X(256) VALUE SPACES.
+01  WS-SIG-PATH               PIC X(256) VALUE SPACES.
 01  WS-SIG-STAT               PIC XX VALUE SPACES.
-01  WS-OLD-HTLC-PATH          PIC X(64) VALUE SPACES.
-01  WS-NEW-HTLC-PATH          PIC X(64) VALUE SPACES.
-01  WS-NEW-MERK-PATH          PIC X(64) VALUE SPACES.
-01  WS-ADV-PATH               PIC X(80) VALUE SPACES.
+01  WS-OLD-HTLC-PATH          PIC X(256) VALUE SPACES.
+01  WS-NEW-HTLC-PATH          PIC X(256) VALUE SPACES.
+01  WS-NEW-MERK-PATH          PIC X(256) VALUE SPACES.
+01  WS-ADV-PATH               PIC X(256) VALUE SPACES.
 
 01  WS-PREV-MAST-HASH         PIC X(64) VALUE SPACES.
 01  WS-PREV-CHAIN-HASH        PIC X(64) VALUE SPACES.
@@ -390,6 +491,9 @@ COPY "sched-rec.cpy".
 01  WS-J                      PIC 9(4) COMP-5 VALUE 0.
 01  WS-K                      PIC 9(4) COMP-5 VALUE 0.
 01  WS-F-IDX                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-F-LO                   PIC 9(4) COMP-5 VALUE 0.
+01  WS-F-HI                   PIC 9(4) COMP-5 VALUE 0.
+01  WS-F-MID                  PIC 9(4) COMP-5 VALUE 0.
 01  WS-DR-IDX                 PIC 9(4) COMP-5 VALUE 0.
 01  WS-CR-IDX                 PIC 9(4) COMP-5 VALUE 0.
 01  WS-ESC-IDX                PIC 9(4) COMP-5 VALUE 0.
@@ -462,6 +566,28 @@ COPY "sched-rec.cpy".
 01  WS-HEX-STR                PIC X(64) VALUE SPACES.
 01  WS-HEX-POS                PIC 9(2) COMP-5 VALUE 0.
 01  WS-HEX-CH                 PIC X(1) VALUE SPACE.
+
+*> Wave 17: Hardened PQ policy, revocation list, and v2 dual-hash envelope state
+01  WS-POL-STRICT             PIC 9 VALUE 0.
+01  WS-POL-REQ-V2             PIC 9 VALUE 0.
+01  WS-POL-REQ-DUAL           PIC 9 VALUE 0.
+01  WS-POL-LEDGER-ID          PIC X(24) VALUE "LEDGERBOL-SYNTHETIC-V3".
+01  WS-REV-AGENT-CNT          PIC 9(2) COMP-5 VALUE 0.
+01  WS-REV-AGENT-TBL.
+    05 WRA-ID                 PIC X(12) OCCURS 32 TIMES.
+01  WS-REV-ROOT-CNT           PIC 9(2) COMP-5 VALUE 0.
+01  WS-REV-ROOT-TBL.
+    05 WRR-ROOT               PIC X(64) OCCURS 32 TIMES.
+01  WS-IS-REVOKED             PIC 9 VALUE 0.
+01  WS-SIG-VER                PIC 9 VALUE 1.
+01  WS-SIG-LEDGER             PIC X(24) VALUE SPACES.
+01  WS-SIG-PURPOSE            PIC X(16) VALUE SPACES.
+01  WS-SIG-ALGO               PIC X(24) VALUE SPACES.
+01  WS-SIG-EXPIRY             PIC X(8) VALUE SPACES.
+01  WS-SIG-EXP-NUM            PIC 9(8) VALUE 0.
+01  WS-SIG-SHA512-FILE        PIC X(128) VALUE SPACES.
+01  WS-ACT-SHA512             PIC X(128) VALUE SPACES.
+01  WS-ACT-SHA256             PIC X(64) VALUE SPACES.
 
 *> Merkle Sum Tree output buffers
 01  WS-MST-OP                 PIC X(1) VALUE "B".
@@ -542,43 +668,61 @@ COPY "sched-rec.cpy".
 
 PROCEDURE DIVISION.
 MAIN-PARA.
+    MOVE FUNCTION CURRENT-DATE TO WS-T-START
     PERFORM PARSE-COMMAND-LINE
+    PERFORM ACQUIRE-WRITER-LOCK
     PERFORM LOAD-CONTROL-AND-VERIFY-OPENING
     IF WS-ABORT-FLAG = 1
+        PERFORM RELEASE-LOCK-ABORT
         MOVE 2 TO RETURN-CODE
         STOP RUN
     END-IF
 
     PERFORM LOAD-OPENING-MASTER
+    IF WS-ABORT-FLAG = 1
+        PERFORM RELEASE-LOCK-ABORT
+        MOVE 2 TO RETURN-CODE
+        STOP RUN
+    END-IF
     PERFORM BUILD-AGENT-LIST
     PERFORM LOAD-HOLDS-AND-PENDING
     PERFORM LOAD-SCHEDULES
     PERFORM LOAD-PQ-AND-HTLC
+    PERFORM LOAD-REPLAY-TABLE
     PERFORM BUILD-OUTPUT-PATHS
+    MOVE FUNCTION CURRENT-DATE TO WS-T-LOAD
 
     OPEN OUTPUT JRN-UNSORTED-FILE
     IF WS-FSTAT NOT = "00"
-        DISPLAY "BATCH FATAL: Cannot open unsorted journal temp file"
+        DISPLAY "BATCH FATAL: Cannot open unsorted journal temp file (status=" WS-FSTAT ")"
+            UPON SYSERR
+        PERFORM RELEASE-LOCK-ABORT
         MOVE 2 TO RETURN-CODE
         STOP RUN
     END-IF
 
     PERFORM PROCESS-ALL-AGENT-INBOXES
+    MOVE FUNCTION CURRENT-DATE TO WS-T-INGEST
     PERFORM PROCESS-STANDING-ORDERS
     PERFORM EXPIRE-HOLDS-AND-PENDING
     PERFORM ACCRUE-NIGHTLY-INTEREST
+    MOVE FUNCTION CURRENT-DATE TO WS-T-POST
 
     CLOSE JRN-UNSORTED-FILE
 
     IF WS-ABORT-FLAG = 1
-        DISPLAY "BATCH ABORTED: Arithmetic size error during posting"
+        DISPLAY "BATCH ABORTED: Arithmetic size error or I/O failure during posting"
+            UPON SYSERR
+        PERFORM RELEASE-LOCK-ABORT
         MOVE 2 TO RETURN-CODE
         STOP RUN
     END-IF
 
     PERFORM SORT-AND-MERGE-MASTER
+    MOVE FUNCTION CURRENT-DATE TO WS-T-SORT
     PERFORM WRITE-HOLDS-PENDING-REJECTS
     PERFORM PROVE-ALL-INVARIANTS
+    MOVE FUNCTION CURRENT-DATE TO WS-T-INV
 
     IF WS-INV-TXN-OK NOT = "Y"
         OR WS-INV-TB-OK NOT = "Y"
@@ -599,12 +743,23 @@ MAIN-PARA.
                 " gl=" WS-MNY-ESCROW-GL " reg=" WS-MNY-ESCROW-REG
         DISPLAY "  INV-6 HASH    =" WS-INV-HASH-OK
         DISPLAY "  INV-7 ZERO    =" WS-INV-ZERO-OK
+        PERFORM RELEASE-LOCK-ABORT
         MOVE 1 TO RETURN-CODE
         STOP RUN
     END-IF
 
     PERFORM COMPUTE-SEALS-AND-COMMIT
+    IF WS-ABORT-FLAG = 1
+        DISPLAY "BATCH FATAL: Commit/seal I/O error; inspect master/batch.lock before retry"
+            UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    MOVE FUNCTION CURRENT-DATE TO WS-T-COMMIT
     PERFORM WRITE-AGENT-ADVICE-FILES
+    MOVE FUNCTION CURRENT-DATE TO WS-T-END
+    PERFORM WRITE-PHASE-METRICS
+    PERFORM RELEASE-LOCK-OK
 
     DISPLAY "LEDGERBOL-BATCH COMPLETE: gen=" WS-NEXT-GEN
             " date=" WS-BUS-DATE " dry-run=" WS-DRY-RUN
@@ -616,22 +771,151 @@ MAIN-PARA.
     STOP RUN.
 
 PARSE-COMMAND-LINE.
-    ACCEPT WS-CMD-LINE FROM COMMAND-LINE
-    UNSTRING FUNCTION TRIM(WS-CMD-LINE) DELIMITED BY ALL SPACE
-        INTO WS-TOK1 WS-TOK2
-    END-UNSTRING
-    EVALUATE TRUE
-        WHEN FUNCTION UPPER-CASE(FUNCTION TRIM(WS-TOK1)) = "DRY-RUN"
-            MOVE "Y" TO WS-DRY-RUN
-        WHEN WS-TOK1(1:8) IS NUMERIC
-            MOVE WS-TOK1(1:8) TO WS-BUS-DATE
-    END-EVALUATE
-    EVALUATE TRUE
-        WHEN FUNCTION UPPER-CASE(FUNCTION TRIM(WS-TOK2)) = "DRY-RUN"
-            MOVE "Y" TO WS-DRY-RUN
-        WHEN WS-TOK2(1:8) IS NUMERIC
-            MOVE WS-TOK2(1:8) TO WS-BUS-DATE
-    END-EVALUATE
+    ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
+    MOVE 0 TO WS-DATE-SEEN WS-DRY-SEEN WS-EXPECT-OUTDIR
+    MOVE SPACES TO WS-OUT-DIR
+
+    PERFORM VARYING WS-ARG-I FROM 1 BY 1 UNTIL WS-ARG-I > WS-ARGC
+        MOVE SPACES TO WS-ARG-VAL WS-ARG-UP
+        ACCEPT WS-ARG-VAL FROM ARGUMENT-VALUE
+        MOVE FUNCTION UPPER-CASE(FUNCTION TRIM(WS-ARG-VAL)) TO WS-ARG-UP
+
+        EVALUATE TRUE
+            WHEN WS-EXPECT-OUTDIR = 1
+                IF FUNCTION TRIM(WS-ARG-VAL) = SPACES
+                    DISPLAY "BATCH USAGE ERROR: --out-dir requires a directory path"
+                        UPON SYSERR
+                    MOVE 2 TO RETURN-CODE
+                    STOP RUN
+                END-IF
+                MOVE FUNCTION TRIM(WS-ARG-VAL) TO WS-OUT-DIR
+                MOVE 0 TO WS-EXPECT-OUTDIR
+            WHEN WS-ARG-UP = "--OUT-DIR"
+                IF WS-OUT-DIR NOT = SPACES
+                    DISPLAY "BATCH USAGE ERROR: Duplicate --out-dir option"
+                        UPON SYSERR
+                    MOVE 2 TO RETURN-CODE
+                    STOP RUN
+                END-IF
+                MOVE 1 TO WS-EXPECT-OUTDIR
+            WHEN WS-ARG-UP = "DRY-RUN"
+                IF WS-DRY-SEEN = 1
+                    DISPLAY "BATCH USAGE ERROR: Duplicate DRY-RUN argument"
+                        UPON SYSERR
+                    MOVE 2 TO RETURN-CODE
+                    STOP RUN
+                END-IF
+                MOVE 1 TO WS-DRY-SEEN
+                MOVE "Y" TO WS-DRY-RUN
+            WHEN FUNCTION LENGTH(FUNCTION TRIM(WS-ARG-VAL)) = 8
+                 AND FUNCTION TRIM(WS-ARG-VAL) IS NUMERIC
+                IF WS-DATE-SEEN = 1
+                    DISPLAY "BATCH USAGE ERROR: Duplicate business date argument"
+                        UPON SYSERR
+                    MOVE 2 TO RETURN-CODE
+                    STOP RUN
+                END-IF
+                MOVE WS-ARG-VAL(1:8) TO WS-BUS-DATE
+                IF FUNCTION TEST-DATE-YYYYMMDD(WS-BUS-DATE) NOT = 0
+                    DISPLAY "BATCH USAGE ERROR: Invalid calendar date " WS-BUS-DATE
+                        UPON SYSERR
+                    MOVE 2 TO RETURN-CODE
+                    STOP RUN
+                END-IF
+                MOVE 1 TO WS-DATE-SEEN
+            WHEN OTHER
+                DISPLAY "BATCH USAGE ERROR: Unrecognized argument: "
+                        FUNCTION TRIM(WS-ARG-VAL)
+                    UPON SYSERR
+                DISPLAY "USAGE: ledgerbol-batch [YYYYMMDD] [DRY-RUN [--out-dir <dir>]]"
+                    UPON SYSERR
+                MOVE 2 TO RETURN-CODE
+                STOP RUN
+        END-EVALUATE
+    END-PERFORM
+
+    IF WS-EXPECT-OUTDIR = 1
+        DISPLAY "BATCH USAGE ERROR: Missing value after --out-dir"
+            UPON SYSERR
+        MOVE 2 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    IF WS-OUT-DIR NOT = SPACES AND WS-DRY-RUN NOT = "Y"
+        DISPLAY "BATCH USAGE ERROR: --out-dir is only permitted with DRY-RUN"
+            UPON SYSERR
+        MOVE 2 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    .
+
+ACQUIRE-WRITER-LOCK.
+    IF WS-DRY-RUN = "Y"
+        EXIT PARAGRAPH
+    END-IF
+    OPEN INPUT LOCK-FILE
+    IF WS-LOCK-STAT = "00"
+        MOVE SPACES TO FD-LOCK-REC
+        READ LOCK-FILE
+            AT END CONTINUE
+        END-READ
+        CLOSE LOCK-FILE
+        IF FD-LOCK-REC(1:7) = "LOCKED|"
+            DISPLAY "BATCH REFUSED: Active writer lock or interrupted close detected"
+                UPON SYSERR
+            DISPLAY "  Lock record: " FUNCTION TRIM(FD-LOCK-REC)
+                UPON SYSERR
+            DISPLAY "  Verify master/control.dat & manifest before clearing master/batch.lock"
+                UPON SYSERR
+            MOVE 3 TO RETURN-CODE
+            STOP RUN
+        END-IF
+    END-IF
+    OPEN OUTPUT LOCK-FILE
+    IF WS-LOCK-STAT NOT = "00"
+        DISPLAY "BATCH FATAL: Cannot create master/batch.lock (status=" WS-LOCK-STAT ")"
+            UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    MOVE SPACES TO FD-LOCK-REC
+    STRING "LOCKED|START=" WS-T-START(1:16) "|WRITER=LEDGERBOL-BATCH"
+        DELIMITED BY SIZE INTO FD-LOCK-REC
+    END-STRING
+    WRITE FD-LOCK-REC
+    CLOSE LOCK-FILE
+    MOVE 1 TO WS-LOCK-HELD
+    .
+
+RELEASE-LOCK-OK.
+    IF WS-LOCK-HELD = 0
+        EXIT PARAGRAPH
+    END-IF
+    OPEN OUTPUT LOCK-FILE
+    IF WS-LOCK-STAT = "00"
+        MOVE SPACES TO FD-LOCK-REC
+        STRING "FREE|GEN=" WS-NEXT-GEN-STR "|DATE=" WS-BUS-DATE "|STATUS=COMMITTED"
+            DELIMITED BY SIZE INTO FD-LOCK-REC
+        END-STRING
+        WRITE FD-LOCK-REC
+        CLOSE LOCK-FILE
+    END-IF
+    MOVE 0 TO WS-LOCK-HELD
+    .
+
+RELEASE-LOCK-ABORT.
+    IF WS-LOCK-HELD = 0
+        EXIT PARAGRAPH
+    END-IF
+    OPEN OUTPUT LOCK-FILE
+    IF WS-LOCK-STAT = "00"
+        MOVE SPACES TO FD-LOCK-REC
+        STRING "FREE|GEN=" WS-PREV-GEN-STR "|STATUS=ABORTED-PRE-CUTOVER"
+            DELIMITED BY SIZE INTO FD-LOCK-REC
+        END-STRING
+        WRITE FD-LOCK-REC
+        CLOSE LOCK-FILE
+    END-IF
+    MOVE 0 TO WS-LOCK-HELD
     .
 
 LOAD-CONTROL-AND-VERIFY-OPENING.
@@ -653,6 +937,12 @@ LOAD-CONTROL-AND-VERIFY-OPENING.
     MOVE CTRL-GEN-NUM     TO WS-PREV-GEN
     MOVE CTRL-MASTER-HASH TO WS-PREV-MAST-HASH
     MOVE CTRL-CHAIN-HASH  TO WS-PREV-CHAIN-HASH
+    IF WS-PREV-GEN = 9999
+        DISPLAY "BATCH FATAL: Generation ceiling g9999 reached; rollover required"
+            UPON SYSERR
+        MOVE 1 TO WS-ABORT-FLAG
+        EXIT PARAGRAPH
+    END-IF
     COMPUTE WS-NEXT-GEN = WS-PREV-GEN + 1
 
     IF WS-BUS-DATE = 0
@@ -662,12 +952,13 @@ LOAD-CONTROL-AND-VERIFY-OPENING.
 
     MOVE WS-PREV-GEN TO WS-PREV-GEN-STR
     MOVE SPACES TO WS-OLD-MAST-PATH WS-OLD-HOLD-PATH WS-OLD-PEND-PATH
-                   WS-PREV-JRN-PATH WS-OLD-HTLC-PATH
+                   WS-PREV-JRN-PATH WS-OLD-HTLC-PATH WS-OLD-REPLAY-PATH
     STRING "master/master.g"  WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-MAST-PATH
     STRING "master/holds.g"   WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-HOLD-PATH
     STRING "master/pending.g" WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-PEND-PATH
     STRING "master/journal.g" WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-PREV-JRN-PATH
     STRING "master/htlc.g"    WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-HTLC-PATH
+    STRING "master/replay.g"  WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-REPLAY-PATH
 
     *> Invariant 6: Verify opening master SHA-256 matches control.dat
     MOVE "F" TO WS-SHA-MODE
@@ -690,25 +981,56 @@ BUILD-OUTPUT-PATHS.
     MOVE WS-NEXT-GEN TO WS-NEXT-GEN-STR
     MOVE SPACES TO WS-NEW-MAST-PATH WS-NEW-HOLD-PATH WS-NEW-PEND-PATH
                    WS-NEW-JRN-PATH WS-NEW-REJ-PATH WS-NEW-SUM-PATH
-                   WS-NEW-HTLC-PATH WS-NEW-MERK-PATH
+                   WS-NEW-HTLC-PATH WS-NEW-MERK-PATH WS-NEW-REPLAY-PATH
+                   WS-NEW-PQSNAP-PATH WS-NEW-MANIF-PATH WS-NEW-METRIC-PATH
+                   WS-JRN-UNSORT-PATH WS-SORT-WRK-PATH
     IF WS-DRY-RUN = "Y"
-        MOVE "master/dryrun.master"  TO WS-NEW-MAST-PATH
-        MOVE "master/dryrun.holds"   TO WS-NEW-HOLD-PATH
-        MOVE "master/dryrun.pending" TO WS-NEW-PEND-PATH
-        MOVE "master/dryrun.journal" TO WS-NEW-JRN-PATH
-        MOVE "master/dryrun.rejects" TO WS-NEW-REJ-PATH
-        MOVE "master/dryrun.summary" TO WS-NEW-SUM-PATH
-        MOVE "master/dryrun.htlc"    TO WS-NEW-HTLC-PATH
-        MOVE "master/dryrun.merkle"  TO WS-NEW-MERK-PATH
+        IF WS-OUT-DIR NOT = SPACES
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.master"  DELIMITED BY SIZE INTO WS-NEW-MAST-PATH
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.holds"   DELIMITED BY SIZE INTO WS-NEW-HOLD-PATH
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.pending" DELIMITED BY SIZE INTO WS-NEW-PEND-PATH
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.journal" DELIMITED BY SIZE INTO WS-NEW-JRN-PATH
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.rejects" DELIMITED BY SIZE INTO WS-NEW-REJ-PATH
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.summary" DELIMITED BY SIZE INTO WS-NEW-SUM-PATH
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.htlc"    DELIMITED BY SIZE INTO WS-NEW-HTLC-PATH
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.merkle"  DELIMITED BY SIZE INTO WS-NEW-MERK-PATH
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.replay"  DELIMITED BY SIZE INTO WS-NEW-REPLAY-PATH
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.pqkeys"  DELIMITED BY SIZE INTO WS-NEW-PQSNAP-PATH
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.manifest" DELIMITED BY SIZE INTO WS-NEW-MANIF-PATH
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.metrics" DELIMITED BY SIZE INTO WS-NEW-METRIC-PATH
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.unsort"  DELIMITED BY SIZE INTO WS-JRN-UNSORT-PATH
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.sort"    DELIMITED BY SIZE INTO WS-SORT-WRK-PATH
+        ELSE
+            MOVE "master/dryrun.master"   TO WS-NEW-MAST-PATH
+            MOVE "master/dryrun.holds"    TO WS-NEW-HOLD-PATH
+            MOVE "master/dryrun.pending"  TO WS-NEW-PEND-PATH
+            MOVE "master/dryrun.journal"  TO WS-NEW-JRN-PATH
+            MOVE "master/dryrun.rejects"  TO WS-NEW-REJ-PATH
+            MOVE "master/dryrun.summary"  TO WS-NEW-SUM-PATH
+            MOVE "master/dryrun.htlc"     TO WS-NEW-HTLC-PATH
+            MOVE "master/dryrun.merkle"   TO WS-NEW-MERK-PATH
+            MOVE "master/dryrun.replay"   TO WS-NEW-REPLAY-PATH
+            MOVE "master/dryrun.pqkeys"   TO WS-NEW-PQSNAP-PATH
+            MOVE "master/dryrun.manifest" TO WS-NEW-MANIF-PATH
+            MOVE "master/dryrun.metrics"  TO WS-NEW-METRIC-PATH
+            MOVE "master/jrn-unsorted.tmp" TO WS-JRN-UNSORT-PATH
+            MOVE "master/sort.wrk"         TO WS-SORT-WRK-PATH
+        END-IF
     ELSE
-        STRING "master/master.g"  WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-MAST-PATH
-        STRING "master/holds.g"   WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-HOLD-PATH
-        STRING "master/pending.g" WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-PEND-PATH
-        STRING "master/journal.g" WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-JRN-PATH
-        STRING "master/rejects.g" WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-REJ-PATH
-        STRING "master/summary.g" WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-SUM-PATH
-        STRING "master/htlc.g"    WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-HTLC-PATH
-        STRING "master/merkle.g"  WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-MERK-PATH
+        STRING "master/master.g"   WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-MAST-PATH
+        STRING "master/holds.g"    WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-HOLD-PATH
+        STRING "master/pending.g"  WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-PEND-PATH
+        STRING "master/journal.g"  WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-JRN-PATH
+        STRING "master/rejects.g"  WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-REJ-PATH
+        STRING "master/summary.g"  WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-SUM-PATH
+        STRING "master/htlc.g"     WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-HTLC-PATH
+        STRING "master/merkle.g"   WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-MERK-PATH
+        STRING "master/replay.g"   WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-REPLAY-PATH
+        STRING "master/pq-keys.g"  WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-PQSNAP-PATH
+        STRING "master/manifest.g" WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-MANIF-PATH
+        STRING "master/metrics.g"  WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-METRIC-PATH
+        MOVE "master/jrn-unsorted.tmp" TO WS-JRN-UNSORT-PATH
+        MOVE "master/sort.wrk"         TO WS-SORT-WRK-PATH
     END-IF
     .
 
@@ -726,6 +1048,12 @@ LOAD-OPENING-MASTER.
             AT END
                 MOVE 1 TO WS-EOF
             NOT AT END
+                IF WS-ACCT-CNT >= 256
+                    DISPLAY "BATCH FATAL: Master exceeds maximum 256 account capacity"
+                        UPON SYSERR
+                    MOVE 1 TO WS-ABORT-FLAG
+                    EXIT PERFORM
+                END-IF
                 ADD 1 TO WS-ACCT-CNT
                 MOVE OM-ACCT-ID        TO WA-ACCT-ID(WS-ACCT-CNT)
                 MOVE OM-AGENT-ID       TO WA-AGENT-ID(WS-ACCT-CNT)
@@ -994,10 +1322,11 @@ PROCESS-ONE-INBOX.
         EXIT PARAGRAPH
     END-IF
 
-    *> File control totals and PQ auth passed! Advance sequence & post details
+    *> File control totals and PQ auth passed! Advance sequence, record replay digest & post details
     IF WS-CUR-PRIM-IDX > 0
         MOVE WS-FILE-SEQ TO WA-NEW-SEQ(WS-CUR-PRIM-IDX)
     END-IF
+    PERFORM RECORD-REPLAY-ENTRY
     PERFORM POST-STAGED-DETAILS
     .
 
@@ -1042,12 +1371,7 @@ STAGE-INBOX-LINE.
             END-IF
             MOVE HDR-BATCH-SEQ TO WS-FILE-SEQ
             IF WS-CUR-PRIM-IDX > 0 AND WS-FILE-SEQ <= WA-LAST-SEQ(WS-CUR-PRIM-IDX)
-                MOVE 2 TO WS-FILE-BAD
-                MOVE "E003" TO WS-REJ-CODE-W
-                MOVE "IDEMPOTENT" TO WS-REJ-REF-W
-                MOVE 1 TO WS-REJ-REC-W
-                MOVE "Batch sequence already posted (idempotent skip)" TO WS-REJ-DTL-W
-                PERFORM RECORD-REJECT
+                PERFORM CHECK-REPLAY-OR-CONFLICT
                 EXIT PARAGRAPH
             END-IF
 
@@ -2967,31 +3291,74 @@ COMPUTE-SEALS-AND-COMMIT.
         MOVE WS-ACCT-CNT    TO WS-MST-CNT-D
         MOVE WS-MST-MNY-SUM TO WS-MST-BAL-FMT
         OPEN OUTPUT MERK-FILE
+        IF WS-FSTAT NOT = "00"
+            MOVE 1 TO WS-ABORT-FLAG
+            EXIT PARAGRAPH
+        END-IF
         MOVE SPACES TO FD-MERK-REC
         STRING "MST-ROOT|" WS-NEXT-GEN-STR "|" WS-MST-DEPTH-D "|"
                WS-MST-CNT-D "|" WS-MST-BAL-FMT "|" WS-MST-ROOT
             DELIMITED BY SIZE INTO FD-MERK-REC
         END-STRING
         WRITE FD-MERK-REC
+        IF WS-FSTAT NOT = "00"
+            MOVE 1 TO WS-ABORT-FLAG
+        END-IF
         CLOSE MERK-FILE
+    ELSE
+        MOVE 1 TO WS-ABORT-FLAG
+        EXIT PARAGRAPH
     END-IF
 
-    *> Persist rotated PQ keys only on live commit
-    IF WS-DRY-RUN = "N" AND WS-PQ-KEYS-MODIFIED = 1
-        OPEN OUTPUT PQ-KEYS-FILE
-        PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-PQ-KEY-CNT
-            MOVE SPACES TO FD-PQ-REC
-            STRING WPQ-AGENT-ID(WS-I) "|" WPQ-HEIGHT(WS-I) "|" WPQ-ROOT(WS-I)
-                DELIMITED BY SIZE INTO FD-PQ-REC
-            END-STRING
-            WRITE FD-PQ-REC
-        END-PERFORM
-        CLOSE PQ-KEYS-FILE
+    *> Wave 15: Write generation-scoped PQ key snapshot (master/pq-keys.gNNNN)
+    OPEN OUTPUT PQ-SNAP-FILE
+    IF WS-FSTAT NOT = "00"
+        MOVE 1 TO WS-ABORT-FLAG
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-PQ-KEY-CNT
+        MOVE SPACES TO FD-PQ-SNAP-REC
+        STRING WPQ-AGENT-ID(WS-I) "|" WPQ-HEIGHT(WS-I) "|" WPQ-ROOT(WS-I)
+            DELIMITED BY SIZE INTO FD-PQ-SNAP-REC
+        END-STRING
+        WRITE FD-PQ-SNAP-REC
+        IF WS-FSTAT NOT = "00"
+            MOVE 1 TO WS-ABORT-FLAG
+        END-IF
+    END-PERFORM
+    CLOSE PQ-SNAP-FILE
+
+    *> Wave 15: Write generation-scoped replay digest table (master/replay.gNNNN)
+    OPEN OUTPUT NEW-REPLAY-FILE
+    IF WS-FSTAT NOT = "00"
+        MOVE 1 TO WS-ABORT-FLAG
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-REPLAY-CNT
+        MOVE SPACES TO FD-NEW-REPLAY-REC
+        STRING WRP-AGENT-ID(WS-I) "|" WRP-SEQ(WS-I) "|" WRP-HASH(WS-I)
+            DELIMITED BY SIZE INTO FD-NEW-REPLAY-REC
+        END-STRING
+        WRITE FD-NEW-REPLAY-REC
+        IF WS-FSTAT NOT = "00"
+            MOVE 1 TO WS-ABORT-FLAG
+        END-IF
+    END-PERFORM
+    CLOSE NEW-REPLAY-FILE
+
+    *> Wave 15: Build canonical self-sealing generation manifest (master/manifest.gNNNN)
+    PERFORM WRITE-GENERATION-MANIFEST
+    IF WS-ABORT-FLAG = 1
+        EXIT PARAGRAPH
     END-IF
 
-    *> Commit control.dat ONLY if NOT DRY-RUN
+    *> Commit control.dat ONLY if NOT DRY-RUN and ALL artifacts + manifest succeeded
     IF WS-DRY-RUN = "N"
         OPEN OUTPUT CTRL-FILE
+        IF WS-FSTAT NOT = "00"
+            MOVE 1 TO WS-ABORT-FLAG
+            EXIT PARAGRAPH
+        END-IF
         INITIALIZE CTRL-REC
         MOVE WS-NEXT-GEN       TO CTRL-GEN-NUM
         MOVE WS-BUS-DATE       TO CTRL-BUS-DATE
@@ -3002,7 +3369,27 @@ COMPUTE-SEALS-AND-COMMIT.
         MOVE WS-OPEN-PEND-CNT  TO CTRL-PEND-COUNT
         MOVE "OK"              TO CTRL-STATUS
         WRITE CTRL-REC
+        IF WS-FSTAT NOT = "00"
+            MOVE 1 TO WS-ABORT-FLAG
+            CLOSE CTRL-FILE
+            EXIT PARAGRAPH
+        END-IF
         CLOSE CTRL-FILE
+
+        *> Sync schedules/pq-keys.dat ONLY AFTER authoritative control.dat cutover
+        IF WS-PQ-KEYS-MODIFIED = 1
+            OPEN OUTPUT PQ-KEYS-FILE
+            IF WS-FSTAT = "00"
+                PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-PQ-KEY-CNT
+                    MOVE SPACES TO FD-PQ-REC
+                    STRING WPQ-AGENT-ID(WS-I) "|" WPQ-HEIGHT(WS-I) "|" WPQ-ROOT(WS-I)
+                        DELIMITED BY SIZE INTO FD-PQ-REC
+                    END-STRING
+                    WRITE FD-PQ-REC
+                END-PERFORM
+                CLOSE PQ-KEYS-FILE
+            END-IF
+        END-IF
     END-IF
     .
 
@@ -3085,12 +3472,27 @@ WRITE-AGENT-ADVICE-FILES.
     .
 
 FIND-ACCOUNT.
+    *> Wave 16: O(log N) binary search over strictly ascending WS-ACCT-TBL
     MOVE 0 TO WS-FIND-IDX
-    PERFORM VARYING WS-F-IDX FROM 1 BY 1 UNTIL WS-F-IDX > WS-ACCT-CNT
-        IF WA-ACCT-ID(WS-F-IDX) = WS-FIND-ACCT
-            MOVE WS-F-IDX TO WS-FIND-IDX
-            EXIT PERFORM
-        END-IF
+    IF WS-ACCT-CNT = 0
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 1 TO WS-F-LO
+    MOVE WS-ACCT-CNT TO WS-F-HI
+    PERFORM UNTIL WS-F-LO > WS-F-HI
+        COMPUTE WS-F-MID = (WS-F-LO + WS-F-HI) / 2
+        EVALUATE TRUE
+            WHEN WA-ACCT-ID(WS-F-MID) = WS-FIND-ACCT
+                MOVE WS-F-MID TO WS-FIND-IDX
+                EXIT PERFORM
+            WHEN WA-ACCT-ID(WS-F-MID) < WS-FIND-ACCT
+                COMPUTE WS-F-LO = WS-F-MID + 1
+            WHEN OTHER
+                IF WS-F-MID = 1
+                    EXIT PERFORM
+                END-IF
+                COMPUTE WS-F-HI = WS-F-MID - 1
+        END-EVALUATE
     END-PERFORM
     .
 
@@ -3200,10 +3602,77 @@ LOAD-PQ-AND-HTLC.
         END-PERFORM
         CLOSE OLD-HTLC-FILE
     END-IF
+
+    *> Wave 17: Optional hardened PQ policy (schedules/pq-policy.dat)
+    MOVE 0 TO WS-POL-STRICT WS-POL-REQ-V2 WS-POL-REQ-DUAL
+    MOVE "LEDGERBOL-SYNTHETIC-V3" TO WS-POL-LEDGER-ID
+    OPEN INPUT PQ-POLICY-FILE
+    IF WS-FSTAT = "00"
+        MOVE 0 TO WS-EOF
+        PERFORM UNTIL WS-EOF = 1
+            READ PQ-POLICY-FILE
+                AT END MOVE 1 TO WS-EOF
+                NOT AT END
+                    EVALUATE TRUE
+                        WHEN FD-POL-REC(1:13) = "POLICY|STRICT"
+                            MOVE 1 TO WS-POL-STRICT
+                        WHEN FD-POL-REC(1:10) = "LEDGER-ID|"
+                            MOVE FUNCTION TRIM(FD-POL-REC(11:24)) TO WS-POL-LEDGER-ID
+                        WHEN FD-POL-REC(1:12) = "REQUIRE-V2|Y"
+                            MOVE 1 TO WS-POL-REQ-V2
+                        WHEN FD-POL-REC(1:19) = "REQUIRE-DUAL-HASH|Y"
+                            MOVE 1 TO WS-POL-REQ-DUAL
+                    END-EVALUATE
+            END-READ
+        END-PERFORM
+        CLOSE PQ-POLICY-FILE
+    END-IF
+
+    *> Wave 17: Optional revocation list (schedules/revoked.dat)
+    MOVE 0 TO WS-REV-AGENT-CNT WS-REV-ROOT-CNT
+    OPEN INPUT REVOKED-FILE
+    IF WS-FSTAT = "00"
+        MOVE 0 TO WS-EOF
+        PERFORM UNTIL WS-EOF = 1
+            READ REVOKED-FILE
+                AT END MOVE 1 TO WS-EOF
+                NOT AT END
+                    EVALUATE TRUE
+                        WHEN FD-REV-REC(1:10) = "REV-AGENT|"
+                            AND WS-REV-AGENT-CNT < 32
+                            ADD 1 TO WS-REV-AGENT-CNT
+                            MOVE FD-REV-REC(11:12) TO WRA-ID(WS-REV-AGENT-CNT)
+                        WHEN FD-REV-REC(1:9) = "REV-ROOT|"
+                            AND WS-REV-ROOT-CNT < 32
+                            ADD 1 TO WS-REV-ROOT-CNT
+                            MOVE FD-REV-REC(10:64) TO WRR-ROOT(WS-REV-ROOT-CNT)
+                    END-EVALUATE
+            END-READ
+        END-PERFORM
+        CLOSE REVOKED-FILE
+    END-IF
     .
 
 VERIFY-INBOX-PQ-AUTH.
     MOVE 1 TO WS-PQ-AUTH-OK
+
+    *> 0. Check explicit principal revocation (schedules/revoked.dat)
+    MOVE 0 TO WS-IS-REVOKED
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-REV-AGENT-CNT
+        IF FUNCTION TRIM(WRA-ID(WS-J)) = FUNCTION TRIM(WS-CUR-AGENT)
+            MOVE 1 TO WS-IS-REVOKED
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-IS-REVOKED = 1
+        MOVE 0 TO WS-PQ-AUTH-OK
+        MOVE "E045" TO WS-REJ-CODE-W
+        MOVE "REVOKED" TO WS-REJ-REF-W
+        MOVE 1 TO WS-REJ-REC-W
+        MOVE "Submitting principal is explicitly revoked (schedules/revoked.dat)" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
 
     *> 1. Operator M-of-N PQ quorum enforcement
     IF WS-CUR-AGENT = "OPERATOR" AND WS-QUORUM-M > 0
@@ -3211,7 +3680,7 @@ VERIFY-INBOX-PQ-AUTH.
         EXIT PARAGRAPH
     END-IF
 
-    *> 2. Agent PQ key enforcement (if agent is registered in schedules/pq-keys.dat)
+    *> 2. Agent PQ key enforcement (registered OR POLICY|STRICT fail-closed!)
     MOVE 0 TO WS-PQ-REG-IDX
     PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-PQ-KEY-CNT
         IF FUNCTION TRIM(WPQ-AGENT-ID(WS-J)) = FUNCTION TRIM(WS-CUR-AGENT)
@@ -3220,7 +3689,33 @@ VERIFY-INBOX-PQ-AUTH.
         END-IF
     END-PERFORM
     IF WS-PQ-REG-IDX > 0
+        *> Check explicit key root revocation
+        MOVE 0 TO WS-IS-REVOKED
+        PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-REV-ROOT-CNT
+            IF WRR-ROOT(WS-J) = WPQ-ROOT(WS-PQ-REG-IDX)
+                MOVE 1 TO WS-IS-REVOKED
+                EXIT PERFORM
+            END-IF
+        END-PERFORM
+        IF WS-IS-REVOKED = 1
+            MOVE 0 TO WS-PQ-AUTH-OK
+            MOVE "E045" TO WS-REJ-CODE-W
+            MOVE "REVOKED" TO WS-REJ-REF-W
+            MOVE 1 TO WS-REJ-REC-W
+            MOVE "Registered PQ key root is explicitly revoked (schedules/revoked.dat)" TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+            EXIT PARAGRAPH
+        END-IF
         PERFORM VERIFY-AGENT-PQ-SIG
+    ELSE
+        IF WS-POL-STRICT = 1
+            MOVE 0 TO WS-PQ-AUTH-OK
+            MOVE "E047" TO WS-REJ-CODE-W
+            MOVE "STRICT" TO WS-REJ-REF-W
+            MOVE 1 TO WS-REJ-REC-W
+            MOVE "POLICY|STRICT rejected unregistered or unsigned principal" TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+        END-IF
     END-IF
     .
 
@@ -3233,7 +3728,11 @@ VERIFY-AGENT-PQ-SIG.
 
     OPEN INPUT SIG-FILE
     IF WS-SIG-STAT NOT = "00"
-        MOVE "E040" TO WS-REJ-CODE-W
+        IF WS-POL-STRICT = 1
+            MOVE "E047" TO WS-REJ-CODE-W
+        ELSE
+            MOVE "E040" TO WS-REJ-CODE-W
+        END-IF
         MOVE "PQ-SIG" TO WS-REJ-REF-W
         MOVE 1 TO WS-REJ-REC-W
         MOVE "Missing required post-quantum .sig envelope for registered agent" TO WS-REJ-DTL-W
@@ -3241,43 +3740,113 @@ VERIFY-AGENT-PQ-SIG.
         EXIT PARAGRAPH
     END-IF
 
-    *> Hash canonical inbox file
+    *> Hash canonical inbox file (SHA-256 always; SHA-512 when v2/dual-hash)
     MOVE "F" TO WS-SHA-MODE
     MOVE SPACES TO WS-SHA-DATA
     MOVE WS-INBOX-PATH TO WS-SHA-DATA
     MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-INBOX-PATH)) TO WS-SHA-LEN
-    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-PQ-MSG WS-SHA-ERR
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-ACT-SHA256 WS-SHA-ERR
+    MOVE WS-ACT-SHA256 TO WS-PQ-MSG
 
     INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+    MOVE 1 TO WS-SIG-VER
+    MOVE SPACES TO WS-SIG-LEDGER WS-SIG-PURPOSE WS-SIG-ALGO WS-SIG-EXPIRY
+                   WS-SIG-SHA512-FILE
     MOVE 0 TO WS-SIG-EOF WS-SIG-IDX WS-PQ-H WS-PQ-LEAF
     PERFORM UNTIL WS-SIG-EOF = 1
         READ SIG-FILE
             AT END MOVE 1 TO WS-SIG-EOF
             NOT AT END
-                EVALUATE FD-SIG-REC(1:8)
-                    WHEN "SIG-HDR|"
+                EVALUATE TRUE
+                    WHEN FD-SIG-REC(1:9) = "SIG-VER|2"
+                        MOVE 2 TO WS-SIG-VER
+                    WHEN FD-SIG-REC(1:9) = "SIG-META|"
+                        MOVE FD-SIG-REC(10:24) TO WS-SIG-LEDGER
+                        MOVE FD-SIG-REC(35:16) TO WS-SIG-PURPOSE
+                        MOVE FD-SIG-REC(52:21) TO WS-SIG-ALGO
+                        MOVE FD-SIG-REC(74:8)  TO WS-SIG-EXPIRY
+                    WHEN FD-SIG-REC(1:11) = "SIG-SHA512|"
+                        MOVE FD-SIG-REC(12:128) TO WS-SIG-SHA512-FILE
+                    WHEN FD-SIG-REC(1:8) = "SIG-HDR|"
                         INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
                         MOVE FUNCTION NUMVAL(FD-SIG-REC(22:2)) TO WS-PQ-H
                         MOVE FUNCTION NUMVAL(FD-SIG-REC(25:4)) TO WS-PQ-LEAF
                         MOVE 0 TO WS-SIG-IDX
-                    WHEN "SIG-WOT|"
+                    WHEN FD-SIG-REC(1:8) = "SIG-WOT|"
                         IF WS-SIG-IDX < 133
                             ADD 1 TO WS-SIG-IDX
                             MOVE FD-SIG-REC(9:64) TO WS-PQ-SIG-ITEM(WS-SIG-IDX)
                         END-IF
-                    WHEN "SIG-AUT|"
+                    WHEN FD-SIG-REC(1:8) = "SIG-AUT|"
                         IF WS-SIG-IDX >= 133
                             ADD 1 TO WS-SIG-IDX
                             IF WS-SIG-IDX - 133 <= 10
                                 MOVE FD-SIG-REC(9:64) TO WS-PQ-AUTH-ITEM(WS-SIG-IDX - 133)
                             END-IF
                         END-IF
-                    WHEN "SIG-END "
+                    WHEN FD-SIG-REC(1:8) = "SIG-END "
                         MOVE 1 TO WS-SIG-EOF
                 END-EVALUATE
         END-READ
     END-PERFORM
     CLOSE SIG-FILE
+
+    *> Wave 17: Enforce versioned v2 policy, anti-downgrade, domain binding & dual-hash
+    IF WS-POL-REQ-V2 = 1 AND WS-SIG-VER < 2
+        MOVE "E047" TO WS-REJ-CODE-W
+        MOVE "PQ-DOWNGRD" TO WS-REJ-REF-W
+        MOVE 1 TO WS-REJ-REC-W
+        MOVE "Envelope downgrade rejected: POLICY requires SIG-VER|2 dual-hash envelope"
+            TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
+    IF WS-SIG-VER = 2
+        IF FUNCTION TRIM(WS-SIG-LEDGER) NOT = FUNCTION TRIM(WS-POL-LEDGER-ID)
+            OR FUNCTION TRIM(WS-SIG-PURPOSE) NOT = "INBOX-BATCH"
+            OR WS-SIG-EXPIRY IS NOT NUMERIC
+            MOVE "E046" TO WS-REJ-CODE-W
+            MOVE "PQ-DOMAIN" TO WS-REJ-REF-W
+            MOVE 1 TO WS-REJ-REC-W
+            MOVE "PQ v2 cross-ledger replay, purpose mismatch, or malformed expiry"
+                TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+            EXIT PARAGRAPH
+        END-IF
+        MOVE WS-SIG-EXPIRY TO WS-SIG-EXP-NUM
+        IF WS-SIG-EXP-NUM < WS-BUS-DATE
+            MOVE "E046" TO WS-REJ-CODE-W
+            MOVE "PQ-EXPIRE" TO WS-REJ-REF-W
+            MOVE 1 TO WS-REJ-REC-W
+            MOVE "PQ v2 signature envelope expired before business date" TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+            EXIT PARAGRAPH
+        END-IF
+        *> Independently recompute FIPS 180-4 SHA-512 of canonical inbox file
+        MOVE "F" TO WS-SHA-MODE
+        MOVE SPACES TO WS-SHA-DATA
+        MOVE WS-INBOX-PATH TO WS-SHA-DATA
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-INBOX-PATH)) TO WS-SHA-LEN
+        CALL "SHA512" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-ACT-SHA512 WS-SHA-ERR
+        IF WS-SHA-ERR NOT = 0 OR WS-ACT-SHA512 NOT = WS-SIG-SHA512-FILE
+            MOVE "E047" TO WS-REJ-CODE-W
+            MOVE "PQ-SHA512" TO WS-REJ-REF-W
+            MOVE 1 TO WS-REJ-REC-W
+            MOVE "PQ v2 dual-hash SHA-512 digest mismatch on inbox file" TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+            EXIT PARAGRAPH
+        END-IF
+        *> Reconstruct exact 250-byte domain-bound v2 signing digest
+        MOVE "M" TO WS-SHA-MODE
+        MOVE SPACES TO WS-SHA-DATA
+        STRING "PQ-V2|" WS-SIG-LEDGER "|" WS-SIG-PURPOSE "|" WS-SIG-EXPIRY "|"
+               WS-ACT-SHA256 "|" WS-ACT-SHA512
+            DELIMITED BY SIZE INTO WS-SHA-DATA
+        END-STRING
+        MOVE 250 TO WS-SHA-LEN
+        CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-PQ-MSG WS-SHA-ERR
+    END-IF
 
     *> Enforce monotonic leaf binding and complete signature length
     IF WS-PQ-H NOT = WPQ-HEIGHT(WS-PQ-REG-IDX)
@@ -3478,4 +4047,292 @@ CHECK-HEX-64.
             EXIT PERFORM
         END-IF
     END-PERFORM
+    .
+
+LOAD-REPLAY-TABLE.
+    MOVE 0 TO WS-REPLAY-CNT
+    OPEN INPUT OLD-REPLAY-FILE
+    IF WS-FSTAT = "00"
+        MOVE 0 TO WS-EOF
+        PERFORM UNTIL WS-EOF = 1
+            READ OLD-REPLAY-FILE
+                AT END MOVE 1 TO WS-EOF
+                NOT AT END
+                    IF FD-OLD-REPLAY-REC NOT = SPACES AND WS-REPLAY-CNT < 256
+                        ADD 1 TO WS-REPLAY-CNT
+                        MOVE FD-OLD-REPLAY-REC(1:12)  TO WRP-AGENT-ID(WS-REPLAY-CNT)
+                        MOVE FUNCTION NUMVAL(FD-OLD-REPLAY-REC(14:6))
+                            TO WRP-SEQ(WS-REPLAY-CNT)
+                        MOVE FD-OLD-REPLAY-REC(21:64) TO WRP-HASH(WS-REPLAY-CNT)
+                    END-IF
+            END-READ
+        END-PERFORM
+        CLOSE OLD-REPLAY-FILE
+    END-IF
+    .
+
+CHECK-REPLAY-OR-CONFLICT.
+    MOVE "F" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE WS-INBOX-PATH TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-INBOX-PATH)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-CUR-INB-HASH WS-SHA-ERR
+
+    MOVE 0 TO WS-REPLAY-MATCH
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-REPLAY-CNT
+        IF FUNCTION TRIM(WRP-AGENT-ID(WS-J)) = FUNCTION TRIM(WS-CUR-AGENT)
+            AND WRP-SEQ(WS-J) = WS-FILE-SEQ
+            IF WRP-HASH(WS-J) = WS-CUR-INB-HASH
+                MOVE 1 TO WS-REPLAY-MATCH
+            ELSE
+                MOVE 2 TO WS-REPLAY-MATCH
+            END-IF
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+
+    IF WS-REPLAY-MATCH = 2
+        *> Same sequence submitted with DIFFERENT file content -> conflicting retry (E044)!
+        MOVE 1 TO WS-FILE-BAD
+        MOVE "E044" TO WS-REJ-CODE-W
+        MOVE "CONFLICT" TO WS-REJ-REF-W
+        MOVE 1 TO WS-REJ-REC-W
+        MOVE "Conflicting retry: batch seq reused with different inbox digest" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+    ELSE
+        *> Identical replay (or legacy pre-replay generation) -> idempotent skip (E003)
+        MOVE 2 TO WS-FILE-BAD
+        MOVE "E003" TO WS-REJ-CODE-W
+        MOVE "IDEMPOTENT" TO WS-REJ-REF-W
+        MOVE 1 TO WS-REJ-REC-W
+        MOVE "Batch sequence already posted (idempotent skip)" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+    END-IF
+    .
+
+RECORD-REPLAY-ENTRY.
+    MOVE "F" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE WS-INBOX-PATH TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-INBOX-PATH)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-CUR-INB-HASH WS-SHA-ERR
+
+    *> Update existing (agent, seq) entry or append new one (bounded FIFO at 256)
+    MOVE 0 TO WS-REPLAY-MATCH
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-REPLAY-CNT
+        IF FUNCTION TRIM(WRP-AGENT-ID(WS-J)) = FUNCTION TRIM(WS-CUR-AGENT)
+            AND WRP-SEQ(WS-J) = WS-FILE-SEQ
+            MOVE WS-CUR-INB-HASH TO WRP-HASH(WS-J)
+            MOVE 1 TO WS-REPLAY-MATCH
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-REPLAY-MATCH = 0
+        IF WS-REPLAY-CNT >= 256
+            PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J >= 256
+                MOVE WS-REPLAY-ITEM(WS-J + 1) TO WS-REPLAY-ITEM(WS-J)
+            END-PERFORM
+            MOVE 255 TO WS-REPLAY-CNT
+        END-IF
+        ADD 1 TO WS-REPLAY-CNT
+        MOVE WS-CUR-AGENT    TO WRP-AGENT-ID(WS-REPLAY-CNT)
+        MOVE WS-FILE-SEQ     TO WRP-SEQ(WS-REPLAY-CNT)
+        MOVE WS-CUR-INB-HASH TO WRP-HASH(WS-REPLAY-CNT)
+    END-IF
+    .
+
+WRITE-GENERATION-MANIFEST.
+    *> Hash all remaining authoritative artifacts for canonical manifest binding
+    MOVE "F" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE WS-NEW-HOLD-PATH TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-NEW-HOLD-PATH)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-H-HOLD WS-SHA-ERR
+
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE WS-NEW-PEND-PATH TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-NEW-PEND-PATH)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-H-PEND WS-SHA-ERR
+
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE WS-NEW-REJ-PATH TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-NEW-REJ-PATH)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-H-REJ WS-SHA-ERR
+
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE WS-NEW-HTLC-PATH TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-NEW-HTLC-PATH)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-H-HTLC WS-SHA-ERR
+
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE WS-NEW-MERK-PATH TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-NEW-MERK-PATH)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-H-MERK WS-SHA-ERR
+
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE WS-NEW-PQSNAP-PATH TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-NEW-PQSNAP-PATH)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-H-PQ WS-SHA-ERR
+
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE WS-NEW-REPLAY-PATH TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-NEW-REPLAY-PATH)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-H-RPL WS-SHA-ERR
+
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE WS-NEW-SUM-PATH TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-NEW-SUM-PATH)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-H-SUM WS-SHA-ERR
+
+    *> Compute canonical manifest seal over all bound fields (798 bytes)
+    MOVE "M" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "MF-V1|LEDGERBOL-SYNTHETIC-V3|" WS-NEXT-GEN-STR "|" WS-BUS-DATE "|"
+           WS-PREV-CHAIN-HASH "|" WS-NEW-MAST-HASH "|" WS-NEW-JRN-HASH "|"
+           WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
+           WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
+           WS-NEW-CHAIN-HASH
+        DELIMITED BY SIZE INTO WS-SHA-DATA
+    END-STRING
+    MOVE 822 TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-SEAL WS-SHA-ERR
+
+    OPEN OUTPUT MANIFEST-FILE
+    IF WS-FSTAT NOT = "00"
+        MOVE 1 TO WS-ABORT-FLAG
+        EXIT PARAGRAPH
+    END-IF
+    MOVE "MF-VER|1" TO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3" TO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE SPACES TO FD-MANIF-REC
+    STRING "MF-GEN|" WS-NEXT-GEN-STR DELIMITED BY SIZE INTO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE SPACES TO FD-MANIF-REC
+    STRING "MF-DATE|" WS-BUS-DATE DELIMITED BY SIZE INTO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE SPACES TO FD-MANIF-REC
+    STRING "MF-PARENT|" WS-PREV-CHAIN-HASH DELIMITED BY SIZE INTO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE SPACES TO FD-MANIF-REC
+    STRING "MF-SHA|MASTER|" WS-NEW-MAST-HASH DELIMITED BY SIZE INTO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE SPACES TO FD-MANIF-REC
+    STRING "MF-SHA|JOURNAL|" WS-NEW-JRN-HASH DELIMITED BY SIZE INTO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE SPACES TO FD-MANIF-REC
+    STRING "MF-SHA|HOLDS|" WS-MF-H-HOLD DELIMITED BY SIZE INTO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE SPACES TO FD-MANIF-REC
+    STRING "MF-SHA|PENDING|" WS-MF-H-PEND DELIMITED BY SIZE INTO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE SPACES TO FD-MANIF-REC
+    STRING "MF-SHA|REJECTS|" WS-MF-H-REJ DELIMITED BY SIZE INTO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE SPACES TO FD-MANIF-REC
+    STRING "MF-SHA|HTLC|" WS-MF-H-HTLC DELIMITED BY SIZE INTO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE SPACES TO FD-MANIF-REC
+    STRING "MF-SHA|MERKLE|" WS-MF-H-MERK DELIMITED BY SIZE INTO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE SPACES TO FD-MANIF-REC
+    STRING "MF-SHA|PQKEYS|" WS-MF-H-PQ DELIMITED BY SIZE INTO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE SPACES TO FD-MANIF-REC
+    STRING "MF-SHA|REPLAY|" WS-MF-H-RPL DELIMITED BY SIZE INTO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE SPACES TO FD-MANIF-REC
+    STRING "MF-SHA|SUMMARY|" WS-MF-H-SUM DELIMITED BY SIZE INTO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE SPACES TO FD-MANIF-REC
+    STRING "MF-CHAIN|" WS-NEW-CHAIN-HASH DELIMITED BY SIZE INTO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    MOVE SPACES TO FD-MANIF-REC
+    STRING "MF-SEAL|" WS-MF-SEAL DELIMITED BY SIZE INTO FD-MANIF-REC
+    WRITE FD-MANIF-REC
+    IF WS-FSTAT NOT = "00"
+        MOVE 1 TO WS-ABORT-FLAG
+    END-IF
+    CLOSE MANIFEST-FILE
+    .
+
+TS-TO-CENTISEC.
+    COMPUTE WS-T-CS-B = FUNCTION NUMVAL(WS-T-TMP(9:2)) * 360000
+                      + FUNCTION NUMVAL(WS-T-TMP(11:2)) * 6000
+                      + FUNCTION NUMVAL(WS-T-TMP(13:2)) * 100
+                      + FUNCTION NUMVAL(WS-T-TMP(15:2))
+    .
+
+WRITE-PHASE-METRICS.
+    MOVE WS-T-START TO WS-T-TMP
+    PERFORM TS-TO-CENTISEC
+    MOVE WS-T-CS-B TO WS-T-CS-A
+
+    MOVE WS-T-LOAD TO WS-T-TMP
+    PERFORM TS-TO-CENTISEC
+    IF WS-T-CS-B < WS-T-CS-A ADD 8640000 TO WS-T-CS-B END-IF
+    COMPUTE WS-MS-LOAD = (WS-T-CS-B - WS-T-CS-A) * 10
+    MOVE WS-T-CS-B TO WS-T-CS-A
+
+    MOVE WS-T-INGEST TO WS-T-TMP
+    PERFORM TS-TO-CENTISEC
+    IF WS-T-CS-B < WS-T-CS-A ADD 8640000 TO WS-T-CS-B END-IF
+    COMPUTE WS-MS-INGEST = (WS-T-CS-B - WS-T-CS-A) * 10
+    MOVE WS-T-CS-B TO WS-T-CS-A
+
+    MOVE WS-T-POST TO WS-T-TMP
+    PERFORM TS-TO-CENTISEC
+    IF WS-T-CS-B < WS-T-CS-A ADD 8640000 TO WS-T-CS-B END-IF
+    COMPUTE WS-MS-POST = (WS-T-CS-B - WS-T-CS-A) * 10
+    MOVE WS-T-CS-B TO WS-T-CS-A
+
+    MOVE WS-T-SORT TO WS-T-TMP
+    PERFORM TS-TO-CENTISEC
+    IF WS-T-CS-B < WS-T-CS-A ADD 8640000 TO WS-T-CS-B END-IF
+    COMPUTE WS-MS-SORT = (WS-T-CS-B - WS-T-CS-A) * 10
+    MOVE WS-T-CS-B TO WS-T-CS-A
+
+    MOVE WS-T-INV TO WS-T-TMP
+    PERFORM TS-TO-CENTISEC
+    IF WS-T-CS-B < WS-T-CS-A ADD 8640000 TO WS-T-CS-B END-IF
+    COMPUTE WS-MS-INV = (WS-T-CS-B - WS-T-CS-A) * 10
+    MOVE WS-T-CS-B TO WS-T-CS-A
+
+    MOVE WS-T-COMMIT TO WS-T-TMP
+    PERFORM TS-TO-CENTISEC
+    IF WS-T-CS-B < WS-T-CS-A ADD 8640000 TO WS-T-CS-B END-IF
+    COMPUTE WS-MS-COMMIT = (WS-T-CS-B - WS-T-CS-A) * 10
+
+    MOVE WS-T-START TO WS-T-TMP
+    PERFORM TS-TO-CENTISEC
+    MOVE WS-T-CS-B TO WS-T-CS-A
+    MOVE WS-T-END TO WS-T-TMP
+    PERFORM TS-TO-CENTISEC
+    IF WS-T-CS-B < WS-T-CS-A ADD 8640000 TO WS-T-CS-B END-IF
+    COMPUTE WS-MS-TOTAL = (WS-T-CS-B - WS-T-CS-A) * 10
+
+    MOVE WS-ACCT-CNT  TO WS-MET-ACCTS-D
+    MOVE WS-AGENT-CNT TO WS-MET-AGTS-D
+    OPEN OUTPUT METRICS-FILE
+    IF WS-FSTAT = "00"
+        MOVE SPACES TO FD-METRIC-REC
+        STRING "MET-V1|GEN=" WS-NEXT-GEN-STR "|DATE=" WS-BUS-DATE
+               "|ACCTS=" WS-MET-ACCTS-D "|AGENTS=" WS-MET-AGTS-D
+               "|READ=" WS-RECS-READ "|POST=" WS-RECS-POSTED
+               "|HELD=" WS-RECS-HELD "|REJ=" WS-RECS-REJECTED
+               "|SKIP=" WS-RECS-SKIPPED "|LEGS=" WS-JRN-SEQ
+            DELIMITED BY SIZE INTO FD-METRIC-REC
+        END-STRING
+        WRITE FD-METRIC-REC
+        MOVE SPACES TO FD-METRIC-REC
+        STRING "MET-MS|LOAD=" WS-MS-LOAD "|INGEST=" WS-MS-INGEST
+               "|POST=" WS-MS-POST "|SORT=" WS-MS-SORT
+               "|INV=" WS-MS-INV "|COMMIT=" WS-MS-COMMIT
+               "|TOTAL=" WS-MS-TOTAL
+            DELIMITED BY SIZE INTO FD-METRIC-REC
+        END-STRING
+        WRITE FD-METRIC-REC
+        CLOSE METRICS-FILE
+    END-IF
     .
