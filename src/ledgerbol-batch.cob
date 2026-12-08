@@ -66,6 +66,24 @@ FILE-CONTROL.
     SELECT ADV-FILE ASSIGN TO WS-ADV-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
+    SELECT PQ-KEYS-FILE ASSIGN TO "schedules/pq-keys.dat"
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT QUORUM-FILE ASSIGN TO "schedules/quorum.dat"
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT SIG-FILE ASSIGN TO WS-SIG-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-SIG-STAT.
+    SELECT OLD-HTLC-FILE ASSIGN TO WS-OLD-HTLC-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT NEW-HTLC-FILE ASSIGN TO WS-NEW-HTLC-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT MERK-FILE ASSIGN TO WS-NEW-MERK-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
 
 DATA DIVISION.
 FILE SECTION.
@@ -135,6 +153,24 @@ COPY "summary-rec.cpy".
 FD  ADV-FILE.
 01  FD-ADV-REC                PIC X(132).
 
+FD  PQ-KEYS-FILE.
+01  FD-PQ-REC                 PIC X(128).
+
+FD  QUORUM-FILE.
+01  FD-QRM-REC                PIC X(128).
+
+FD  SIG-FILE.
+01  FD-SIG-REC                PIC X(128).
+
+FD  OLD-HTLC-FILE.
+01  FD-OLD-HTLC-REC           PIC X(80).
+
+FD  NEW-HTLC-FILE.
+01  FD-NEW-HTLC-REC           PIC X(80).
+
+FD  MERK-FILE.
+01  FD-MERK-REC               PIC X(160).
+
 WORKING-STORAGE SECTION.
 COPY "inbox-rec.cpy".
 COPY "jrn-rec.cpy".
@@ -173,6 +209,11 @@ COPY "sched-rec.cpy".
 01  WS-NEW-REJ-PATH           PIC X(64) VALUE SPACES.
 01  WS-NEW-SUM-PATH           PIC X(64) VALUE SPACES.
 01  WS-INBOX-PATH             PIC X(64) VALUE SPACES.
+01  WS-SIG-PATH               PIC X(64) VALUE SPACES.
+01  WS-SIG-STAT               PIC XX VALUE SPACES.
+01  WS-OLD-HTLC-PATH          PIC X(64) VALUE SPACES.
+01  WS-NEW-HTLC-PATH          PIC X(64) VALUE SPACES.
+01  WS-NEW-MERK-PATH          PIC X(64) VALUE SPACES.
 01  WS-ADV-PATH               PIC X(80) VALUE SPACES.
 
 01  WS-PREV-MAST-HASH         PIC X(64) VALUE SPACES.
@@ -370,6 +411,80 @@ COPY "sched-rec.cpy".
 01  WS-MNY-PROJ-BAL           PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-MNY-PROJ-DAILY         PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-MNY-FEE-CALC           PIC S9(13)V99 COMP-3 VALUE 0.
+*> Wave 13: Post-Quantum Keys, M-of-N Operator Quorum, HTLC Locks & Merkle Sum
+01  WS-PQ-KEY-CNT             PIC 9(3) COMP-5 VALUE 0.
+01  WS-PQ-KEYS-MODIFIED       PIC 9 VALUE 0.
+01  WS-PQ-TBL.
+    05 WS-PQ-ITEM OCCURS 64 TIMES.
+       10 WPQ-AGENT-ID        PIC X(12).
+       10 WPQ-HEIGHT          PIC 9(2).
+       10 WPQ-ROOT            PIC X(64).
+
+01  WS-QUORUM-M               PIC 9(2) COMP-5 VALUE 0.
+01  WS-QUORUM-N               PIC 9(2) COMP-5 VALUE 0.
+01  WS-QRM-CNT                PIC 9(2) COMP-5 VALUE 0.
+01  WS-QRM-TBL.
+    05 WS-QRM-ITEM OCCURS 16 TIMES.
+       10 WQM-SIGNER          PIC X(12).
+       10 WQM-HEIGHT          PIC 9(2).
+       10 WQM-ROOT            PIC X(64).
+       10 WQM-USED            PIC 9.
+
+01  WS-HTLC-CNT               PIC 9(4) COMP-5 VALUE 0.
+01  WS-HTLC-TBL.
+    05 WS-HTLC-ITEM OCCURS 256 TIMES.
+       10 WHT-HOLD-ID         PIC X(12).
+       10 WHT-LOCK            PIC X(64).
+
+01  WS-PQ-AUTH-OK             PIC 9 VALUE 1.
+01  WS-PQ-OP                  PIC X(1) VALUE "V".
+01  WS-PQ-SEED-DUMMY          PIC X(64) VALUE SPACES.
+01  WS-PQ-H                   PIC 9(2) COMP-5 VALUE 0.
+01  WS-PQ-LEAF                PIC 9(4) COMP-5 VALUE 0.
+01  WS-PQ-MSG                 PIC X(64) VALUE SPACES.
+01  WS-PQ-ROOT-CHK            PIC X(64) VALUE SPACES.
+01  WS-PQ-SIG-TBL.
+    05 WS-PQ-SIG-ITEM         PIC X(64) OCCURS 133 TIMES.
+01  WS-PQ-AUTH-TBL.
+    05 WS-PQ-AUTH-ITEM        PIC X(64) OCCURS 10 TIMES.
+01  WS-PQ-STAT                PIC 9 VALUE 0.
+01  WS-SIG-EOF                PIC 9 VALUE 0.
+01  WS-SIG-IDX                PIC 9(4) COMP-5 VALUE 0.
+01  WS-SIG-SIGNER             PIC X(12) VALUE SPACES.
+01  WS-SIG-IN-BLK             PIC 9 VALUE 0.
+01  WS-QRM-VALID-CNT          PIC 9(2) COMP-5 VALUE 0.
+01  WS-QRM-MATCH              PIC 9(2) COMP-5 VALUE 0.
+01  WS-PQ-REG-IDX             PIC 9(3) COMP-5 VALUE 0.
+01  WS-HTLC-IDX               PIC 9(4) COMP-5 VALUE 0.
+01  WS-PREIMG-HASH            PIC X(64) VALUE SPACES.
+01  WS-ROT-H                  PIC 9(2) COMP-5 VALUE 0.
+01  WS-HEX-OK                 PIC 9 VALUE 0.
+01  WS-HEX-STR                PIC X(64) VALUE SPACES.
+01  WS-HEX-POS                PIC 9(2) COMP-5 VALUE 0.
+01  WS-HEX-CH                 PIC X(1) VALUE SPACE.
+
+*> Merkle Sum Tree output buffers
+01  WS-MST-OP                 PIC X(1) VALUE "B".
+01  WS-MST-TGT                PIC 9(4) COMP-5 VALUE 1.
+01  WS-MST-LEAVES.
+    05 WS-MST-LEAF OCCURS 256 TIMES.
+       10 WML-ACCT-ID         PIC 9(8).
+       10 WML-AGENT-ID        PIC X(12).
+       10 WML-STATUS          PIC X(1).
+       10 WML-MNY-BAL         PIC S9(13)V99 COMP-3.
+01  WS-MST-DEPTH              PIC 9(2) COMP-5 VALUE 0.
+01  WS-MST-DEPTH-D            PIC 9(2) VALUE 0.
+01  WS-MST-CNT-D              PIC 9(4) VALUE 0.
+01  WS-MST-ROOT               PIC X(64) VALUE SPACES.
+01  WS-MST-MNY-SUM            PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-MST-PROOF-DUMMY.
+    05 WS-MST-P-STEP OCCURS 8 TIMES.
+       10 WMP-DIR             PIC X(1).
+       10 WMP-HASH            PIC X(64).
+       10 WMP-MNY-SUM         PIC S9(13)V99 COMP-3.
+01  WS-MST-STAT               PIC 9 VALUE 0.
+01  WS-MST-BAL-FMT            PIC S9(13)V99 SIGN LEADING SEPARATE.
+
 01  WS-MNY-CMP-NET            PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-MNY-CMP-DR-TOT         PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-CMP-BAD                PIC 9 VALUE 0.
@@ -438,6 +553,7 @@ MAIN-PARA.
     PERFORM BUILD-AGENT-LIST
     PERFORM LOAD-HOLDS-AND-PENDING
     PERFORM LOAD-SCHEDULES
+    PERFORM LOAD-PQ-AND-HTLC
     PERFORM BUILD-OUTPUT-PATHS
 
     OPEN OUTPUT JRN-UNSORTED-FILE
@@ -545,11 +661,13 @@ LOAD-CONTROL-AND-VERIFY-OPENING.
     END-IF
 
     MOVE WS-PREV-GEN TO WS-PREV-GEN-STR
-    MOVE SPACES TO WS-OLD-MAST-PATH WS-OLD-HOLD-PATH WS-OLD-PEND-PATH WS-PREV-JRN-PATH
+    MOVE SPACES TO WS-OLD-MAST-PATH WS-OLD-HOLD-PATH WS-OLD-PEND-PATH
+                   WS-PREV-JRN-PATH WS-OLD-HTLC-PATH
     STRING "master/master.g"  WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-MAST-PATH
     STRING "master/holds.g"   WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-HOLD-PATH
     STRING "master/pending.g" WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-PEND-PATH
     STRING "master/journal.g" WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-PREV-JRN-PATH
+    STRING "master/htlc.g"    WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-HTLC-PATH
 
     *> Invariant 6: Verify opening master SHA-256 matches control.dat
     MOVE "F" TO WS-SHA-MODE
@@ -572,6 +690,7 @@ BUILD-OUTPUT-PATHS.
     MOVE WS-NEXT-GEN TO WS-NEXT-GEN-STR
     MOVE SPACES TO WS-NEW-MAST-PATH WS-NEW-HOLD-PATH WS-NEW-PEND-PATH
                    WS-NEW-JRN-PATH WS-NEW-REJ-PATH WS-NEW-SUM-PATH
+                   WS-NEW-HTLC-PATH WS-NEW-MERK-PATH
     IF WS-DRY-RUN = "Y"
         MOVE "master/dryrun.master"  TO WS-NEW-MAST-PATH
         MOVE "master/dryrun.holds"   TO WS-NEW-HOLD-PATH
@@ -579,6 +698,8 @@ BUILD-OUTPUT-PATHS.
         MOVE "master/dryrun.journal" TO WS-NEW-JRN-PATH
         MOVE "master/dryrun.rejects" TO WS-NEW-REJ-PATH
         MOVE "master/dryrun.summary" TO WS-NEW-SUM-PATH
+        MOVE "master/dryrun.htlc"    TO WS-NEW-HTLC-PATH
+        MOVE "master/dryrun.merkle"  TO WS-NEW-MERK-PATH
     ELSE
         STRING "master/master.g"  WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-MAST-PATH
         STRING "master/holds.g"   WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-HOLD-PATH
@@ -586,6 +707,8 @@ BUILD-OUTPUT-PATHS.
         STRING "master/journal.g" WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-JRN-PATH
         STRING "master/rejects.g" WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-REJ-PATH
         STRING "master/summary.g" WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-SUM-PATH
+        STRING "master/htlc.g"    WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-HTLC-PATH
+        STRING "master/merkle.g"  WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-MERK-PATH
     END-IF
     .
 
@@ -863,7 +986,15 @@ PROCESS-ONE-INBOX.
         EXIT PARAGRAPH
     END-IF
 
-    *> File control totals passed! Advance idempotency sequence & post details
+    *> Wave 13: Verify post-quantum L-LMS-SHA256 signature / M-of-N quorum if configured
+    PERFORM VERIFY-INBOX-PQ-AUTH
+    IF WS-PQ-AUTH-OK = 0
+        ADD 1 TO WS-FILES-REJECTED
+        ADD WS-STG-CNT TO WS-RECS-REJECTED
+        EXIT PARAGRAPH
+    END-IF
+
+    *> File control totals and PQ auth passed! Advance sequence & post details
     IF WS-CUR-PRIM-IDX > 0
         MOVE WS-FILE-SEQ TO WA-NEW-SEQ(WS-CUR-PRIM-IDX)
     END-IF
@@ -1053,6 +1184,8 @@ POST-STAGED-DETAILS.
                     PERFORM HANDLE-SPL-GROUP
                 WHEN "REV"
                     PERFORM HANDLE-REV
+                WHEN "ROT"
+                    PERFORM HANDLE-ROT
                 WHEN OTHER
                     MOVE 1 TO WSG-DONE(WS-I)
                     ADD 1 TO WS-RECS-REJECTED
@@ -1488,7 +1621,9 @@ HANDLE-HLD.
     END-IF
 
     MOVE 0 TO WS-MNY-FEE-CALC
-    IF WSG-FEE-CODE(WS-I) NOT = "NONE" AND WS-CUR-AGENT NOT = "OPERATOR"
+    IF WSG-FEE-CODE(WS-I) NOT = "NONE"
+        AND WSG-FEE-CODE(WS-I) NOT = "HTLC"
+        AND WS-CUR-AGENT NOT = "OPERATOR"
         MOVE "HLD" TO WS-P-CODE
         MOVE WSG-MNY-AMT(WS-I) TO WS-P-MNY-AMT
         PERFORM COMPUTE-TXN-FEE
@@ -1507,6 +1642,21 @@ HANDLE-HLD.
             MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
             MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
             MOVE "Insufficient funds for escrow hold" TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+
+    *> Wave 13: Validate 64-hex SHA-256 hashlock before locking funds if HTLC
+    IF WSG-FEE-CODE(WS-I) = "HTLC"
+        MOVE WSG-MEMO(WS-I)(1:64) TO WS-HEX-STR
+        PERFORM CHECK-HEX-64
+        IF WS-HEX-OK = 0 OR WS-HTLC-CNT >= 256
+            ADD 1 TO WS-RECS-REJECTED
+            MOVE "E042" TO WS-REJ-CODE-W
+            MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+            MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+            MOVE "Invalid 64-hex HTLC hashlock or HTLC table full" TO WS-REJ-DTL-W
             PERFORM RECORD-REJECT
             EXIT PARAGRAPH
         END-IF
@@ -1544,6 +1694,13 @@ HANDLE-HLD.
         MOVE WSG-MEMO(WS-I)(1:56)  TO WH-MEMO(WS-HOLD-CNT)
     END-IF
 
+    *> Wave 13: If FEE-CODE = "HTLC", bind 64-hex SHA-256 hashlock from DTL-MEMO
+    IF WSG-FEE-CODE(WS-I) = "HTLC" AND WS-HTLC-CNT < 256
+        ADD 1 TO WS-HTLC-CNT
+        MOVE WSG-TXN-REF(WS-I)    TO WHT-HOLD-ID(WS-HTLC-CNT)
+        MOVE WSG-MEMO(WS-I)(1:64) TO WHT-LOCK(WS-HTLC-CNT)
+    END-IF
+
     ADD WSG-MNY-AMT(WS-I) TO WA-MNY-DAILY-DEBIT(WS-DR-IDX)
         ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
     END-ADD
@@ -1572,15 +1729,43 @@ HANDLE-CAP.
         PERFORM RECORD-REJECT
         EXIT PARAGRAPH
     END-IF
-    IF WS-CUR-AGENT NOT = "OPERATOR"
-        AND WH-AGENT-ID(WS-HOLD-IDX) NOT = WS-CUR-AGENT
-        ADD 1 TO WS-RECS-REJECTED
-        MOVE "E022" TO WS-REJ-CODE-W
-        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
-        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
-        MOVE "Unauthorized escrow capture" TO WS-REJ-DTL-W
-        PERFORM RECORD-REJECT
-        EXIT PARAGRAPH
+    *> Check whether hold is HTLC hash-locked (allows trustless preimage capture!)
+    MOVE 0 TO WS-HTLC-IDX
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-HTLC-CNT
+        IF WHT-HOLD-ID(WS-J) = WH-ID(WS-HOLD-IDX)
+            MOVE WS-J TO WS-HTLC-IDX
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+
+    IF WS-HTLC-IDX > 0
+        *> Hash trimmed preimage from DTL-MEMO and compare to HOLD-HASHLOCK
+        MOVE "M" TO WS-SHA-MODE
+        MOVE SPACES TO WS-SHA-DATA
+        MOVE FUNCTION TRIM(WSG-MEMO(WS-I)) TO WS-SHA-DATA
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(WSG-MEMO(WS-I))) TO WS-SHA-LEN
+        CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN
+                            WS-PREIMG-HASH WS-SHA-ERR
+        IF WS-PREIMG-HASH NOT = WHT-LOCK(WS-HTLC-IDX)
+            ADD 1 TO WS-RECS-REJECTED
+            MOVE "E042" TO WS-REJ-CODE-W
+            MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+            MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+            MOVE "HTLC preimage SHA-256 does not match hashlock" TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+            EXIT PARAGRAPH
+        END-IF
+    ELSE
+        IF WS-CUR-AGENT NOT = "OPERATOR"
+            AND WH-AGENT-ID(WS-HOLD-IDX) NOT = WS-CUR-AGENT
+            ADD 1 TO WS-RECS-REJECTED
+            MOVE "E022" TO WS-REJ-CODE-W
+            MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+            MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+            MOVE "Unauthorized escrow capture" TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+            EXIT PARAGRAPH
+        END-IF
     END-IF
 
     MOVE "C" TO WH-STATUS(WS-HOLD-IDX)
@@ -1623,16 +1808,38 @@ HANDLE-REL.
     END-IF
     MOVE WH-PAYEE-ACCT(WS-HOLD-IDX) TO WS-FIND-ACCT
     PERFORM FIND-ACCOUNT
-    IF WS-CUR-AGENT NOT = "OPERATOR"
-        AND WH-AGENT-ID(WS-HOLD-IDX) NOT = WS-CUR-AGENT
-        AND (WS-FIND-IDX = 0 OR WA-AGENT-ID(WS-FIND-IDX) NOT = WS-CUR-AGENT)
-        ADD 1 TO WS-RECS-REJECTED
-        MOVE "E022" TO WS-REJ-CODE-W
-        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
-        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
-        MOVE "Unauthorized escrow release" TO WS-REJ-DTL-W
-        PERFORM RECORD-REJECT
-        EXIT PARAGRAPH
+    *> Check whether this hold is HTLC hash-locked
+    MOVE 0 TO WS-HTLC-IDX
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-HTLC-CNT
+        IF WHT-HOLD-ID(WS-J) = WH-ID(WS-HOLD-IDX)
+            MOVE WS-J TO WS-HTLC-IDX
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-HTLC-IDX > 0
+        *> HTLC atomicity: payer may NOT cancel before expiry; only payee or OPERATOR may release early
+        IF WS-CUR-AGENT NOT = "OPERATOR"
+            AND (WS-FIND-IDX = 0 OR WA-AGENT-ID(WS-FIND-IDX) NOT = WS-CUR-AGENT)
+            ADD 1 TO WS-RECS-REJECTED
+            MOVE "E022" TO WS-REJ-CODE-W
+            MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+            MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+            MOVE "HTLC hold cannot be cancelled early by payer (wait for expiry)" TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+            EXIT PARAGRAPH
+        END-IF
+    ELSE
+        IF WS-CUR-AGENT NOT = "OPERATOR"
+            AND WH-AGENT-ID(WS-HOLD-IDX) NOT = WS-CUR-AGENT
+            AND (WS-FIND-IDX = 0 OR WA-AGENT-ID(WS-FIND-IDX) NOT = WS-CUR-AGENT)
+            ADD 1 TO WS-RECS-REJECTED
+            MOVE "E022" TO WS-REJ-CODE-W
+            MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+            MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+            MOVE "Unauthorized escrow release" TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+            EXIT PARAGRAPH
+        END-IF
     END-IF
 
     MOVE "R" TO WH-STATUS(WS-HOLD-IDX)
@@ -2626,6 +2833,17 @@ WRITE-HOLDS-PENDING-REJECTS.
         WRITE FD-REJ-REC
     END-PERFORM
     CLOSE REJ-FILE
+
+    *> Wave 13: Persist HTLC hashlocks for all holds
+    OPEN OUTPUT NEW-HTLC-FILE
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-HTLC-CNT
+        MOVE SPACES TO FD-NEW-HTLC-REC
+        STRING WHT-HOLD-ID(WS-I) WHT-LOCK(WS-I)
+            DELIMITED BY SIZE INTO FD-NEW-HTLC-REC
+        END-STRING
+        WRITE FD-NEW-HTLC-REC
+    END-PERFORM
+    CLOSE NEW-HTLC-FILE
     .
 
 PROVE-ALL-INVARIANTS.
@@ -2732,6 +2950,45 @@ COMPUTE-SEALS-AND-COMMIT.
     WRITE SUMMARY-REC
     CLOSE SUM-FILE
 
+    *> Wave 13: Publish Maxwell Merkle Sum Tree root (master/merkle.gNNNN)
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-ACCT-CNT
+        MOVE WA-ACCT-ID(WS-I)        TO WML-ACCT-ID(WS-I)
+        MOVE WA-AGENT-ID(WS-I)       TO WML-AGENT-ID(WS-I)
+        MOVE WA-STATUS(WS-I)         TO WML-STATUS(WS-I)
+        MOVE WA-MNY-CLOSE-BAL(WS-I)  TO WML-MNY-BAL(WS-I)
+    END-PERFORM
+    MOVE "B" TO WS-MST-OP
+    MOVE 1   TO WS-MST-TGT
+    CALL "MERKLE-SUM" USING WS-MST-OP WS-ACCT-CNT WS-MST-TGT WS-MST-LEAVES
+                            WS-MST-DEPTH WS-MST-ROOT WS-MST-MNY-SUM
+                            WS-MST-PROOF-DUMMY WS-MST-STAT
+    IF WS-MST-STAT = 0
+        MOVE WS-MST-DEPTH   TO WS-MST-DEPTH-D
+        MOVE WS-ACCT-CNT    TO WS-MST-CNT-D
+        MOVE WS-MST-MNY-SUM TO WS-MST-BAL-FMT
+        OPEN OUTPUT MERK-FILE
+        MOVE SPACES TO FD-MERK-REC
+        STRING "MST-ROOT|" WS-NEXT-GEN-STR "|" WS-MST-DEPTH-D "|"
+               WS-MST-CNT-D "|" WS-MST-BAL-FMT "|" WS-MST-ROOT
+            DELIMITED BY SIZE INTO FD-MERK-REC
+        END-STRING
+        WRITE FD-MERK-REC
+        CLOSE MERK-FILE
+    END-IF
+
+    *> Persist rotated PQ keys only on live commit
+    IF WS-DRY-RUN = "N" AND WS-PQ-KEYS-MODIFIED = 1
+        OPEN OUTPUT PQ-KEYS-FILE
+        PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-PQ-KEY-CNT
+            MOVE SPACES TO FD-PQ-REC
+            STRING WPQ-AGENT-ID(WS-I) "|" WPQ-HEIGHT(WS-I) "|" WPQ-ROOT(WS-I)
+                DELIMITED BY SIZE INTO FD-PQ-REC
+            END-STRING
+            WRITE FD-PQ-REC
+        END-PERFORM
+        CLOSE PQ-KEYS-FILE
+    END-IF
+
     *> Commit control.dat ONLY if NOT DRY-RUN
     IF WS-DRY-RUN = "N"
         OPEN OUTPUT CTRL-FILE
@@ -2772,6 +3029,11 @@ WRITE-AGENT-ADVICE-FILES.
                 WRITE FD-ADV-REC
                 MOVE SPACES TO FD-ADV-REC
                 STRING "CHAIN-SEAL=" WS-NEW-CHAIN-HASH
+                    DELIMITED BY SIZE INTO FD-ADV-REC
+                END-STRING
+                WRITE FD-ADV-REC
+                MOVE SPACES TO FD-ADV-REC
+                STRING "MERKLE-SUM-ROOT=" WS-MST-ROOT
                     DELIMITED BY SIZE INTO FD-ADV-REC
                 END-STRING
                 WRITE FD-ADV-REC
@@ -2868,4 +3130,352 @@ REJECT-CURR-E031.
     MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
     MOVE "Operator-only transaction code submitted by non-operator" TO WS-REJ-DTL-W
     PERFORM RECORD-REJECT
+    .
+
+LOAD-PQ-AND-HTLC.
+    *> Optional PQ agent key registry: schedules/pq-keys.dat
+    *> Format: AGENT(12)|HH(2)|ROOT(64)
+    MOVE 0 TO WS-PQ-KEY-CNT WS-PQ-KEYS-MODIFIED
+    OPEN INPUT PQ-KEYS-FILE
+    IF WS-FSTAT = "00"
+        MOVE 0 TO WS-EOF
+        PERFORM UNTIL WS-EOF = 1
+            READ PQ-KEYS-FILE
+                AT END MOVE 1 TO WS-EOF
+                NOT AT END
+                    IF FD-PQ-REC(1:1) NOT = "#" AND FD-PQ-REC NOT = SPACES
+                        AND WS-PQ-KEY-CNT < 64
+                        ADD 1 TO WS-PQ-KEY-CNT
+                        MOVE FD-PQ-REC(1:12)  TO WPQ-AGENT-ID(WS-PQ-KEY-CNT)
+                        MOVE FD-PQ-REC(14:2)  TO WPQ-HEIGHT(WS-PQ-KEY-CNT)
+                        MOVE FD-PQ-REC(17:64) TO WPQ-ROOT(WS-PQ-KEY-CNT)
+                    END-IF
+            END-READ
+        END-PERFORM
+        CLOSE PQ-KEYS-FILE
+    END-IF
+
+    *> Optional M-of-N PQ operator quorum: schedules/quorum.dat
+    MOVE 0 TO WS-QUORUM-M WS-QUORUM-N WS-QRM-CNT
+    OPEN INPUT QUORUM-FILE
+    IF WS-FSTAT = "00"
+        MOVE 0 TO WS-EOF
+        PERFORM UNTIL WS-EOF = 1
+            READ QUORUM-FILE
+                AT END MOVE 1 TO WS-EOF
+                NOT AT END
+                    EVALUATE FD-QRM-REC(1:6)
+                        WHEN "Q-HDR|"
+                            MOVE FUNCTION NUMVAL(FD-QRM-REC(7:2))  TO WS-QUORUM-M
+                            MOVE FUNCTION NUMVAL(FD-QRM-REC(10:2)) TO WS-QUORUM-N
+                        WHEN "Q-KEY|"
+                            IF WS-QRM-CNT < 16
+                                ADD 1 TO WS-QRM-CNT
+                                MOVE FD-QRM-REC(7:12)  TO WQM-SIGNER(WS-QRM-CNT)
+                                MOVE FD-QRM-REC(20:2)  TO WQM-HEIGHT(WS-QRM-CNT)
+                                MOVE FD-QRM-REC(23:64) TO WQM-ROOT(WS-QRM-CNT)
+                                MOVE 0                 TO WQM-USED(WS-QRM-CNT)
+                            END-IF
+                    END-EVALUATE
+            END-READ
+        END-PERFORM
+        CLOSE QUORUM-FILE
+    END-IF
+
+    *> Optional previous-generation HTLC hashlocks: master/htlc.g<prev>
+    MOVE 0 TO WS-HTLC-CNT
+    OPEN INPUT OLD-HTLC-FILE
+    IF WS-FSTAT = "00"
+        MOVE 0 TO WS-EOF
+        PERFORM UNTIL WS-EOF = 1
+            READ OLD-HTLC-FILE
+                AT END MOVE 1 TO WS-EOF
+                NOT AT END
+                    IF FD-OLD-HTLC-REC NOT = SPACES AND WS-HTLC-CNT < 256
+                        ADD 1 TO WS-HTLC-CNT
+                        MOVE FD-OLD-HTLC-REC(1:12)  TO WHT-HOLD-ID(WS-HTLC-CNT)
+                        MOVE FD-OLD-HTLC-REC(13:64) TO WHT-LOCK(WS-HTLC-CNT)
+                    END-IF
+            END-READ
+        END-PERFORM
+        CLOSE OLD-HTLC-FILE
+    END-IF
+    .
+
+VERIFY-INBOX-PQ-AUTH.
+    MOVE 1 TO WS-PQ-AUTH-OK
+
+    *> 1. Operator M-of-N PQ quorum enforcement
+    IF WS-CUR-AGENT = "OPERATOR" AND WS-QUORUM-M > 0
+        PERFORM VERIFY-OPERATOR-QUORUM
+        EXIT PARAGRAPH
+    END-IF
+
+    *> 2. Agent PQ key enforcement (if agent is registered in schedules/pq-keys.dat)
+    MOVE 0 TO WS-PQ-REG-IDX
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-PQ-KEY-CNT
+        IF FUNCTION TRIM(WPQ-AGENT-ID(WS-J)) = FUNCTION TRIM(WS-CUR-AGENT)
+            MOVE WS-J TO WS-PQ-REG-IDX
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-PQ-REG-IDX > 0
+        PERFORM VERIFY-AGENT-PQ-SIG
+    END-IF
+    .
+
+VERIFY-AGENT-PQ-SIG.
+    MOVE 0 TO WS-PQ-AUTH-OK
+    MOVE SPACES TO WS-SIG-PATH
+    STRING "inbox/" FUNCTION TRIM(WS-CUR-AGENT) ".sig"
+        DELIMITED BY SIZE INTO WS-SIG-PATH
+    END-STRING
+
+    OPEN INPUT SIG-FILE
+    IF WS-SIG-STAT NOT = "00"
+        MOVE "E040" TO WS-REJ-CODE-W
+        MOVE "PQ-SIG" TO WS-REJ-REF-W
+        MOVE 1 TO WS-REJ-REC-W
+        MOVE "Missing required post-quantum .sig envelope for registered agent" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
+    *> Hash canonical inbox file
+    MOVE "F" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE WS-INBOX-PATH TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-INBOX-PATH)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-PQ-MSG WS-SHA-ERR
+
+    INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+    MOVE 0 TO WS-SIG-EOF WS-SIG-IDX WS-PQ-H WS-PQ-LEAF
+    PERFORM UNTIL WS-SIG-EOF = 1
+        READ SIG-FILE
+            AT END MOVE 1 TO WS-SIG-EOF
+            NOT AT END
+                EVALUATE FD-SIG-REC(1:8)
+                    WHEN "SIG-HDR|"
+                        INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+                        MOVE FUNCTION NUMVAL(FD-SIG-REC(22:2)) TO WS-PQ-H
+                        MOVE FUNCTION NUMVAL(FD-SIG-REC(25:4)) TO WS-PQ-LEAF
+                        MOVE 0 TO WS-SIG-IDX
+                    WHEN "SIG-WOT|"
+                        IF WS-SIG-IDX < 133
+                            ADD 1 TO WS-SIG-IDX
+                            MOVE FD-SIG-REC(9:64) TO WS-PQ-SIG-ITEM(WS-SIG-IDX)
+                        END-IF
+                    WHEN "SIG-AUT|"
+                        IF WS-SIG-IDX >= 133
+                            ADD 1 TO WS-SIG-IDX
+                            IF WS-SIG-IDX - 133 <= 10
+                                MOVE FD-SIG-REC(9:64) TO WS-PQ-AUTH-ITEM(WS-SIG-IDX - 133)
+                            END-IF
+                        END-IF
+                    WHEN "SIG-END "
+                        MOVE 1 TO WS-SIG-EOF
+                END-EVALUATE
+        END-READ
+    END-PERFORM
+    CLOSE SIG-FILE
+
+    *> Enforce monotonic leaf binding and complete signature length
+    IF WS-PQ-H NOT = WPQ-HEIGHT(WS-PQ-REG-IDX)
+        OR WS-PQ-LEAF NOT = (WS-FILE-SEQ - 1)
+        OR WS-SIG-IDX NOT = (133 + WS-PQ-H)
+        MOVE "E040" TO WS-REJ-CODE-W
+        MOVE "PQ-LEAF" TO WS-REJ-REF-W
+        MOVE 1 TO WS-REJ-REC-W
+        MOVE "PQ signature height, length, or one-time leaf index mismatch" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE "V" TO WS-PQ-OP
+    MOVE WPQ-ROOT(WS-PQ-REG-IDX) TO WS-PQ-ROOT-CHK
+    CALL "PQ-LMS" USING WS-PQ-OP WS-PQ-SEED-DUMMY WS-PQ-H WS-PQ-LEAF
+                        WS-PQ-MSG WS-PQ-ROOT-CHK WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+                        WS-PQ-STAT
+    IF WS-PQ-STAT = 0
+        MOVE 1 TO WS-PQ-AUTH-OK
+    ELSE
+        MOVE "E040" TO WS-REJ-CODE-W
+        MOVE "PQ-SIG" TO WS-REJ-REF-W
+        MOVE 1 TO WS-REJ-REC-W
+        MOVE "Invalid post-quantum L-LMS-SHA256 signature (file rejected)" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+    END-IF
+    .
+
+VERIFY-OPERATOR-QUORUM.
+    MOVE 0 TO WS-PQ-AUTH-OK WS-QRM-VALID-CNT
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-QRM-CNT
+        MOVE 0 TO WQM-USED(WS-J)
+    END-PERFORM
+
+    MOVE "inbox/OPERATOR.sig" TO WS-SIG-PATH
+    OPEN INPUT SIG-FILE
+    IF WS-SIG-STAT NOT = "00"
+        MOVE "E041" TO WS-REJ-CODE-W
+        MOVE "QUORUM" TO WS-REJ-REF-W
+        MOVE 1 TO WS-REJ-REC-W
+        MOVE "Missing inbox/OPERATOR.sig for M-of-N PQ operator quorum" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE "F" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE WS-INBOX-PATH TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-INBOX-PATH)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-PQ-MSG WS-SHA-ERR
+
+    MOVE 0 TO WS-SIG-EOF WS-SIG-IN-BLK WS-SIG-IDX
+    PERFORM UNTIL WS-SIG-EOF = 1
+        READ SIG-FILE
+            AT END MOVE 1 TO WS-SIG-EOF
+            NOT AT END
+                EVALUATE FD-SIG-REC(1:8)
+                    WHEN "SIG-HDR|"
+                        INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+                        MOVE FD-SIG-REC(9:12) TO WS-SIG-SIGNER
+                        MOVE FUNCTION NUMVAL(FD-SIG-REC(22:2)) TO WS-PQ-H
+                        MOVE FUNCTION NUMVAL(FD-SIG-REC(25:4)) TO WS-PQ-LEAF
+                        MOVE 1 TO WS-SIG-IN-BLK
+                        MOVE 0 TO WS-SIG-IDX
+                    WHEN "SIG-WOT|"
+                        IF WS-SIG-IN-BLK = 1 AND WS-SIG-IDX < 133
+                            ADD 1 TO WS-SIG-IDX
+                            MOVE FD-SIG-REC(9:64) TO WS-PQ-SIG-ITEM(WS-SIG-IDX)
+                        END-IF
+                    WHEN "SIG-AUT|"
+                        IF WS-SIG-IN-BLK = 1 AND WS-SIG-IDX >= 133
+                            ADD 1 TO WS-SIG-IDX
+                            IF WS-SIG-IDX - 133 <= 10
+                                MOVE FD-SIG-REC(9:64) TO WS-PQ-AUTH-ITEM(WS-SIG-IDX - 133)
+                            END-IF
+                        END-IF
+                    WHEN "SIG-END "
+                        IF WS-SIG-IN-BLK = 1
+                            PERFORM CHECK-ONE-QUORUM-SIGNER
+                            MOVE 0 TO WS-SIG-IN-BLK
+                        END-IF
+                END-EVALUATE
+        END-READ
+    END-PERFORM
+    CLOSE SIG-FILE
+
+    IF WS-QRM-VALID-CNT >= WS-QUORUM-M
+        MOVE 1 TO WS-PQ-AUTH-OK
+    ELSE
+        MOVE "E041" TO WS-REJ-CODE-W
+        MOVE "QUORUM" TO WS-REJ-REF-W
+        MOVE 1 TO WS-REJ-REC-W
+        MOVE "Insufficient distinct valid M-of-N PQ operator signatures" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+    END-IF
+    .
+
+CHECK-ONE-QUORUM-SIGNER.
+    MOVE 0 TO WS-QRM-MATCH
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-QRM-CNT
+        IF FUNCTION TRIM(WQM-SIGNER(WS-J)) = FUNCTION TRIM(WS-SIG-SIGNER)
+            AND WQM-USED(WS-J) = 0
+            AND WQM-HEIGHT(WS-J) = WS-PQ-H
+            MOVE WS-J TO WS-QRM-MATCH
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-QRM-MATCH = 0 OR WS-SIG-IDX NOT = (133 + WS-PQ-H)
+        EXIT PARAGRAPH
+    END-IF
+    MOVE "V" TO WS-PQ-OP
+    MOVE WQM-ROOT(WS-QRM-MATCH) TO WS-PQ-ROOT-CHK
+    CALL "PQ-LMS" USING WS-PQ-OP WS-PQ-SEED-DUMMY WS-PQ-H WS-PQ-LEAF
+                        WS-PQ-MSG WS-PQ-ROOT-CHK WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+                        WS-PQ-STAT
+    IF WS-PQ-STAT = 0
+        MOVE 1 TO WQM-USED(WS-QRM-MATCH)
+        ADD 1 TO WS-QRM-VALID-CNT
+    END-IF
+    .
+
+HANDLE-ROT.
+    *> Post-quantum key rotation: commits a fresh 64-hex L-LMS-SHA256 root
+    *> (DTL-MEMO(1:64)) and height (DTL-EXPIRY-DATE in 1..10), resetting seq to 0.
+    MOVE 1 TO WSG-DONE(WS-I)
+    MOVE WSG-EXPIRY-DATE(WS-I) TO WS-ROT-H
+    MOVE WSG-MEMO(WS-I)(1:64)  TO WS-HEX-STR
+    PERFORM CHECK-HEX-64
+    IF WS-ROT-H < 1 OR WS-ROT-H > 10 OR WS-HEX-OK = 0
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E043" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Invalid PQ key rotation height (1..10) or 64-hex root" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE WSG-DR-ACCT(WS-I) TO WS-FIND-ACCT
+    PERFORM FIND-ACCOUNT
+    IF WS-FIND-IDX = 0
+        PERFORM REJECT-CURR-E010
+        EXIT PARAGRAPH
+    END-IF
+    IF WA-AGENT-ID(WS-FIND-IDX) = "SYSTEM"
+        OR (WS-CUR-AGENT NOT = "OPERATOR"
+            AND WA-AGENT-ID(WS-FIND-IDX) NOT = WS-CUR-AGENT)
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E013" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Unauthorized PQ key rotation target" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE 0 TO WS-PQ-REG-IDX
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-PQ-KEY-CNT
+        IF FUNCTION TRIM(WPQ-AGENT-ID(WS-J)) = FUNCTION TRIM(WA-AGENT-ID(WS-FIND-IDX))
+            MOVE WS-J TO WS-PQ-REG-IDX
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-PQ-REG-IDX = 0 AND WS-PQ-KEY-CNT < 64
+        ADD 1 TO WS-PQ-KEY-CNT
+        MOVE WS-PQ-KEY-CNT TO WS-PQ-REG-IDX
+        MOVE WA-AGENT-ID(WS-FIND-IDX) TO WPQ-AGENT-ID(WS-PQ-REG-IDX)
+    END-IF
+    IF WS-PQ-REG-IDX > 0
+        MOVE WS-ROT-H             TO WPQ-HEIGHT(WS-PQ-REG-IDX)
+        MOVE WSG-MEMO(WS-I)(1:64) TO WPQ-ROOT(WS-PQ-REG-IDX)
+        MOVE 1                    TO WS-PQ-KEYS-MODIFIED
+        *> Reset sequence to 0 on all accounts owned by agent so new Merkle tree starts at leaf 0
+        PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-ACCT-CNT
+            IF WA-AGENT-ID(WS-J) = WA-AGENT-ID(WS-FIND-IDX)
+                MOVE 0 TO WA-NEW-SEQ(WS-J)
+            END-IF
+        END-PERFORM
+        ADD 1 TO WS-RECS-POSTED
+    ELSE
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E043" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "PQ key registry full" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+    END-IF
+    .
+
+CHECK-HEX-64.
+    MOVE 1 TO WS-HEX-OK
+    PERFORM VARYING WS-HEX-POS FROM 1 BY 1 UNTIL WS-HEX-POS > 64
+        MOVE WS-HEX-STR(WS-HEX-POS:1) TO WS-HEX-CH
+        IF NOT ((WS-HEX-CH >= "0" AND WS-HEX-CH <= "9")
+             OR (WS-HEX-CH >= "a" AND WS-HEX-CH <= "f"))
+            MOVE 0 TO WS-HEX-OK
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
     .

@@ -1,0 +1,113 @@
+# ledgerbol Protocol Specification (v3.0)
+
+This document defines the canonical, implementation-independent protocol rules for **ledgerbol**: an air-gapped, post-quantum verifiable double-entry batch settlement framework. Any conforming implementation (whether in COBOL, Rust, Go or Python) that processes the same genesis state, schedules and signed batch envelopes MUST produce identical state roots, Merkle Sum Roots, chain seals and rejection outcomes.
+
+See [DISCLAIMER.md](DISCLAIMER.md) for research scope and experimental cryptography notices.
+
+## 1. Deterministic State Transition Model
+
+The ledger evolves in discrete, immutable **generations** `g = 0, 1, 2, ...`:
+
+```
+S_{g+1}, R_{g+1}, J_{g+1}, P_{g+1} = F(S_g, Envelopes_{g+1}, Schedules_{g+1}, Date_{g+1})
+```
+
+Where:
+- `S_g` is the committed state at generation `g`:
+  - `master.gNNNN`: sorted fixed-length `RECORD SEQUENTIAL` account master (`MAST-ACCT-ID` strictly ascending, `COMP-3` integer-cent balances).
+  - `holds.gNNNN`: escrow and HTLC hold register (`LINE SEQUENTIAL`).
+  - `pending.gNNNN`: HITL suspense approval queue (`LINE SEQUENTIAL`).
+  - `control.dat`: atomic commit pointer holding generation number, business date, master SHA-256, and cumulative chain seal (`CHAIN-HASH`).
+  - `merkle.gNNNN`: Maxwell Merkle Sum Root (`MST-ROOT`, depth, leaf count, and `+0.00` global trial-balance proof).
+- `Envelopes_{g+1}` are fixed-width inbox files `inbox/<agent-id>.txn` plus optional post-quantum signature envelopes `inbox/<agent-id>.sig`.
+- `J_{g+1}` is `journal.gNNNN`, sorted ascending by `(JRN-ACCT-ID, JRN-ENTRY-SEQ)`.
+- `R_{g+1}` is `rejects.gNNNN` (structured reason codes `E001`-`E049`, `H001`, `F099`).
+- `P_{g+1}` are per-agent settlement advice files (`reports/advice/<agent>.gNNNN.txt`) carrying `CHAIN-SEAL` and `MERKLE-SUM-ROOT`, paired with on-demand `O(log N)` Merkle Sum Inclusion Proofs from `ledgerbol-prove`.
+
+**Fail-closed finality:** `F` must prove all batch invariants before committing `control.dat`. Any violation aborts the transition and leaves `S_g` authoritative.
+
+## 2. Exact Decimal Arithmetic Rules
+
+All monetary values are signed integer cents stored in `S9(13)V99 COMP-3` (8 bytes, range `+-9,999,999,999,999.99`).
+- Addition and subtraction are exact integer cent operations.
+- Daily interest (`actual/365`) and basis-point fees (`1/10,000`) use single-step integer quotient-and-remainder (`DIVIDE N BY D GIVING q REMAINDER rem`) with exact half-even tie breaking (`2 * rem > D` rounds up; `2 * rem = D` rounds to even `q`). No intermediate value is ever rounded.
+- Multi-party splits (`FEE`, `SPL`) use the deterministic Largest-Remainder Method with ties broken by ascending `ACCT-ID`.
+- Every arithmetic statement on money carries `ON SIZE ERROR`; any overflow aborts the batch (`F099`).
+- Zero closing balances are normalized to positive zero (`+0.00`, never `x'0D'`).
+
+See [docs/math.md](docs/math.md) for full proofs.
+
+## 3. Post-Quantum Hash-Based Signatures (`L-LMS-SHA256`)
+
+To eliminate reliance on elliptic-curve or integer-factorization assumptions (broken by Shor's algorithm) while remaining 100% pure SHA-256, ledgerbol defines **`L-LMS-SHA256`**, a stateful Merkle hash-based signature scheme modeled on **NIST SP 800-208 / RFC 8554 (`LMS_SHA256_M32` + `LMOTS_SHA256_N32_W2`)**.
+
+### 3.1 Parameters
+- Hash function: FIPS 180-4 `SHA-256` (`n = 32` bytes, 64 lowercase hex characters).
+- Winternitz parameter: `w = 4` (2 bits per digit, base-4).
+- Message digest chains: `len1 = 128` (256 bits / 2 bits per chain).
+- Checksum chains: `len2 = 5` (checksum `C = sum_{i=0}^{127} (3 - d_i) <= 384 < 4^5`).
+- Total one-time chains per leaf: `p = len1 + len2 = 133`, maximum chain length `w - 1 = 3`.
+- Tree height: `h in {1..10}` (`2^h` one-time leaves per keypair; `h=10` yields `1,024` signed batches; `h=3..5` supported for research simulations and fast key rotation).
+
+### 3.2 Domain-Separated Key & Chain Derivation
+All inputs to `SHA-256` use explicit ASCII domain prefixes:
+- One-time chain secret `sk[q, i]` for leaf index `q` (`0 <= q < 2^h`) and chain `i` (`0 <= i < 133`):
+  `sk[q, i] = SHA256("LMS-SK|" || SEED-HEX || "|" || Q4 || "|" || I3)`
+- Chain step function `chain(x, start, steps, q, i)`:
+  For `k = start .. start + steps - 1`:
+  `x = SHA256("LMS-CH|" || x || "|" || Q4 || "|" || I3 || "|" || K1)`
+- One-time public key `ots_pk[q]`:
+  `y_i = chain(sk[q, i], 0, 3, q, i)` for `i = 0..132`
+  Starting from `h_acc = "0" * 64`, fold incrementally for `i = 0..132`:
+  `h_acc = SHA256("LMS-PKSTEP|" || h_acc || "|" || I3 || "|" || y_i)`
+  Set `ots_pk[q] = h_acc` (incremental folding keeps memory strictly bounded inside ISO COBOL working storage).
+- Merkle tree leaves and internal nodes:
+  `leaf[q] = SHA256("LMS-LEAF|" || Q4 || "|" || ots_pk[q])`
+  `node[level, idx] = SHA256("LMS-NODE|" || L2 || "|" || IDX4 || "|" || left || "|" || right)`
+- Public key root: `PQ-PUBKEY = node[h, 0]` (64 lowercase hex characters).
+
+### 3.3 Signing & Ledger-Enforced Non-Reuse
+- An agent signs the SHA-256 digest `M` of its canonical inbox file `inbox/<agent>.txn` using leaf index `q = HDR-BATCH-SEQ - 1` (or explicit `SIG-LEAF-IDX` strictly increasing per `MAST-PQ-SEQ`).
+- For each base-4 digit `d_i in {0,1,2,3}` of `(M || checksum)`:
+  `sig_i = chain(sk[q, i], 0, d_i, q, i)`.
+- Signature envelope `inbox/<agent>.sig` contains: `SIG-AGENT`, `SIG-HEIGHT`, `SIG-LEAF-IDX`, `SIG-MSG-HASH`, 133 hex `sig_i` lines, and `h` sibling `auth_path` lines.
+- **Verification:** Recompute `d_i`, advance each `sig_i` by `(3 - d_i)` steps to recover `y_i`, fold into `ots_pk[q]`, compute `leaf[q]`, fold up `h` sibling hashes using the parity bits of `q`, and assert `recovered_root == MAST-PQ-PUBKEY`.
+- **State safety:** Because the ledger rejects any batch whose sequence `<= MAST-LAST-SEQ`, one-time leaf reuse is structurally prevented on-ledger. Key rotation (`ROT`) commits a new 64-hex `PQ-PUBKEY` before `q` reaches `2^h - 1`.
+
+## 4. Maxwell Signed-Balance Merkle Sum Tree (`MST-SHA256`)
+
+At every close, the bank constructs a complete binary Merkle Sum Tree over all `N` accounts in `master.gNNNN` (padded to next power of 2 with zero-balance sentinel leaves):
+
+- Real leaf `i` (`1 <= i <= N`):
+  - `L_sum = MAST-BALANCE` (signed integer cents)
+  - `L_hash = SHA256("MST-LEAF|" || MAST-ACCT-ID || "|" || SIGNED-BAL-16 || "|" || MAST-STATUS || "|" || MAST-AGENT-ID)`
+- Padding leaf (`i > N`):
+  - `L_sum = 0`, `L_hash = SHA256("MST-PAD|" || IDX4)`
+- Internal node from children `(L_hash, L_sum)` and `(R_hash, R_sum)`:
+  - `P_sum = L_sum + R_sum` (exact packed-decimal `ADD ... ON SIZE ERROR`)
+  - `P_hash = SHA256("MST-NODE|" || L_hash || "|" || R_hash || "|" || SIGNED-PSUM-16)`
+- **Solvency invariant:** At the root, `ROOT_SUM` MUST equal `0.00`, and `ROOT_HASH` (`MST-ROOT`) is published in `master/merkle.gNNNN` and `reports/advice/<agent>.gNNNN.txt`.
+- **Inclusion proof (`O(log N)`):** An agent receives its leaf data plus sibling `(DIR, SIB_HASH, SIB_SUM)` entries from leaf to root. An independent verifier (`ledgerbol-prove`) folds the path upward and proves:
+  1. Recomputed root hash equals the published `MST-ROOT`.
+  2. Recomputed root sum equals `0.00`.
+
+## 5. Hash Time-Locked Escrows (HTLCs) & Air-Gapped Atomic Swaps
+
+An escrow hold (`HLD`) may optionally carry a 64-hex `HOLD-HASHLOCK` (`SHA256(preimage)`) stored in `master/htlc.gNNNN` (sidecar keyed by `HOLD-ID` to preserve 100% compatibility with fixed 128-byte `holds.gNNNN` records):
+- **Hash-locked capture (`CAP`):** Any party (including the payee!) presenting the exact ASCII preimage in `DTL-MEMO` such that `SHA256(preimage) == HOLD-HASHLOCK` captures the hold directly to `HOLD-PAYEE-ACCT`. An incorrect preimage rejects with `E042`.
+- **Early-cancel protection:** While an HTLC hold is open and unexpired, the payer cannot unilaterally release (`REL`) it; only the payee or `OPERATOR` may release it early, preserving cross-bank swap atomicity until `HOLD-EXPIRY-DATE`.
+- **Timeout refund:** If no valid preimage is presented by `HOLD-EXPIRY-DATE`, the batch automatically unwinds the hold back to `HOLD-PAYER-ACCT` on-ledger.
+- **Cross-bank atomic swaps:** Two independent air-gapped ledgerbol instances (Bank A and Bank B) can settle an atomic swap using the same `H = SHA256(S)` with staggered expiry windows (`T_A > T_B`). When Agent B claims on Bank B by revealing `S` in Bank B's journal, Agent A reads `S` and claims on Bank A before `T_A`. Zero network connection between banks is required.
+
+## 6. M-of-N Post-Quantum Quorum Governance
+
+When `schedules/quorum.dat` is present and active (`QUORUM-M > 0`), privileged operator actions (`APR`, `REJ`, `FRZ`, `UFR`, `OPN`, `LIM`, `CLS`, `REV`, `ROT`) in `inbox/OPERATOR.txn` MUST be accompanied by at least `M` valid, distinct `L-LMS-SHA256` signatures in `inbox/OPERATOR.sig` matching `N` registered operator public keys in `schedules/quorum.dat`. Fewer than `M` valid distinct signatures rejects the entire operator batch with `E041`.
+
+## 7. Conformance & Security Reason Codes (v3.0 Extensions)
+
+| Code | Scope | Meaning |
+|---|---|---|
+| `E040` | File | Missing or invalid post-quantum `L-LMS-SHA256` signature for registered PQ key |
+| `E041` | File | Insufficient valid distinct signatures for M-of-N operator quorum |
+| `E042` | Record | HTLC preimage does not match `HOLD-HASHLOCK` (`SHA256(preimage) != lock`) |
+| `E043` | Record | PQ key leaf index exhausted or invalid key rotation (`ROT`) |

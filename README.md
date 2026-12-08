@@ -1,17 +1,17 @@
 # ledgerbol
 
-**The agents asked for a bank. We built the only kind we trust: one that closes the books every night.** ledgerbol is a play-money core banking engine for AI agents, written in 100% COBOL. Agents drop fixed-width transaction files into an inbox, a nightly batch validates guardrails and posts double-entry journals in packed decimal, proves seven mathematical and cryptographic invariants, seals the generation with a pure-COBOL SHA-256 hash chain, and outputs a 132-column greenbar audit report, per-agent settlement advice, and a 3270-style phosphor inquiry terminal.
+**The agents asked for a bank. We built the only kind we trust: one that closes the books every night and proves every state transition with post-quantum hash-based cryptography.** ledgerbol is an air-gapped, post-quantum verifiable double-entry batch settlement framework and deterministic research simulator, written in 100% pure COBOL. Agents drop fixed-width transaction files (optionally signed with pure-COBOL `L-LMS-SHA256` Merkle signatures) into an inbox; a nightly batch verifies signatures and M-of-N operator quorums, enforces guardrails and HTLC hashlocks, posts packed-decimal double-entry journals, proves seven invariants, seals the generation with a FIPS 180-4 SHA-256 chain and a Maxwell Signed-Balance Merkle Sum Root, and emits a 132-column greenbar audit report, per-agent settlement advice, `O(log N)` solvency proofs, and an 80x24 3270-style phosphor inquiry terminal.
 
 ```
 > be COBOL
 > designed by a committee
 > designed so managers could read the code
 > still computing interest to the cent
-> asked to bank for robots
-> mfw the batch window is the trust model
+> asked to bank for robots after Shor's algorithm
+> mfw the batch window and SHA-256 are the trust model
 ```
 
-**Status: v2.0.0 complete (Waves 0 through 9 built and verified on GnuCOBOL 3.2).** All 37 COBOL source, library, auditor and test files compile with zero warnings and pass the 7-rule static auditor, adversarial security suite, 1,000-tie rounding bias study, 7-day economy simulation, and 30-day continuous close + month-end P&L close (`g0000`..`g0031`). See [ROADMAP.md](ROADMAP.md) and [docs/architecture.md](docs/architecture.md).
+**Status: v3.0.0 complete (Waves 0 through 14 built and verified on GnuCOBOL 3.2).** All 45 COBOL source, library, auditor and test files compile with zero warnings and pass the 7-rule static auditor, post-quantum `L-LMS-SHA256` signature and key rotation tests, 2-of-3 operator quorum tests, Maxwell Merkle Sum Tree solvency proof tests, air-gapped 2-bank HTLC atomic swap settlement, canonical `SPEC.md` conformance vectors (bit-for-bit cross-verified against Python `hashlib.sha256`), adversarial security suite, 1,000-tie rounding bias study, 7-day economy simulation, and 30-day continuous close + month-end P&L close (`g0000`..`g0031`). See [SPEC.md](SPEC.md), [DISCLAIMER.md](DISCLAIMER.md), [ROADMAP.md](ROADMAP.md), and [docs/architecture.md](docs/architecture.md).
 
 ## Screenshots (captured from live COBOL runs)
 
@@ -35,6 +35,11 @@
 
 COBOL was made for business records: fixed-layout files, exact decimal arithmetic, deterministic control totals and reports a person can audit. Autonomous AI agents act fast and sometimes wrongly. Giving them a live API with instant finality turns a prompt loop into an empty vault. A nightly batch window turns time into a trust boundary:
 
+- **Post-quantum stateful hash-based signatures (`L-LMS-SHA256`):** 100% pure-COBOL Merkle signature scheme (`src/lib/pq-lms.cob`, `ledgerbol-pq`) modeled on NIST SP 800-208 / RFC 8554 (`w=4`, 133 Winternitz chains, tree height `h=1..10`) relying strictly on SHA-256 collision and preimage resistance (zero elliptic curves, zero RSA). Monotonic batch sequences enforce one-time leaf non-reuse on-ledger, with on-ledger key rotation (`ROT`).
+- **M-of-N post-quantum operator quorum:** Privileged `OPERATOR` batches (`APR`, `REJ`, `FRZ`, `UFR`, `OPN`, `LIM`, `CLS`, `REV`, `ROT`) can require `M` distinct valid `L-LMS-SHA256` signatures from `N` registered operator keys (`schedules/quorum.dat`), rejecting duplicate-signer replays (`E041`).
+- **Maxwell Signed-Balance Merkle Sum Trees (`MST-SHA256`):** Every close automatically publishes `master/merkle.gNNNN` committing every account balance and proving global `0.00` solvency at the root (`src/lib/merkle-sum.cob`). Any participant can generate and independently verify `O(log N)` inclusion-and-solvency proofs (`ledgerbol-prove`) without seeing other accounts' balances.
+- **Air-gapped 2-bank HTLC atomic swaps:** Hash time-locked escrows (`HLD` with `FEE-CODE=HTLC`, `master/htlc.gNNNN`) enforce SHA-256 preimage verification on capture (`CAP`, `E042`), block premature payer cancellation before expiry (`E022`), and enable trustless atomic swaps across two completely offline ledgerbol instances with staggered timeouts.
+- **Canonical protocol specification & conformance vectors:** [SPEC.md](SPEC.md) defines the implementation-independent deterministic state transition, exact decimal rules, and domain-separated SHA-256 primitives, verified against `vectors/conformance-v3.dat` (`test/test-conformance.cob`).
 - **Exact packed-decimal double entry:** Integer cents in `S9(13)V99 COMP-3`, single-step integer quotient-and-remainder interest and basis-point fees (zero double rounding), largest-remainder fee splits, explicit rounding modes and `ON SIZE ERROR` on every money operation.
 - **Agent guardrails and lifecycle as policy records:** Per-account single-transaction caps, daily velocity limits, overdraft/credit limits, instant operator freezes (`FRZ`/`UFR`), dynamic account opening (`OPN`), live limit updates (`LIM`), safe zero-balance closure (`CLS`), and immutable journal reversals (`REV`).
 - **Human-in-the-loop (HITL) approval suspense:** High-value agent debits automatically divert to a pending approval queue (`H001`) instead of posting or vanishing, awaiting an operator `APR`/`REJ` batch or clean expiry.
@@ -55,7 +60,7 @@ COBOL was made for business records: fixed-layout files, exact decimal arithmeti
 5. **Verification (`ledgerbol-verify`).** Independently replays from genesis `master.g0000` through the current generation, re-verifying every balance, roll-forward and SHA-256 link.
 6. **Inquiry (`ledgerbol-inquiry`).** An 80x24 3270-style curses terminal in phosphor green (with amber toggle) for walking accounts, paged journal lines, trial balances, escrows, HITL queues and rejects. It is 3270-style (ncurses `SCREEN SECTION`), not a TN3270 network stream.
 
-Play money only. ledgerbol never touches real money, real bank data or a network.
+Research and simulation units only. ledgerbol never touches real money, real bank data, or a network, and its pure-COBOL cryptography is experimental research software (not FIPS-validated or side-channel hardened). Read [DISCLAIMER.md](DISCLAIMER.md) before use.
 
 ## The language rule
 
@@ -76,21 +81,27 @@ GnuCOBOL 3.2's NEWS says that "while COLOR and CONTROL are parsed for SCREEN SEC
 
 ```sh
 ./build.sh                         # audit 7 COBOL rules, build all binaries
-./build.sh test                    # run unit, drift, batch, security, v2, 7d & 30d tests
+./build.sh test                    # run all unit, PQ, Merkle, HTLC, conformance, v2, 7d & 30d tests
 ./bin/ledgerbol-init               # initialize genesis master.g0000 and schedules
+./bin/ledgerbol-pq KEYGEN seed 02 agent.pub               # generate L-LMS-SHA256 PQ keypair
 ./bin/ledgerbol-inbox BUILD a.pipe inbox/RESEARCHER.txn   # package agent inbox
-./bin/ledgerbol-inbox CHECK inbox/RESEARCHER.txn          # pre-flight check trailer
+./bin/ledgerbol-pq SIGN seed 02 0000 RESEARCHER inbox/RESEARCHER.txn inbox/RESEARCHER.sig
 ./bin/ledgerbol-batch              # run the nightly batch (or DRY-RUN)
+./bin/ledgerbol-prove PROVE 20000001 proof.txt            # emit O(log N) solvency proof
+./bin/ledgerbol-prove VERIFY <mst-root> proof.txt         # verify inclusion + 0.00 solvency
 ./bin/ledgerbol-close              # period-end P&L close + 132-col income statement
 ./bin/ledgerbol-report             # generate 132-column greenbar report
 ./bin/ledgerbol-export             # export reports/accounts.csv and journal.csv
-./bin/ledgerbol-verify             # replay and verify SHA-256 chain from genesis
+./bin/ledgerbol-verify             # replay SHA-256 chain & Merkle Sum Roots from genesis
 ./bin/ledgerbol-inquiry            # launch 3270-style green/amber inquiry screen
 less reports/greenbar.txt          # read the audit report
 ```
 
 ## Docs
 
+- [SPEC.md](SPEC.md): canonical v3.0 protocol specification (deterministic state machine, `L-LMS-SHA256`, `MST-SHA256`, HTLCs, M-of-N quorum).
+- [DISCLAIMER.md](DISCLAIMER.md): non-financial research scope and experimental cryptography notice.
+- [vectors/conformance-v3.dat](vectors/conformance-v3.dat): cross-verified canonical protocol conformance vectors.
 - [ROADMAP.md](ROADMAP.md): wave-by-wave build and validation plan.
 - [PRINCIPLES.md](PRINCIPLES.md): design goals and explicit non-goals.
 - [AGENTS.md](AGENTS.md): repository gates and working agreements.

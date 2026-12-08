@@ -34,6 +34,9 @@ FILE-CONTROL.
     SELECT SUM-FILE ASSIGN TO WS-SUM-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
+    SELECT MERK-FILE ASSIGN TO WS-MERK-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
 
 DATA DIVISION.
 FILE SECTION.
@@ -57,6 +60,9 @@ FD  REJ-FILE.
 
 FD  SUM-FILE.
 COPY "summary-rec.cpy".
+
+FD  MERK-FILE.
+01  FD-MERK-REC               PIC X(160).
 
 WORKING-STORAGE SECTION.
 COPY "jrn-rec.cpy".
@@ -86,6 +92,8 @@ COPY "rej-rec.cpy".
 01  WS-PEND-PATH              PIC X(64) VALUE SPACES.
 01  WS-REJ-PATH               PIC X(64) VALUE SPACES.
 01  WS-SUM-PATH               PIC X(64) VALUE SPACES.
+01  WS-MERK-PATH              PIC X(64) VALUE SPACES.
+01  WS-MST-ROOT               PIC X(64) VALUE "(NOT PUBLISHED)".
 
 *> Loaded accounts
 01  WS-ACCT-CNT               PIC 9(4) COMP-5 VALUE 0.
@@ -310,12 +318,14 @@ LOAD-ALL-STATE.
         DELIMITED BY SIZE INTO WS-DATE-FMT
     END-STRING
 
-    MOVE SPACES TO WS-MAST-PATH WS-HOLD-PATH WS-PEND-PATH WS-REJ-PATH WS-SUM-PATH
+    MOVE SPACES TO WS-MAST-PATH WS-HOLD-PATH WS-PEND-PATH WS-REJ-PATH
+                   WS-SUM-PATH WS-MERK-PATH
     STRING "master/master.g"  WS-GEN-STR DELIMITED BY SIZE INTO WS-MAST-PATH
     STRING "master/holds.g"   WS-GEN-STR DELIMITED BY SIZE INTO WS-HOLD-PATH
     STRING "master/pending.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-PEND-PATH
     STRING "master/rejects.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-REJ-PATH
     STRING "master/summary.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-SUM-PATH
+    STRING "master/merkle.g"  WS-GEN-STR DELIMITED BY SIZE INTO WS-MERK-PATH
 
     *> Load summary
     INITIALIZE SUMMARY-REC
@@ -323,6 +333,19 @@ LOAD-ALL-STATE.
     IF WS-FSTAT = "00"
         READ SUM-FILE
         CLOSE SUM-FILE
+    END-IF
+
+    *> Load Maxwell Merkle Sum Root if published
+    MOVE "(NOT PUBLISHED)" TO WS-MST-ROOT
+    OPEN INPUT MERK-FILE
+    IF WS-FSTAT = "00"
+        READ MERK-FILE
+            NOT AT END
+                IF FD-MERK-REC(1:9) = "MST-ROOT|"
+                    MOVE FD-MERK-REC(40:64) TO WS-MST-ROOT
+                END-IF
+        END-READ
+        CLOSE MERK-FILE
     END-IF
 
     *> Load master accounts
@@ -654,6 +677,9 @@ RENDER-TRIAL.
     STRING "    CHAIN SEAL     : " CTRL-CHAIN-HASH(1:56)
         DELIMITED BY SIZE INTO WS-LINE(17)
     END-STRING
+    STRING "    MERKLE SUM ROOT: " WS-MST-ROOT(1:56)
+        DELIMITED BY SIZE INTO WS-LINE(18)
+    END-STRING
     .
 
 RENDER-HOLDS.
@@ -728,6 +754,7 @@ RENDER-HELP.
     MOVE "    E020-E022 : Escrow hold missing, duplicate, or unauthorized" TO WS-LINE(13)
     MOVE "    E030-E033 : HITL/Operator error, non-zero close (E032), missing REV" TO WS-LINE(14)
     MOVE "    H001      : Routed to HITL pending approval suspense queue" TO WS-LINE(15)
+    MOVE "    E040-E043 : PQ signature, M-of-N quorum, HTLC preimage, or ROT error" TO WS-LINE(16)
     MOVE "  PLAY MONEY ONLY - NOT FINANCIAL, ACCOUNTING, OR LEGAL ADVICE." TO WS-LINE(17)
     .
 

@@ -1,0 +1,352 @@
+>>SOURCE FORMAT FREE
+IDENTIFICATION DIVISION.
+PROGRAM-ID. PQ-LMS.
+*> Pure-COBOL Post-Quantum Stateful Hash-Based Signatures (L-LMS-SHA256).
+*> Modeled on NIST SP 800-208 / RFC 8554 (LMS_SHA256_M32 + LMOTS_SHA256_N32_W2):
+*>   n = 32 bytes (SHA-256), w = 4 (base-4), len1 = 128, len2 = 5, p = 133,
+*>   tree height h in 1..10 (2..1024 one-time signatures per keypair).
+*> 100% pure ISO COBOL using only CALL "SHA256" (zero C, zero elliptic curves).
+*>
+*> Operations (LK-OP):
+*>   "K" : Keygen  (LK-SEED-HEX, LK-HEIGHT -> LK-PUB-ROOT)
+*>   "S" : Sign    (LK-SEED-HEX, LK-HEIGHT, LK-LEAF-IDX, LK-MSG-HASH -> LK-SIG-TBL, LK-AUTH-TBL, LK-PUB-ROOT)
+*>   "V" : Verify  (LK-PUB-ROOT, LK-HEIGHT, LK-LEAF-IDX, LK-MSG-HASH, LK-SIG-TBL, LK-AUTH-TBL -> LK-STATUS)
+
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01  WS-SHA-MODE               PIC X(1) VALUE "M".
+01  WS-SHA-DATA               PIC X(4096) VALUE SPACES.
+01  WS-SHA-LEN                PIC 9(6) COMP-5 VALUE 0.
+01  WS-SHA-OUT                PIC X(64) VALUE SPACES.
+01  WS-SHA-ERR                PIC 9 VALUE 0.
+
+01  WS-NUM-LEAVES             PIC 9(4) COMP-5 VALUE 0.
+01  WS-Q                      PIC 9(4) COMP-5 VALUE 0.
+01  WS-Q4                     PIC 9(4) VALUE 0.
+01  WS-I                      PIC 9(4) COMP-5 VALUE 0.
+01  WS-I3                     PIC 9(3) VALUE 0.
+01  WS-K                      PIC 9(2) COMP-5 VALUE 0.
+01  WS-K1                     PIC 9(1) VALUE 0.
+01  WS-START-STEP             PIC 9(2) COMP-5 VALUE 0.
+01  WS-STEPS                  PIC 9(2) COMP-5 VALUE 0.
+01  WS-STEP-END               PIC 9(2) COMP-5 VALUE 0.
+
+01  WS-CHAIN-VAL              PIC X(64) VALUE SPACES.
+01  WS-PK-ACC                 PIC X(64) VALUE SPACES.
+01  WS-LEAF-HASH              PIC X(64) VALUE SPACES.
+01  WS-CUR-HASH               PIC X(64) VALUE SPACES.
+01  WS-SIB-HASH               PIC X(64) VALUE SPACES.
+
+*> 133 base-4 digits (128 message digits + 5 checksum digits)
+01  WS-DIGITS-TBL.
+    05 WS-DIG                 PIC 9(1) COMP-5 OCCURS 133 TIMES.
+01  WS-HEX-CH                 PIC X(1) VALUE SPACE.
+01  WS-NIB                    PIC 9(2) COMP-5 VALUE 0.
+01  WS-HI                     PIC 9(1) COMP-5 VALUE 0.
+01  WS-LO                     PIC 9(1) COMP-5 VALUE 0.
+01  WS-D-POS                  PIC 9(3) COMP-5 VALUE 0.
+01  WS-CSUM                   PIC 9(4) COMP-5 VALUE 0.
+01  WS-CSUM-TMP               PIC 9(4) COMP-5 VALUE 0.
+01  WS-REM-D                  PIC 9(1) COMP-5 VALUE 0.
+
+*> Merkle tree working buffers (supports height up to 10 => 1024 leaves)
+01  WS-LVL-CUR-TBL.
+    05 WS-LVL-CUR             PIC X(64) OCCURS 1024 TIMES.
+01  WS-LVL-NXT-TBL.
+    05 WS-LVL-NXT             PIC X(64) OCCURS 1024 TIMES.
+01  WS-LVL                    PIC 9(2) COMP-5 VALUE 0.
+01  WS-L2                     PIC 9(2) VALUE 0.
+01  WS-CNT                    PIC 9(4) COMP-5 VALUE 0.
+01  WS-PAIR                   PIC 9(4) COMP-5 VALUE 0.
+01  WS-IDX4                   PIC 9(4) VALUE 0.
+01  WS-L-IDX                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-R-IDX                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-TRACK-IDX              PIC 9(4) COMP-5 VALUE 0.
+01  WS-SIB-IDX                PIC 9(4) COMP-5 VALUE 0.
+01  WS-PARITY                 PIC 9(1) COMP-5 VALUE 0.
+
+LINKAGE SECTION.
+01  LK-OP                     PIC X(1).
+01  LK-SEED-HEX               PIC X(64).
+01  LK-HEIGHT                 PIC 9(2) COMP-5.
+01  LK-LEAF-IDX               PIC 9(4) COMP-5.
+01  LK-MSG-HASH               PIC X(64).
+01  LK-PUB-ROOT               PIC X(64).
+01  LK-SIG-TBL.
+    05 LK-SIG-ITEM            PIC X(64) OCCURS 133 TIMES.
+01  LK-AUTH-TBL.
+    05 LK-AUTH-ITEM           PIC X(64) OCCURS 10 TIMES.
+01  LK-STATUS                 PIC 9.
+
+PROCEDURE DIVISION USING LK-OP LK-SEED-HEX LK-HEIGHT LK-LEAF-IDX
+                         LK-MSG-HASH LK-PUB-ROOT LK-SIG-TBL LK-AUTH-TBL
+                         LK-STATUS.
+MAIN-PARA.
+    MOVE 1 TO LK-STATUS
+    IF LK-HEIGHT < 1 OR LK-HEIGHT > 10
+        GOBACK
+    END-IF
+
+    COMPUTE WS-NUM-LEAVES = 2 ** LK-HEIGHT
+
+    EVALUATE LK-OP
+        WHEN "K"
+            PERFORM DO-KEYGEN
+            MOVE 0 TO LK-STATUS
+        WHEN "S"
+            IF LK-LEAF-IDX >= WS-NUM-LEAVES
+                MOVE 1 TO LK-STATUS
+                GOBACK
+            END-IF
+            PERFORM DO-SIGN
+            MOVE 0 TO LK-STATUS
+        WHEN "V"
+            IF LK-LEAF-IDX >= WS-NUM-LEAVES
+                MOVE 1 TO LK-STATUS
+                GOBACK
+            END-IF
+            PERFORM DO-VERIFY
+        WHEN OTHER
+            MOVE 1 TO LK-STATUS
+    END-EVALUATE
+    GOBACK.
+
+DO-KEYGEN.
+    *> Compute all 2^h leaf hashes and fold into Merkle root
+    PERFORM VARYING WS-Q FROM 0 BY 1 UNTIL WS-Q >= WS-NUM-LEAVES
+        PERFORM COMPUTE-LEAF-FOR-Q
+        MOVE WS-LEAF-HASH TO WS-LVL-CUR(WS-Q + 1)
+    END-PERFORM
+    MOVE 0 TO WS-TRACK-IDX
+    PERFORM FOLD-TREE-NO-AUTH
+    MOVE WS-LVL-CUR(1) TO LK-PUB-ROOT
+    .
+
+DO-SIGN.
+    *> 1. Extract 133 base-4 digits (msg + Winternitz checksum)
+    PERFORM EXTRACT-BASE4-DIGITS
+
+    *> 2. Compute 133 WOTS signature chain values for leaf LK-LEAF-IDX
+    MOVE LK-LEAF-IDX TO WS-Q
+    MOVE WS-Q TO WS-Q4
+    PERFORM VARYING WS-I FROM 0 BY 1 UNTIL WS-I >= 133
+        PERFORM DERIVE-SK-QI
+        MOVE 0 TO WS-START-STEP
+        MOVE WS-DIG(WS-I + 1) TO WS-STEPS
+        PERFORM RUN-HASH-CHAIN
+        MOVE WS-CHAIN-VAL TO LK-SIG-ITEM(WS-I + 1)
+    END-PERFORM
+
+    *> 3. Build Merkle tree and record sibling auth path for LK-LEAF-IDX
+    PERFORM VARYING WS-Q FROM 0 BY 1 UNTIL WS-Q >= WS-NUM-LEAVES
+        PERFORM COMPUTE-LEAF-FOR-Q
+        MOVE WS-LEAF-HASH TO WS-LVL-CUR(WS-Q + 1)
+    END-PERFORM
+    PERFORM FOLD-TREE-WITH-AUTH
+    MOVE WS-LVL-CUR(1) TO LK-PUB-ROOT
+    .
+
+DO-VERIFY.
+    PERFORM EXTRACT-BASE4-DIGITS
+
+    *> 1. Advance each signature element by (3 - d_i) steps to recover ots_pk
+    MOVE LK-LEAF-IDX TO WS-Q
+    MOVE WS-Q TO WS-Q4
+    MOVE ALL "0" TO WS-PK-ACC
+
+    PERFORM VARYING WS-I FROM 0 BY 1 UNTIL WS-I >= 133
+        MOVE LK-SIG-ITEM(WS-I + 1) TO WS-CHAIN-VAL
+        MOVE WS-DIG(WS-I + 1) TO WS-START-STEP
+        COMPUTE WS-STEPS = 3 - WS-DIG(WS-I + 1)
+        PERFORM RUN-HASH-CHAIN
+        PERFORM FOLD-INTO-PK-ACC
+    END-PERFORM
+
+    *> 2. Hash ots_pk into leaf hash
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "LMS-LEAF|" WS-Q4 "|" WS-PK-ACC
+        DELIMITED BY SIZE INTO WS-SHA-DATA
+    END-STRING
+    MOVE 78 TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-CUR-HASH WS-SHA-ERR
+
+    *> 3. Fold up LK-HEIGHT levels using sibling authentication path
+    MOVE LK-LEAF-IDX TO WS-TRACK-IDX
+    PERFORM VARYING WS-LVL FROM 1 BY 1 UNTIL WS-LVL > LK-HEIGHT
+        MOVE WS-LVL TO WS-L2
+        DIVIDE WS-TRACK-IDX BY 2 GIVING WS-TRACK-IDX REMAINDER WS-PARITY
+        MOVE WS-TRACK-IDX TO WS-IDX4
+        MOVE LK-AUTH-ITEM(WS-LVL) TO WS-SIB-HASH
+        MOVE SPACES TO WS-SHA-DATA
+        IF WS-PARITY = 0
+            STRING "LMS-NODE|" WS-L2 "|" WS-IDX4 "|" WS-CUR-HASH "|" WS-SIB-HASH
+                DELIMITED BY SIZE INTO WS-SHA-DATA
+            END-STRING
+        ELSE
+            STRING "LMS-NODE|" WS-L2 "|" WS-IDX4 "|" WS-SIB-HASH "|" WS-CUR-HASH
+                DELIMITED BY SIZE INTO WS-SHA-DATA
+            END-STRING
+        END-IF
+        MOVE 146 TO WS-SHA-LEN
+        CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-CUR-HASH WS-SHA-ERR
+    END-PERFORM
+
+    IF WS-CUR-HASH = LK-PUB-ROOT
+        MOVE 0 TO LK-STATUS
+    ELSE
+        MOVE 1 TO LK-STATUS
+    END-IF
+    .
+
+COMPUTE-LEAF-FOR-Q.
+    MOVE WS-Q TO WS-Q4
+    MOVE ALL "0" TO WS-PK-ACC
+    PERFORM VARYING WS-I FROM 0 BY 1 UNTIL WS-I >= 133
+        PERFORM DERIVE-SK-QI
+        MOVE 0 TO WS-START-STEP
+        MOVE 3 TO WS-STEPS
+        PERFORM RUN-HASH-CHAIN
+        PERFORM FOLD-INTO-PK-ACC
+    END-PERFORM
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "LMS-LEAF|" WS-Q4 "|" WS-PK-ACC
+        DELIMITED BY SIZE INTO WS-SHA-DATA
+    END-STRING
+    MOVE 78 TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-LEAF-HASH WS-SHA-ERR
+    .
+
+DERIVE-SK-QI.
+    MOVE WS-I TO WS-I3
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "LMS-SK|" LK-SEED-HEX "|" WS-Q4 "|" WS-I3
+        DELIMITED BY SIZE INTO WS-SHA-DATA
+    END-STRING
+    MOVE 80 TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-CHAIN-VAL WS-SHA-ERR
+    .
+
+RUN-HASH-CHAIN.
+    IF WS-STEPS = 0
+        EXIT PARAGRAPH
+    END-IF
+    MOVE WS-I TO WS-I3
+    COMPUTE WS-STEP-END = WS-START-STEP + WS-STEPS - 1
+    PERFORM VARYING WS-K FROM WS-START-STEP BY 1 UNTIL WS-K > WS-STEP-END
+        MOVE WS-K TO WS-K1
+        MOVE SPACES TO WS-SHA-DATA
+        STRING "LMS-CH|" WS-CHAIN-VAL "|" WS-Q4 "|" WS-I3 "|" WS-K1
+            DELIMITED BY SIZE INTO WS-SHA-DATA
+        END-STRING
+        MOVE 82 TO WS-SHA-LEN
+        CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-CHAIN-VAL WS-SHA-ERR
+    END-PERFORM
+    .
+
+FOLD-INTO-PK-ACC.
+    MOVE WS-I TO WS-I3
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "LMS-PKSTEP|" WS-PK-ACC "|" WS-I3 "|" WS-CHAIN-VAL
+        DELIMITED BY SIZE INTO WS-SHA-DATA
+    END-STRING
+    MOVE 144 TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-PK-ACC WS-SHA-ERR
+    .
+
+FOLD-TREE-NO-AUTH.
+    MOVE WS-NUM-LEAVES TO WS-CNT
+    PERFORM VARYING WS-LVL FROM 1 BY 1 UNTIL WS-LVL > LK-HEIGHT
+        MOVE WS-LVL TO WS-L2
+        DIVIDE WS-CNT BY 2 GIVING WS-CNT
+        PERFORM VARYING WS-PAIR FROM 0 BY 1 UNTIL WS-PAIR >= WS-CNT
+            MOVE WS-PAIR TO WS-IDX4
+            COMPUTE WS-L-IDX = (WS-PAIR * 2) + 1
+            COMPUTE WS-R-IDX = WS-L-IDX + 1
+            MOVE SPACES TO WS-SHA-DATA
+            STRING "LMS-NODE|" WS-L2 "|" WS-IDX4 "|"
+                   WS-LVL-CUR(WS-L-IDX) "|" WS-LVL-CUR(WS-R-IDX)
+                DELIMITED BY SIZE INTO WS-SHA-DATA
+            END-STRING
+            MOVE 146 TO WS-SHA-LEN
+            CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN
+                                WS-LVL-NXT(WS-PAIR + 1) WS-SHA-ERR
+        END-PERFORM
+        PERFORM VARYING WS-PAIR FROM 1 BY 1 UNTIL WS-PAIR > WS-CNT
+            MOVE WS-LVL-NXT(WS-PAIR) TO WS-LVL-CUR(WS-PAIR)
+        END-PERFORM
+    END-PERFORM
+    .
+
+FOLD-TREE-WITH-AUTH.
+    MOVE WS-NUM-LEAVES TO WS-CNT
+    MOVE LK-LEAF-IDX   TO WS-TRACK-IDX
+    PERFORM VARYING WS-LVL FROM 1 BY 1 UNTIL WS-LVL > LK-HEIGHT
+        MOVE WS-LVL TO WS-L2
+        DIVIDE WS-TRACK-IDX BY 2 GIVING WS-PAIR REMAINDER WS-PARITY
+        IF WS-PARITY = 0
+            COMPUTE WS-SIB-IDX = WS-TRACK-IDX + 2
+        ELSE
+            COMPUTE WS-SIB-IDX = WS-TRACK-IDX
+        END-IF
+        MOVE WS-LVL-CUR(WS-SIB-IDX) TO LK-AUTH-ITEM(WS-LVL)
+        MOVE WS-PAIR TO WS-TRACK-IDX
+
+        DIVIDE WS-CNT BY 2 GIVING WS-CNT
+        PERFORM VARYING WS-PAIR FROM 0 BY 1 UNTIL WS-PAIR >= WS-CNT
+            MOVE WS-PAIR TO WS-IDX4
+            COMPUTE WS-L-IDX = (WS-PAIR * 2) + 1
+            COMPUTE WS-R-IDX = WS-L-IDX + 1
+            MOVE SPACES TO WS-SHA-DATA
+            STRING "LMS-NODE|" WS-L2 "|" WS-IDX4 "|"
+                   WS-LVL-CUR(WS-L-IDX) "|" WS-LVL-CUR(WS-R-IDX)
+                DELIMITED BY SIZE INTO WS-SHA-DATA
+            END-STRING
+            MOVE 146 TO WS-SHA-LEN
+            CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN
+                                WS-LVL-NXT(WS-PAIR + 1) WS-SHA-ERR
+        END-PERFORM
+        PERFORM VARYING WS-PAIR FROM 1 BY 1 UNTIL WS-PAIR > WS-CNT
+            MOVE WS-LVL-NXT(WS-PAIR) TO WS-LVL-CUR(WS-PAIR)
+        END-PERFORM
+    END-PERFORM
+    .
+
+EXTRACT-BASE4-DIGITS.
+    MOVE 0 TO WS-D-POS WS-CSUM
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 64
+        MOVE FUNCTION LOWER-CASE(LK-MSG-HASH(WS-I:1)) TO WS-HEX-CH
+        EVALUATE WS-HEX-CH
+            WHEN "0" MOVE 0  TO WS-NIB
+            WHEN "1" MOVE 1  TO WS-NIB
+            WHEN "2" MOVE 2  TO WS-NIB
+            WHEN "3" MOVE 3  TO WS-NIB
+            WHEN "4" MOVE 4  TO WS-NIB
+            WHEN "5" MOVE 5  TO WS-NIB
+            WHEN "6" MOVE 6  TO WS-NIB
+            WHEN "7" MOVE 7  TO WS-NIB
+            WHEN "8" MOVE 8  TO WS-NIB
+            WHEN "9" MOVE 9  TO WS-NIB
+            WHEN "a" MOVE 10 TO WS-NIB
+            WHEN "b" MOVE 11 TO WS-NIB
+            WHEN "c" MOVE 12 TO WS-NIB
+            WHEN "d" MOVE 13 TO WS-NIB
+            WHEN "e" MOVE 14 TO WS-NIB
+            WHEN "f" MOVE 15 TO WS-NIB
+            WHEN OTHER MOVE 0 TO WS-NIB
+        END-EVALUATE
+        DIVIDE WS-NIB BY 4 GIVING WS-HI REMAINDER WS-LO
+        ADD 1 TO WS-D-POS
+        MOVE WS-HI TO WS-DIG(WS-D-POS)
+        COMPUTE WS-CSUM = WS-CSUM + (3 - WS-HI)
+        ADD 1 TO WS-D-POS
+        MOVE WS-LO TO WS-DIG(WS-D-POS)
+        COMPUTE WS-CSUM = WS-CSUM + (3 - WS-LO)
+    END-PERFORM
+
+    *> Encode Winternitz checksum C (0..384) into 5 base-4 digits d(129..133)
+    MOVE WS-CSUM TO WS-CSUM-TMP
+    PERFORM VARYING WS-I FROM 133 BY -1 UNTIL WS-I < 129
+        DIVIDE WS-CSUM-TMP BY 4 GIVING WS-CSUM-TMP REMAINDER WS-REM-D
+        MOVE WS-REM-D TO WS-DIG(WS-I)
+    END-PERFORM
+    .

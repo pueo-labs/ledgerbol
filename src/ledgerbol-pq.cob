@@ -1,0 +1,271 @@
+>>SOURCE FORMAT FREE
+IDENTIFICATION DIVISION.
+PROGRAM-ID. LEDGERBOL-PQ.
+*> Pure-COBOL Post-Quantum Keygen, Envelope Signer, and Standalone Verifier.
+*> Usage:
+*>   bin/ledgerbol-pq KEYGEN <seed-phrase> <height> <out-pub-file>
+*>   bin/ledgerbol-pq SIGN <seed-phrase> <height> <leaf-idx> <signer-id> <txn-file> <sig-file> [APPEND]
+*>   bin/ledgerbol-pq VERIFY <pub-root-hex> <txn-file> <sig-file>
+
+ENVIRONMENT DIVISION.
+INPUT-OUTPUT SECTION.
+FILE-CONTROL.
+    SELECT PUB-FILE ASSIGN TO WS-PUB-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT SIG-FILE ASSIGN TO WS-SIG-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+
+DATA DIVISION.
+FILE SECTION.
+FD  PUB-FILE.
+01  PUB-REC                   PIC X(128).
+
+FD  SIG-FILE.
+01  SIG-REC                   PIC X(128).
+
+WORKING-STORAGE SECTION.
+01  WS-CMD                    PIC X(512) VALUE SPACES.
+01  WS-OP                     PIC X(16) VALUE SPACES.
+01  WS-A1                     PIC X(128) VALUE SPACES.
+01  WS-A2                     PIC X(128) VALUE SPACES.
+01  WS-A3                     PIC X(128) VALUE SPACES.
+01  WS-A4                     PIC X(128) VALUE SPACES.
+01  WS-A5                     PIC X(128) VALUE SPACES.
+01  WS-A6                     PIC X(128) VALUE SPACES.
+01  WS-A7                     PIC X(32) VALUE SPACES.
+
+01  WS-PUB-PATH               PIC X(256) VALUE SPACES.
+01  WS-SIG-PATH               PIC X(256) VALUE SPACES.
+01  WS-FSTAT                  PIC XX VALUE SPACES.
+01  WS-EOF                    PIC 9 VALUE 0.
+
+01  WS-SHA-MODE               PIC X(1) VALUE "M".
+01  WS-SHA-DATA               PIC X(4096) VALUE SPACES.
+01  WS-SHA-LEN                PIC 9(6) COMP-5 VALUE 0.
+01  WS-SHA-ERR                PIC 9 VALUE 0.
+
+01  WS-PQ-OP                  PIC X(1) VALUE "K".
+01  WS-SEED-HEX               PIC X(64) VALUE SPACES.
+01  WS-HEIGHT                 PIC 9(2) COMP-5 VALUE 2.
+01  WS-HEIGHT-D               PIC 9(2) VALUE 2.
+01  WS-LEAF-IDX               PIC 9(4) COMP-5 VALUE 0.
+01  WS-LEAF-D                 PIC 9(4) VALUE 0.
+01  WS-MSG-HASH               PIC X(64) VALUE SPACES.
+01  WS-PUB-ROOT               PIC X(64) VALUE SPACES.
+01  WS-SIG-TBL.
+    05 WS-SIG-ITEM            PIC X(64) OCCURS 133 TIMES.
+01  WS-AUTH-TBL.
+    05 WS-AUTH-ITEM           PIC X(64) OCCURS 10 TIMES.
+01  WS-PQ-STAT                PIC 9 VALUE 0.
+01  WS-I                      PIC 9(4) COMP-5 VALUE 0.
+01  WS-SIGNER-ID              PIC X(12) VALUE SPACES.
+
+PROCEDURE DIVISION.
+MAIN-PARA.
+    ACCEPT WS-CMD FROM COMMAND-LINE
+    UNSTRING FUNCTION TRIM(WS-CMD) DELIMITED BY ALL SPACE
+        INTO WS-OP WS-A1 WS-A2 WS-A3 WS-A4 WS-A5 WS-A6 WS-A7
+    END-UNSTRING
+
+    EVALUATE FUNCTION UPPER-CASE(FUNCTION TRIM(WS-OP))
+        WHEN "KEYGEN" PERFORM DO-CLI-KEYGEN
+        WHEN "SIGN"   PERFORM DO-CLI-SIGN
+        WHEN "VERIFY" PERFORM DO-CLI-VERIFY
+        WHEN OTHER
+            DISPLAY "USAGE: ledgerbol-pq KEYGEN|SIGN|VERIFY ..."
+            MOVE 1 TO RETURN-CODE
+            STOP RUN
+    END-EVALUATE
+    STOP RUN.
+
+DERIVE-SEED.
+    *> Hash arbitrary seed phrase to canonical 64-hex seed
+    MOVE "M" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE FUNCTION TRIM(WS-A1) TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-A1)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-SEED-HEX WS-SHA-ERR
+    .
+
+DO-CLI-KEYGEN.
+    IF WS-A1 = SPACES OR WS-A2 = SPACES
+        DISPLAY "PQ-KEYGEN FAIL: missing seed or height"
+        MOVE 1 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM DERIVE-SEED
+    MOVE FUNCTION NUMVAL(FUNCTION TRIM(WS-A2)) TO WS-HEIGHT WS-HEIGHT-D
+    MOVE FUNCTION TRIM(WS-A3) TO WS-PUB-PATH
+
+    MOVE "K" TO WS-PQ-OP
+    CALL "PQ-LMS" USING WS-PQ-OP WS-SEED-HEX WS-HEIGHT WS-LEAF-IDX
+                        WS-MSG-HASH WS-PUB-ROOT WS-SIG-TBL WS-AUTH-TBL
+                        WS-PQ-STAT
+    IF WS-PQ-STAT NOT = 0
+        DISPLAY "PQ-KEYGEN FAIL (height=" WS-HEIGHT-D ")"
+        MOVE 1 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+
+    IF WS-PUB-PATH NOT = SPACES
+        OPEN OUTPUT PUB-FILE
+        MOVE SPACES TO PUB-REC
+        STRING "PQ-PUB|" WS-HEIGHT-D "|" WS-PUB-ROOT
+            DELIMITED BY SIZE INTO PUB-REC
+        END-STRING
+        WRITE PUB-REC
+        CLOSE PUB-FILE
+    END-IF
+    DISPLAY "PQ-KEYGEN OK: height=" WS-HEIGHT-D " root=" WS-PUB-ROOT
+    MOVE 0 TO RETURN-CODE
+    .
+
+DO-CLI-SIGN.
+    IF WS-A1 = SPACES OR WS-A5 = SPACES OR WS-A6 = SPACES
+        DISPLAY "PQ-SIGN FAIL: missing seed, txn-file, or sig-file"
+        MOVE 1 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM DERIVE-SEED
+    MOVE FUNCTION NUMVAL(FUNCTION TRIM(WS-A2)) TO WS-HEIGHT WS-HEIGHT-D
+    MOVE FUNCTION NUMVAL(FUNCTION TRIM(WS-A3)) TO WS-LEAF-IDX WS-LEAF-D
+    MOVE FUNCTION TRIM(WS-A4) TO WS-SIGNER-ID
+    MOVE FUNCTION TRIM(WS-A6) TO WS-SIG-PATH
+
+    *> Hash target .txn file
+    MOVE "F" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE FUNCTION TRIM(WS-A5) TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-A5)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MSG-HASH WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0
+        DISPLAY "PQ-SIGN FAIL: Cannot hash " FUNCTION TRIM(WS-A5)
+        MOVE 1 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE "S" TO WS-PQ-OP
+    CALL "PQ-LMS" USING WS-PQ-OP WS-SEED-HEX WS-HEIGHT WS-LEAF-IDX
+                        WS-MSG-HASH WS-PUB-ROOT WS-SIG-TBL WS-AUTH-TBL
+                        WS-PQ-STAT
+    IF WS-PQ-STAT NOT = 0
+        DISPLAY "PQ-SIGN FAIL (status=" WS-PQ-STAT ")"
+        MOVE 1 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+
+    IF FUNCTION UPPER-CASE(FUNCTION TRIM(WS-A7)) = "APPEND"
+        OPEN EXTEND SIG-FILE
+        IF WS-FSTAT NOT = "00"
+            OPEN OUTPUT SIG-FILE
+        END-IF
+    ELSE
+        OPEN OUTPUT SIG-FILE
+    END-IF
+
+    MOVE SPACES TO SIG-REC
+    STRING "SIG-HDR|" WS-SIGNER-ID "|" WS-HEIGHT-D "|" WS-LEAF-D "|"
+           WS-PUB-ROOT
+        DELIMITED BY SIZE INTO SIG-REC
+    END-STRING
+    WRITE SIG-REC
+
+    MOVE SPACES TO SIG-REC
+    STRING "SIG-MSG|" WS-MSG-HASH DELIMITED BY SIZE INTO SIG-REC
+    WRITE SIG-REC
+
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 133
+        MOVE SPACES TO SIG-REC
+        STRING "SIG-WOT|" WS-SIG-ITEM(WS-I) DELIMITED BY SIZE INTO SIG-REC
+        WRITE SIG-REC
+    END-PERFORM
+
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-HEIGHT
+        MOVE SPACES TO SIG-REC
+        STRING "SIG-AUT|" WS-AUTH-ITEM(WS-I) DELIMITED BY SIZE INTO SIG-REC
+        WRITE SIG-REC
+    END-PERFORM
+
+    MOVE "SIG-END" TO SIG-REC
+    WRITE SIG-REC
+    CLOSE SIG-FILE
+
+    DISPLAY "PQ-SIGN OK: signer=" FUNCTION TRIM(WS-SIGNER-ID)
+            " leaf=" WS-LEAF-D " root=" WS-PUB-ROOT(1:16) "..."
+    MOVE 0 TO RETURN-CODE
+    .
+
+DO-CLI-VERIFY.
+    MOVE FUNCTION TRIM(WS-A1) TO WS-PUB-ROOT
+    MOVE FUNCTION TRIM(WS-A3) TO WS-SIG-PATH
+
+    *> Hash target .txn file
+    MOVE "F" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE FUNCTION TRIM(WS-A2) TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-A2)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MSG-HASH WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0
+        DISPLAY "PQ-VERIFY FAIL: Cannot hash " FUNCTION TRIM(WS-A2)
+        MOVE 1 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+
+    OPEN INPUT SIG-FILE
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "PQ-VERIFY FAIL: Cannot open " FUNCTION TRIM(WS-SIG-PATH)
+        MOVE 1 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+
+    INITIALIZE WS-SIG-TBL WS-AUTH-TBL
+    MOVE 0 TO WS-EOF WS-I WS-HEIGHT WS-LEAF-IDX
+    PERFORM UNTIL WS-EOF = 1
+        READ SIG-FILE
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                EVALUATE SIG-REC(1:8)
+                    WHEN "SIG-HDR|"
+                        INITIALIZE WS-SIG-TBL WS-AUTH-TBL
+                        MOVE FUNCTION NUMVAL(SIG-REC(22:2)) TO WS-HEIGHT
+                        MOVE FUNCTION NUMVAL(SIG-REC(25:4)) TO WS-LEAF-IDX
+                        MOVE 0 TO WS-I
+                    WHEN "SIG-WOT|"
+                        IF WS-I < 133
+                            ADD 1 TO WS-I
+                            MOVE SIG-REC(9:64) TO WS-SIG-ITEM(WS-I)
+                        END-IF
+                    WHEN "SIG-AUT|"
+                        IF WS-I >= 133
+                            ADD 1 TO WS-I
+                            IF WS-I - 133 <= 10
+                                MOVE SIG-REC(9:64) TO WS-AUTH-ITEM(WS-I - 133)
+                            END-IF
+                        END-IF
+                    WHEN "SIG-END "
+                        MOVE 1 TO WS-EOF
+                END-EVALUATE
+        END-READ
+    END-PERFORM
+    CLOSE SIG-FILE
+
+    IF WS-HEIGHT < 1 OR WS-HEIGHT > 10 OR WS-I NOT = (133 + WS-HEIGHT)
+        DISPLAY "PQ-VERIFY FAIL: malformed or truncated signature envelope"
+        MOVE 1 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE "V" TO WS-PQ-OP
+    CALL "PQ-LMS" USING WS-PQ-OP WS-SEED-HEX WS-HEIGHT WS-LEAF-IDX
+                        WS-MSG-HASH WS-PUB-ROOT WS-SIG-TBL WS-AUTH-TBL
+                        WS-PQ-STAT
+    IF WS-PQ-STAT = 0
+        DISPLAY "PQ-VERIFY PASS: valid L-LMS-SHA256 signature (leaf=" WS-LEAF-IDX ")"
+        MOVE 0 TO RETURN-CODE
+    ELSE
+        DISPLAY "PQ-VERIFY FAIL: invalid signature"
+        MOVE 1 TO RETURN-CODE
+    END-IF
+    .

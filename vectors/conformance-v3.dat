@@ -1,0 +1,11 @@
+# ledgerbol v3.0 Canonical Conformance Vectors (SPEC.md)
+# Format: KIND|FIELD1|FIELD2|...
+# Independently cross-verified against FIPS 180-4 SHA-256 (Python hashlib) and pure-COBOL reference engine.
+SHA256|empty||e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+SHA256|abc|abc|ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+SHA256|htlc-preimage|atomic-swap-secret-2026|3e969258e43b28c4b80b10eebeff69da23d9499f8445079b7819081c3151c1a2
+PQ-LMS|ledgerbol-v3-conformance-seed|01|0000|ledgerbol-v3-conformance-msg|fc2007d469c57529f14a04840ec625cec8163af9c6d4059023515d8da0d30ff3
+MST-ROOT|4-acct-balanced|02|+000000000000000|49092d9a948666fadd84d1c10a46deff799f2cd9756972aa3bf1badc0cf3a8b0
+MATH-INT|-1000.00|0.035000|001|-0.10
+MATH-FEE|100.00|0.05|0010|0.05|5.00|0.15
+MATH-SPL|10.00|1:1:1|3.34|3.33|3.33

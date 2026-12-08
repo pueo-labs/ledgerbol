@@ -446,10 +446,184 @@ run_sim_30day() {
     )
 }
 
+run_v3_pq_htlc_tests() {
+    if [ ! -x bin/ledgerbol-pq ] || [ ! -x bin/ledgerbol-prove ] || [ ! -x bin/test-v3-assert ]; then
+        return 0
+    fi
+    echo "=== Running v3.0 PQ L-LMS-SHA256 auth, ROT, M-of-N quorum, Merkle proof & 2-bank HTLC swap ==="
+    local work=".agents/v3-run"
+    rm -rf "$work"
+    mkdir -p "$work/bank-pq/inbox" "$work/bank-pq/master" "$work/bank-pq/schedules" "$work/bank-pq/reports/advice"
+    mkdir -p "$work/bank-a/inbox" "$work/bank-a/master" "$work/bank-a/schedules" "$work/bank-a/reports/advice"
+    mkdir -p "$work/bank-b/inbox" "$work/bank-b/master" "$work/bank-b/schedules" "$work/bank-b/reports/advice"
+
+    (
+        cd "$work/bank-pq"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+
+        # Generate PQ keys (h=1 -> 2 leaves: leaf 0 for XFR, leaf 1 for ROT)
+        "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN "researcher-seed-v1" 01 res1.pub >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN "researcher-seed-v2" 01 res2.pub >/dev/null
+        local r1_root r2_root
+        r1_root="$(cut -d'|' -f3 res1.pub)"
+        r2_root="$(cut -d'|' -f3 res2.pub)"
+
+        # Register RESEARCHER's v1 PQ key in schedules/pq-keys.dat
+        printf '%-12s|01|%s\n' "RESEARCHER" "$r1_root" > schedules/pq-keys.dat
+
+        # Day 1: Unsigned inbox -> MUST reject E040 (seq stays 0)
+        cat > res1.pipe <<'EOF'
+H|RESEARCHER|1|20261202|20000001
+D|PQ-XFR-001|XFR|20000001|20000002| |25.00|0|NONE|PQ SIGNED RESEARCH BOUNTY
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD res1.pipe inbox/RESEARCHER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        "$ROOT_DIR/bin/test-v3-assert" PQ-FAIL
+
+        # Day 2: Sign with valid v1 leaf 0 -> MUST accept & publish master/merkle.g0002
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN "researcher-seed-v1" 01 0000 RESEARCHER inbox/RESEARCHER.txn inbox/RESEARCHER.sig >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-pq" VERIFY "$r1_root" inbox/RESEARCHER.txn inbox/RESEARCHER.sig >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+        "$ROOT_DIR/bin/test-v3-assert" PQ-POST
+
+        # Verify standalone Maxwell Merkle Sum inclusion + 0.00 solvency proof
+        local mst_root
+        mst_root="$(cut -d'|' -f6 master/merkle.g0002)"
+        "$ROOT_DIR/bin/ledgerbol-prove" PROVE 20000001 proof-res.txt 0002 >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-prove" VERIFY "$mst_root" proof-res.txt >/dev/null
+        # Tamper 1 cent in proof-res.txt -> MUST fail!
+        sed 's/PRF-LEAF|\([^|]*\)|\(.\)\([0-9]*\)\([0-9]\)|/PRF-LEAF|\1|\2\39|/' proof-res.txt > proof-bad.txt
+        if cmp -s proof-res.txt proof-bad.txt; then
+            sed 's/PRF-LEAF|\([^|]*\)|\(.\)\([0-9]*\)9|/PRF-LEAF|\1|\2\38|/' proof-res.txt > proof-bad.txt
+        fi
+        set +e
+        "$ROOT_DIR/bin/ledgerbol-prove" VERIFY "$mst_root" proof-bad.txt >/dev/null 2>&1
+        rc_mst=$?
+        set -e
+        if [ "$rc_mst" -eq 0 ]; then
+            echo "FAIL: ledgerbol-prove VERIFY failed to catch 1-cent tampered proof"
+            exit 1
+        fi
+        echo "PASS: ledgerbol-prove verified O(log N) inclusion+solvency and caught 1-cent lie (rc=$rc_mst)"
+
+        # Day 3: Rotate PQ key (ROT) using v1 leaf 1 (seq=2) -> resets seq to 0!
+        rm -f inbox/*
+        printf 'H|RESEARCHER|2|20261204|20000001\nD|ROT-RES-01|ROT|20000001|20000001| |0.00|1|NONE|%s\n' "$r2_root" > rot.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD rot.pipe inbox/RESEARCHER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN "researcher-seed-v1" 01 0001 RESEARCHER inbox/RESEARCHER.txn inbox/RESEARCHER.sig >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261204 >/dev/null
+        "$ROOT_DIR/bin/test-v3-assert" PQ-ROT
+
+        # Day 4: Submit fresh batch seq=1 signed with NEW v2 key leaf 0 -> MUST accept!
+        rm -f inbox/*
+        cat > res2.pipe <<'EOF'
+H|RESEARCHER|1|20261205|20000001
+D|PQ-XFR-002|XFR|20000001|20000002| |10.00|0|NONE|POST-ROTATION PQ TRANSFER
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD res2.pipe inbox/RESEARCHER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN "researcher-seed-v2" 01 0000 RESEARCHER inbox/RESEARCHER.txn inbox/RESEARCHER.sig >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261205 >/dev/null
+        "$ROOT_DIR/bin/test-v3-assert" PQ-ROT-POST
+
+        # Configure 2-of-3 M-of-N PQ operator quorum (OP1, OP2, OP3)
+        "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN "op1-quorum-secret" 01 op1.pub >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN "op2-quorum-secret" 01 op2.pub >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN "op3-quorum-secret" 01 op3.pub >/dev/null
+        {
+            echo "Q-HDR|02|03"
+            printf 'Q-KEY|%-12s|01|%s\n' "OP1" "$(cut -d'|' -f3 op1.pub)"
+            printf 'Q-KEY|%-12s|01|%s\n' "OP2" "$(cut -d'|' -f3 op2.pub)"
+            printf 'Q-KEY|%-12s|01|%s\n' "OP3" "$(cut -d'|' -f3 op3.pub)"
+        } > schedules/quorum.dat
+
+        # Day 5: Duplicate OP1+OP1 signatures on OPERATOR.txn -> MUST reject E041!
+        rm -f inbox/*
+        cat > opq.pipe <<'EOF'
+H|OPERATOR|1|20261206|12000000
+D|FRZ-ROG-01|FRZ|20000007|20000007| |0.00|0|NONE|QUORUM FREEZE ROGUE-BOT
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD opq.pipe inbox/OPERATOR.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN "op1-quorum-secret" 01 0000 OP1 inbox/OPERATOR.txn op1.sig >/dev/null
+        cat op1.sig op1.sig > inbox/OPERATOR.sig
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261206 >/dev/null
+        "$ROOT_DIR/bin/test-v3-assert" QUORUM-FAIL
+
+        # Day 6: Distinct OP1 + OP2 signatures -> 2-of-3 quorum PASSES and freezes ROGUE-BOT!
+        cp op1.sig inbox/OPERATOR.sig
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN "op2-quorum-secret" 01 0000 OP2 inbox/OPERATOR.txn inbox/OPERATOR.sig APPEND >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261207 >/dev/null
+        "$ROOT_DIR/bin/test-v3-assert" QUORUM-PASS
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        echo "PASS: Full PQ + ROT + 2-of-3 quorum chain verified genesis-to-tip"
+    )
+
+    # Air-gapped 2-bank HTLC atomic swap (bank-a <-> bank-b)
+    local preimage="atomic-swap-secret-2026"
+    local hashlock
+    hashlock="$(printf '%s' "$preimage" | sha256sum | awk '{print $1}')"
+
+    (
+        cd "$work/bank-a"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        printf 'H|RESEARCHER|1|20261202|20000001\nD|SWAP-HTLC-01|HLD|20000001|20000002| |100.00|20261207|HTLC|%s\n' "$hashlock" > a1.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD a1.pipe inbox/RESEARCHER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+    )
+
+    (
+        cd "$work/bank-b"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        printf 'H|CODER|1|20261202|20000002\nD|SWAP-HTLC-01|HLD|20000002|20000001| |100.00|20261205|HTLC|%s\n' "$hashlock" > b1.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD b1.pipe inbox/CODER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+
+        # Day 2 on Bank B: wrong preimage (E042) AND payer early cancel attempt (E022) MUST both fail!
+        rm -f inbox/*
+        cat > b2-res.pipe <<'EOF'
+H|RESEARCHER|1|20261203|20000001
+D|SWAP-HTLC-01|CAP|20000002|20000001| |100.00|0|NONE|wrong-preimage-guess
+EOF
+        cat > b2-cod.pipe <<'EOF'
+H|CODER|2|20261203|20000002
+D|SWAP-HTLC-01|REL|20000002|20000001| |100.00|0|NONE|ATTEMPT EARLY PAYER CANCEL
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD b2-res.pipe inbox/RESEARCHER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD b2-cod.pipe inbox/CODER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+        "$ROOT_DIR/bin/test-v3-assert" HTLC-BAD
+
+        # Day 3 on Bank B: RESEARCHER reveals true preimage and trustlessly captures $100.00!
+        rm -f inbox/*
+        printf 'H|RESEARCHER|2|20261204|20000001\nD|SWAP-HTLC-01|CAP|20000002|20000001| |100.00|0|NONE|%s\n' "$preimage" > b3-res.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD b3-res.pipe inbox/RESEARCHER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261204 >/dev/null
+        "$ROOT_DIR/bin/test-v3-assert" HTLC-BANKB
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+    )
+
+    # CODER reads the revealed preimage from Bank B's immutable journal and claims Bank A!
+    (
+        cd "$work/bank-a"
+        local revealed
+        revealed="$(grep -a -o 'atomic-swap-secret-2026' "../bank-b/master/journal.g0003" | head -n 1)"
+        if [ "$revealed" != "$preimage" ]; then
+            echo "FAIL: Preimage was not revealed in Bank B journal.g0003"
+            exit 1
+        fi
+        rm -f inbox/*
+        printf 'H|CODER|1|20261204|20000002\nD|SWAP-HTLC-01|CAP|20000001|20000002| |100.00|0|NONE|%s\n' "$revealed" > a2-cod.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD a2-cod.pipe inbox/CODER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261204 >/dev/null
+        "$ROOT_DIR/bin/test-v3-assert" HTLC-BANKA
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        echo "PASS: Air-gapped 2-bank HTLC atomic swap settled and verified across Bank A & Bank B"
+    )
+}
+
 run_tests() {
     test_audit_planted
     run_phosphor_test
-    for bin_test in bin/test-math bin/test-rounding-drift bin/test-sha256 bin/test-negzero; do
+    for bin_test in bin/test-math bin/test-rounding-drift bin/test-sha256 bin/test-negzero bin/test-merkle bin/test-conformance bin/test-pq; do
         if [ -x "$bin_test" ]; then
             echo "=== Running ${bin_test} ==="
             "./${bin_test}"
@@ -458,6 +632,7 @@ run_tests() {
     run_batch_tests
     run_security_tests
     run_v2_tests
+    run_v3_pq_htlc_tests
     run_sim_7day
     run_sim_30day
 }
@@ -471,4 +646,7 @@ build_tests
 if [ "${1:-}" = "test" ]; then
     run_tests
     echo "=== ALL CHECKS PASSED ==="
+elif [ "${1:-}" = "test-v3" ]; then
+    run_v3_pq_htlc_tests
+    echo "=== V3 CHECKS PASSED ==="
 fi

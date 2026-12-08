@@ -99,3 +99,45 @@ ledgerbol is built in disciplined, verifiable **waves**. Every wave ships workin
 - 30-day continuous nightly close + month-end P&L close (`g0000`..`g0031`), all 32 generations independently replayed and proved by `ledgerbol-verify`.
 
 **Exit:** All 37 COBOL files compile with zero warnings, 547+ statements pass all 7 auditor rules, all unit/security/v2/7-day/30-day tests pass locally and in CI, and `v2.0.0` is released.
+
+## Wave 10: Canonical protocol specification and research CYA (complete)
+
+- `DISCLAIMER.md`: explicit non-financial, non-monetary research notice, no-advice boundary, and experimental pure-COBOL cryptography notice (not FIPS-validated or side-channel hardened).
+- `SPEC.md`: canonical v3.0 implementation-independent protocol specification covering the deterministic state transition function, exact decimal rules, `L-LMS-SHA256`, `MST-SHA256`, HTLC atomic swaps, M-of-N quorum governance, and reason codes `E040`-`E043`.
+- Updated `PRINCIPLES.md` for the air-gapped, post-quantum verifiable batch settlement framework.
+
+**Exit:** Protocol specification and disclaimers are complete and aligned with implementation.
+
+## Wave 11: 100% pure-COBOL post-quantum `L-LMS-SHA256` signatures (complete)
+
+- `src/lib/sha256.cob`: optimized bitwise nibble lookup tables (`COMP-5`) for high-throughput pure-COBOL hashing.
+- `src/lib/pq-lms.cob`: stateful Merkle hash-based signature scheme modeled on NIST SP 800-208 / RFC 8554 (`w=4`, 133 Winternitz chains, height `h=1..10`), supporting `K` (Keygen), `S` (Sign), and `V` (Verify).
+- `src/ledgerbol-pq.cob`: standalone CLI (`KEYGEN`, `SIGN [APPEND]`, `VERIFY`).
+- `test/test-pq.cob`: 9/9 unit tests covering keygen, multi-leaf sign/verify, and forgery rejection across message, WOTS chain, auth path, leaf index, and root tampering.
+
+**Exit:** `test-pq` passes 9/9 with zero warnings and passes all 7 auditor rules.
+
+## Wave 12: Maxwell Signed-Balance Merkle Sum Trees (`MST-SHA256`) (complete)
+
+- `src/lib/merkle-sum.cob`: binary SHA-256 sum tree committing every account balance and proving global `0.00` trial balance at the root, with `O(log N)` inclusion-and-solvency proofs.
+- `src/ledgerbol-prove.cob`: standalone CLI (`ROOT`, `PROVE`, `VERIFY`) for publishing roots and verifying light solvency proofs.
+- `test/test-merkle.cob`: 8/8 unit tests verifying balanced tree builds, all leaf proofs, 1-cent balance lie detection, sibling tamper detection, and insolvent root rejection.
+
+**Exit:** `test-merkle` passes 8/8 and `ledgerbol-prove VERIFY` catches 1-cent tampered proofs.
+
+## Wave 13: Batch PQ auth, M-of-N quorum, `ROT`, HTLC atomic swaps & Merkle verification (complete)
+
+- `src/ledgerbol-batch.cob`: integrated optional per-agent PQ key enforcement (`schedules/pq-keys.dat`, monotonic leaf binding `SIG-LEAF-IDX == seq - 1`, `E040`), `ROT` key rotation (`E043`), M-of-N PQ operator quorum (`schedules/quorum.dat`, duplicate-signer replay protection, `E041`), HTLC hash-locked escrows (`master/htlc.gNNNN`, SHA-256 preimage capture `E042`, early-cancel protection `E022`), and automatic `master/merkle.gNNNN` + advice `MERKLE-SUM-ROOT` publishing.
+- `src/ledgerbol-close.cob`: carries forward `master/htlc.gNNNN` across period-end closes and publishes post-closing `master/merkle.gNNNN`.
+- `src/ledgerbol-verify.cob`: independently recomputes and verifies `master/merkle.gNNNN` on every generation during genesis-to-tip replay.
+- `test/test-v3-assert.cob` & `build.sh`: end-to-end verification of PQ `E040` rejection, valid signed posting, `ledgerbol-prove` tamper detection, `ROT`, 2-of-3 quorum with duplicate replay rejection, and a full air-gapped 2-bank HTLC atomic swap across two independent clearinghouses.
+
+**Exit:** Full v3.0 PQ/quorum/Merkle/HTLC integration suite passes cleanly.
+
+## Wave 14: Canonical conformance vectors, 3270 Merkle view, security audit & v3.0.0 release (complete)
+
+- `vectors/conformance-v3.dat` & `test/test-conformance.cob`: canonical `SPEC.md` test vectors (FIPS 180-4 SHA-256, `L-LMS-SHA256`, `MST-SHA256`, exact decimal math), independently cross-verified bit-for-bit against Python `hashlib.sha256`.
+- `src/ledgerbol-inquiry.cob`: live `MERKLE SUM ROOT` display on Screen `T` (Trial Balance) and `E040`-`E043` reference on Screen `H`.
+- Full security hardening pass (strict 64-hex validation, signature/proof truncation checks, buffer clearing, HTLC early-cancel lock, period-end HTLC continuity).
+
+**Exit:** All 45 COBOL files compile with zero warnings, 740+ statements pass all 7 auditor rules, full test suite passes locally and in CI, and `v3.0.0` is released.

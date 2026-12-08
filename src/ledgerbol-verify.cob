@@ -27,6 +27,9 @@ FILE-CONTROL.
     SELECT SUM-FILE ASSIGN TO WS-SUM-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
+    SELECT MERK-FILE ASSIGN TO WS-MERK-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
 
 DATA DIVISION.
 FILE SECTION.
@@ -44,6 +47,9 @@ FD  HOLD-FILE.
 
 FD  SUM-FILE.
 COPY "summary-rec.cpy".
+
+FD  MERK-FILE.
+01  FD-MERK-REC               PIC X(160).
 
 WORKING-STORAGE SECTION.
 COPY "jrn-rec.cpy".
@@ -65,6 +71,26 @@ COPY "hold-rec.cpy".
 01  WS-JRN-PATH               PIC X(64) VALUE SPACES.
 01  WS-HOLD-PATH              PIC X(64) VALUE SPACES.
 01  WS-SUM-PATH               PIC X(64) VALUE SPACES.
+01  WS-MERK-PATH              PIC X(64) VALUE SPACES.
+
+01  WS-MST-OP                 PIC X(1) VALUE "B".
+01  WS-MST-TGT                PIC 9(4) COMP-5 VALUE 1.
+01  WS-MST-CNT                PIC 9(4) COMP-5 VALUE 0.
+01  WS-MST-LEAVES.
+    05 WS-MST-LEAF OCCURS 256 TIMES.
+       10 WML-ACCT-ID         PIC 9(8).
+       10 WML-AGENT-ID        PIC X(12).
+       10 WML-STATUS          PIC X(1).
+       10 WML-MNY-BAL         PIC S9(13)V99 COMP-3.
+01  WS-MST-DEPTH              PIC 9(2) COMP-5 VALUE 0.
+01  WS-MST-ROOT               PIC X(64) VALUE SPACES.
+01  WS-MST-MNY-SUM            PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-MST-PROOF-DUMMY.
+    05 WS-MST-P-STEP OCCURS 8 TIMES.
+       10 WMP-DIR             PIC X(1).
+       10 WMP-HASH            PIC X(64).
+       10 WMP-MNY-SUM         PIC S9(13)V99 COMP-3.
+01  WS-MST-STAT               PIC 9 VALUE 0.
 
 01  WS-SHA-MODE               PIC X(1) VALUE "F".
 01  WS-SHA-DATA               PIC X(4096) VALUE SPACES.
@@ -285,6 +311,12 @@ VERIFY-GENERATION.
             AT END MOVE 1 TO WS-EOF
             NOT AT END
                 ADD 1 TO WS-I
+                IF WS-I <= 256
+                    MOVE MAST-ACCT-ID  TO WML-ACCT-ID(WS-I)
+                    MOVE MAST-AGENT-ID TO WML-AGENT-ID(WS-I)
+                    MOVE MAST-STATUS   TO WML-STATUS(WS-I)
+                    MOVE MAST-BALANCE  TO WML-MNY-BAL(WS-I)
+                END-IF
                 *> If master.gNNNN has a newly opened account with 0 journal legs,
                 *> register it at 0.00 opening balance and assert MAST-BALANCE = 0.00!
                 IF WS-I > WS-ACCT-CNT OR MAST-ACCT-ID < VA-ACCT-ID(WS-I)
@@ -373,6 +405,35 @@ VERIFY-GENERATION.
         DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Chain seal mismatch"
         MOVE 0 TO WS-GEN-OK
         ADD 1 TO WS-FAILS
+    END-IF
+
+    *> Independently verify Maxwell Merkle Sum Root if master/merkle.gNNNN exists
+    MOVE SPACES TO WS-MERK-PATH
+    STRING "master/merkle.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MERK-PATH
+    OPEN INPUT MERK-FILE
+    IF WS-FSTAT = "00"
+        READ MERK-FILE
+            AT END
+                DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Empty merkle file"
+                MOVE 0 TO WS-GEN-OK
+                ADD 1 TO WS-FAILS
+            NOT AT END
+                MOVE WS-I TO WS-MST-CNT
+                MOVE "B"  TO WS-MST-OP
+                MOVE 1    TO WS-MST-TGT
+                CALL "MERKLE-SUM" USING WS-MST-OP WS-MST-CNT WS-MST-TGT
+                                        WS-MST-LEAVES WS-MST-DEPTH WS-MST-ROOT
+                                        WS-MST-MNY-SUM WS-MST-PROOF-DUMMY
+                                        WS-MST-STAT
+                IF WS-MST-STAT NOT = 0 OR WS-MST-MNY-SUM NOT = 0
+                    OR FD-MERK-REC(1:9) NOT = "MST-ROOT|"
+                    OR FD-MERK-REC(40:64) NOT = WS-MST-ROOT
+                    DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Merkle Sum Root mismatch"
+                    MOVE 0 TO WS-GEN-OK
+                    ADD 1 TO WS-FAILS
+                END-IF
+        END-READ
+        CLOSE MERK-FILE
     END-IF
 
     IF WS-GEN-OK = 1
