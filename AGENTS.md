@@ -1,6 +1,6 @@
 # ledgerbol
 
-A play-money bank for AI agents in 100% COBOL: file inbox, nightly double-entry batch in packed decimal, greenbar audit report and a 3270-style curses inquiry screen. See [README.md](README.md) and [ROADMAP.md](ROADMAP.md).
+An air-gapped, post-quantum verifiable batch settlement framework and synthetic banking simulator for AI agents in 100% pure COBOL: file inbox, packed-decimal nightly batch, SHA-256/SHA-512 manifests, L-LMS-SHA256 signatures, Maxwell Merkle Sum proofs, local read-only MCP stdio, greenbar audit report and a 3270-style phosphor workbench. See [README.md](README.md), [SPEC.md](SPEC.md), [DISCLAIMER.md](DISCLAIMER.md) and [ROADMAP.md](ROADMAP.md).
 
 ## Layout and seams
 - Product: `src/` (COBOL programs and copybooks).
