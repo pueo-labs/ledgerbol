@@ -1,0 +1,29 @@
+# GnuCOBOL build output
+/bin/
+/build/
+*.o
+*.so
+*.dll
+*.dylib
+*.exe
+*.c.l*.h
+*.c.h
+*.i
+*.lst
+
+# Runtime data is never committed
+/inbox/
+/master/
+/reports/
+/archive/
+
+# Scratch
+/.agents/
+*.log
+*.tmp
+
+# Editors and OS
+.DS_Store
+.vscode/
+.idea/
+*.swp
