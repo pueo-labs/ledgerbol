@@ -10,5 +10,6 @@ Read this notice before running, extending or referencing ledgerbol:
 4. **Experimental cryptography notice.** ledgerbol implements FIPS 180-4 SHA-256, hash-based post-quantum signatures (WOTS/LMS-style `L-LMS-SHA256`), Maxwell-style Merkle Sum Trees and Hash Time-Locked Escrows (HTLCs) in pure ISO COBOL for maximum transparency, determinism and educational/research auditability. These implementations:
    - are **not** FIPS 140-3 validated or independently security-audited cryptographic modules;
    - are **not** hardened against local side-channel attacks (timing, power, cache or memory remanence);
-   - must **not** be used to custody real funds, real assets or production secrets without independent cryptographic review and hardware isolation.
+   - must **not** be used to custody real funds or assets or to protect production secrets. An independent review or hardware isolation alone is not authorization to change the research scope.
 5. **No warranty.** Provided strictly "AS IS", without warranty of any kind, express or implied, under the terms of the [Apache License 2.0](LICENSE).
+6. **Interop and examples are not services.** Skill, MCP, A2A, crypto-style settlement and reporting examples are for synthetic data. Do not provide real credentials, bank records, wallets or access to live rails. The default ledger is offline. A passing test, simulated review, standards reference or benchmark does not imply endorsement, compliance, certification or suitability for deployment.
