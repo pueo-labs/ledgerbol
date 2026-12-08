@@ -23,3 +23,30 @@ All ledgerbol CLI programs are 100% pure ISO COBOL, parse arguments via `ARGUMEN
 - **Close Cockpit (`M`) & Exception Cockpit (`X`):** displays generation, business date, honest evidence state (`VERIFIED-MANIFEST` vs `UNVERIFIED-NO-MANIFEST`), explicit `SYNTHETIC-ONLY READ-ONLY SNAPSHOT` indicator, and plain-English explanations before raw reject codes.
 - **Plain Shift Receipt (`Y`):** exports zero-ANSI plain text to `reports/shift-receipt.gNNNN.txt`.
 - **Three Palettes (`C` / `F2`):** cycles Phosphor Green (`G`), Amber (`A`), and Monochrome High-Contrast (`B`) with zero color-only meaning.
+
+## Full Core Binary Reference
+
+```sh
+./build.sh                                                          # audit 7 COBOL rules, build all binaries
+./build.sh test                                                     # run full unit, PQ, SHA-512, MCP, lab, UX, 7d & 30d suite
+./bin/ledgerbol                                                     # safe front-door help (no side effects)
+./bin/ledgerbol status --workspace ./bank --json                    # read-only close cockpit summary in strict JSON
+./bin/ledgerbol receipt --workspace ./bank --out receipt.json --json
+./bin/ledgerbol explain E044                                        # plain-English reason code lookup
+./bin/ledgerbol-init 20261201                                       # initialize genesis master.g0000 and schedules
+./bin/ledgerbol-pq KEYGEN-SAFE seed.txt key.state 02 agent.pub      # durable file-backed PQ keygen (no argv secrets)
+./bin/ledgerbol-inbox BUILD a.pipe inbox/RESEARCHER.txn             # package 128-byte inbox with control totals
+./bin/ledgerbol-inbox CHECK inbox/RESEARCHER.txn                    # pre-flight check trailer totals
+./bin/ledgerbol-batch 20261202 DRY-RUN --out-dir ./preview          # isolated read-only preview (master/ untouched)
+./bin/ledgerbol-batch 20261202                                      # commit next generation (single-writer locked)
+./bin/ledgerbol-prove PROVE 20000001 proof.txt                      # emit O(log N) Maxwell solvency proof
+./bin/ledgerbol-prove VERIFY <mst-root> proof.txt                   # independently verify inclusion + 0.00 solvency
+./bin/ledgerbol-close 20261230                                      # period-end P&L close + 132-col income statement
+./bin/ledgerbol-report                                              # generate 132-column greenbar audit report
+./bin/ledgerbol-export                                              # export RFC-4180 accounts.csv and journal.csv
+./bin/ledgerbol-verify --checkpoint ext.chk                         # genesis-to-tip replay + manifest + checkpoint check
+./bin/ledgerbol-reconcile node-a SYN-USD node-b SYN-JOULE SWAP1 --json
+./bin/ledgerbol-mcp --snapshot ./bank --principal RESEARCHER        # local read-only MCP 2026-07-28 stdio server
+./bin/ledgerbol-lab LOAN-CREATION BASE                              # auditable money-mechanics lab
+./bin/ledgerbol-inquiry                                             # 80x24 3270-style green/amber/mono workbench
+```
