@@ -97,6 +97,7 @@ WORKING-STORAGE SECTION.
 
 01  WS-HEX-IN                 PIC X(64) VALUE SPACES.
 01  WS-HEX-I                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-IN-MASTER              PIC 9(4) COMP-5 VALUE 0.
 01  WS-HEX-BAD                PIC 9(4) COMP-5 VALUE 0.
 
 PROCEDURE DIVISION.
@@ -434,11 +435,22 @@ EMIT-RECEIPT.
         *> Replace an earlier receipt or create a file, but nothing else: the
         *> path could name a sealed ledger file
         MOVE SPACES TO FD-OUT-REC
-        OPEN INPUT OUT-FILE
+        MOVE 0 TO WS-IN-MASTER
+        INSPECT WS-OUT-PATH TALLYING WS-IN-MASTER FOR ALL "master/"
+        IF WS-OUT-PATH(1:5) = "/dev/"
+            *> A device such as /dev/stdout: never read from it
+            MOVE "35" TO WS-FSTAT
+        ELSE
+            OPEN INPUT OUT-FILE
+        END-IF
         IF WS-FSTAT NOT = "35"
             IF WS-FSTAT = "00"
                 READ OUT-FILE
-                    AT END CONTINUE
+                    AT END
+                        *> An empty file is free to use, unless a close sealed it
+                        IF WS-IN-MASTER = 0
+                            MOVE "LEDGERBOL REPRODUCIBLE SHIFT R" TO FD-OUT-REC
+                        END-IF
                 END-READ
                 CLOSE OUT-FILE
             END-IF

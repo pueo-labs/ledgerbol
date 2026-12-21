@@ -196,6 +196,13 @@ DO-ROOT.
             EXIT PARAGRAPH
         END-IF
     ELSE
+        *> A root in the middle of an older history would leave a gap after it
+        IF WS-GEN NOT = CTRL-GEN-NUM
+            DISPLAY "NOT PUBLISHED: g" WS-GEN-STR " is not the latest generation. Root computed only:"
+            DISPLAY "  MST-RTV2: " WS-ROOT-HASH
+            MOVE 0 TO RETURN-CODE
+            EXIT PARAGRAPH
+        END-IF
         OPEN OUTPUT MERK-FILE
         IF WS-FSTAT = "00"
             WRITE MERK-REC FROM WS-ROOT-REC
@@ -293,7 +300,14 @@ DO-PROVE.
         EXIT PARAGRAPH
     END-IF
 
-    *> Only a new file is written, so no path can reach a sealed ledger file
+    *> Only a new file outside master/ is written
+    MOVE 0 TO WS-LINES
+    INSPECT WS-PROOF-PATH TALLYING WS-LINES FOR ALL "master/"
+    IF WS-LINES > 0
+        DISPLAY "PROVE ERROR: proofs are not written into master/"
+        MOVE 1 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
     OPEN INPUT PROOF-FILE
     IF WS-FSTAT NOT = "35"
         IF WS-FSTAT(1:1) = "0" CLOSE PROOF-FILE END-IF

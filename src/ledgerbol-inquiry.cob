@@ -469,6 +469,10 @@ LOAD-ALL-STATE.
         END-PERFORM
         CLOSE MAST-FILE
     END-IF
+    *> A sum over fewer rows than the close committed is not a trial balance
+    IF WS-ACCT-CNT NOT = CTRL-ACCT-COUNT
+        MOVE 1 TO WS-CUT WS-ACCT-CUT
+    END-IF
 
     *> Load journal history across generations g0001..gNNNN
     MOVE 0 TO WS-JRN-CNT

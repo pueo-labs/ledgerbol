@@ -1599,6 +1599,18 @@ for args, want in ((["PROVE", "20000001", "master/merkle.g0001"], 1), (["PROVE",
 rc, out = run("base", "ledgerbol", "receipt", "--out", "master/master.g0001"); check(rc == 4, "receipt over a sealed file", f"rc={rc} {out}")
 for _ in range(2):
     rc, out = run("base", "ledgerbol", "receipt", "--out", "r.json", "--json"); check(rc == 0, "receipt replaces a receipt", out)
+wr(os.path.join(work, "base", "blank.json"), b"")
+rc, out = run("base", "ledgerbol", "receipt", "--out", "blank.json", "--json"); check(rc == 0, "receipt into an empty file", out)
+rc, out = run("base", "ledgerbol", "receipt", "--out", "/dev/null"); check(rc == 0, "receipt to a device", out)
+rc, out = run("base", "ledgerbol", "receipt", "--out", "master/htlc.g0001"); check(rc == 4, "receipt over an empty sealed file", out)
+rc, out = run("base", "ledgerbol-prove", "PROVE", "20000001", "master/merkle.g0000"); check(rc == 1, "proof inside master/", out)
+clone("early"); run("early", "ledgerbol-batch", "20261203")
+for g in "12":
+    for k in ("merkle", "manifest"): os.remove(art("early", k)[:-1] + g)
+rc, out = run("early", "ledgerbol-prove", "ROOT", "0001"); check(rc == 0 and "NOT PUBLISHED" in out and not os.path.exists(art("early", "merkle")), "no root inside an old history", out)
+rc, out = run("early", "ledgerbol-verify"); check(rc == 0, "history from before manifests", out)
+rc, out = run("early", "ledgerbol-prove", "ROOT"); check(rc == 0, "root for the latest generation", out)
+rc, out = run("early", "ledgerbol-verify"); check(rc == 0, "old history with a root at the tip", out)
 check(tree("base") == before, "proof and receipt tools leave master/ unchanged")
 clone("extra-root"); wr(art("extra-root", "merkle"), rd(art("extra-root", "merkle")) + b"extra\n")
 clone("head-root"); patch(art("head-root", "merkle"), 9, b"0009")
@@ -1618,7 +1630,7 @@ hostile = {
 for name, lines in hostile.items():
     wr(os.path.join(work, "acct256", "bad.txt"), "".join(l + "\n" for l in lines).encode())
     rc, out = run("acct256", "ledgerbol-prove", "VERIFY", root("acct256"), "bad.txt"); check(rc == 1, "proof file with " + name, f"rc={rc} {out}")
-if not bad: print(f"PASS: proofs at all depths of a full 256-account ledger, {len(hostile)} malformed proof files refused, sealed files never written")
+if not bad: print(f"PASS: proofs across a full 256-account ledger, {len(hostile)} malformed proof files refused, sealed files never written")
 
 # 1d. A trial balance that could not be read is null, never 0.00
 clone("m-empty"); wr(art("m-empty", "master"), b"")
@@ -1727,13 +1739,15 @@ def cockpit(d):
     os.close(mfd)
     path = os.path.join(work, d, "reports", "shift-receipt.g0001.txt")
     return rc, screen, open(path, encoding="utf-8").read() if os.path.exists(path) else ""
-names = ["same", "acct256", "no-rej", "no-sum", "rej129", "acct257"]
-with ThreadPoolExecutor(6) as pool: seen = dict(zip(names, pool.map(cockpit, names)))
+clone("half"); wr(art("half", "master"), rd(art("half", "master"))[:1150])
+names = ["same", "half", "acct256", "no-rej", "no-sum", "rej129", "acct257"]
+with ThreadPoolExecutor(7) as pool: seen = dict(zip(names, pool.map(cockpit, names)))
 def row(d): return next((l for l in seen[d][2].splitlines() if l.startswith("EXCEPTIONS")), "")
 for d in names: check(seen[d][0] == 0, f"cockpit {d} exits cleanly", f"rc={seen[d][0]} {seen[d][1][-300:]!r}")
 check("UNKNOWN" in row("no-rej"), "cockpit missing rejects", row("no-rej"))
 check("129 (PARTIAL" in row("rej129"), "cockpit 129 rejects", row("rej129"))
 check("UNVERIFIED" in row("no-sum"), "cockpit missing summary", row("no-sum"))
+check(b"TB:UNKNOWN" in seen["half"][1] and b"PARTIAL VIEW" in seen["half"][1], "cockpit half a master", seen["half"][1][-300:])
 check("UNVERIFIED" in row("acct257"), "cockpit 257 accounts", row("acct257"))
 check(b"PARTIAL VIEW" in seen["acct257"][1] and b"TB:UNKNOWN" in seen["acct257"][1], "cockpit 257 accounts screen", seen["acct257"][1][-400:])
 check(": 0 (source" in row("acct256"), "cockpit verified zero", row("acct256"))
