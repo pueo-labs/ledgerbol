@@ -106,6 +106,12 @@ LOAD-MASTER-FOR-GEN.
         STOP RUN
     END-IF
     READ CTRL-FILE
+        AT END
+            DISPLAY "PROVE ERROR: Empty master/control.dat"
+            CLOSE CTRL-FILE
+            MOVE 1 TO RETURN-CODE
+            STOP RUN
+    END-READ
     CLOSE CTRL-FILE
     MOVE CTRL-GEN-NUM TO WS-GEN
 
@@ -128,13 +134,17 @@ LOAD-MASTER-FOR-GEN.
         READ MAST-FILE
             AT END MOVE 1 TO WS-EOF
             NOT AT END
-                IF WS-LEAF-CNT < 256
-                    ADD 1 TO WS-LEAF-CNT
-                    MOVE MAST-ACCT-ID  TO WL-ACCT-ID(WS-LEAF-CNT)
-                    MOVE MAST-AGENT-ID TO WL-AGENT-ID(WS-LEAF-CNT)
-                    MOVE MAST-STATUS   TO WL-STATUS(WS-LEAF-CNT)
-                    MOVE MAST-BALANCE  TO WL-MNY-BAL(WS-LEAF-CNT)
+                IF WS-LEAF-CNT >= 256
+                    DISPLAY "PROVE ERROR: Master exceeds 256-account Merkle cap"
+                    CLOSE MAST-FILE
+                    MOVE 1 TO RETURN-CODE
+                    STOP RUN
                 END-IF
+                ADD 1 TO WS-LEAF-CNT
+                MOVE MAST-ACCT-ID  TO WL-ACCT-ID(WS-LEAF-CNT)
+                MOVE MAST-AGENT-ID TO WL-AGENT-ID(WS-LEAF-CNT)
+                MOVE MAST-STATUS   TO WL-STATUS(WS-LEAF-CNT)
+                MOVE MAST-BALANCE  TO WL-MNY-BAL(WS-LEAF-CNT)
         END-READ
     END-PERFORM
     CLOSE MAST-FILE

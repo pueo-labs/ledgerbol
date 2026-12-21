@@ -74,6 +74,12 @@ MAIN-PARA.
         STOP RUN
     END-IF
     READ CTRL-FILE
+        AT END
+            DISPLAY "EXPORT ERROR: Empty master/control.dat"
+            CLOSE CTRL-FILE
+            MOVE 1 TO RETURN-CODE
+            STOP RUN
+    END-READ
     CLOSE CTRL-FILE
 
     MOVE CTRL-GEN-NUM TO WS-TIP-GEN WS-GEN-STR
@@ -89,6 +95,11 @@ MAIN-PARA.
 
 EXPORT-ACCOUNTS.
     OPEN INPUT MAST-FILE
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "EXPORT ERROR: Cannot open " FUNCTION TRIM(WS-MAST-PATH)
+        MOVE 1 TO RETURN-CODE
+        STOP RUN
+    END-IF
     OPEN OUTPUT ACCT-CSV-FILE
     MOVE "acct_id,agent_id,acct_name,class,tier,status,gl_balance,credit_limit,daily_limit,txn_limit,hitl_limit,available_funds,last_seq,post_count"
         TO FD-ACCT-CSV-REC
