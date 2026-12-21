@@ -244,6 +244,7 @@ Screens:
 | `ledgerbol-report` | `src/ledgerbol-report.cob` | 132-column greenbar audit report generator |
 | `ledgerbol-export` | `src/ledgerbol-export.cob` | RFC-4180 CSV exporter (`accounts.csv`, `journal.csv`) |
 | `ledgerbol-verify` | `src/ledgerbol-verify.cob` | Genesis-to-tip chain and invariant replay verifier |
+| `ledgerbol-recover` | `src/ledgerbol-recover.cob` | Finishes or rolls back an interrupted close ([recovery.md](recovery.md)) |
 | `ledgerbol-inquiry` | `src/ledgerbol-inquiry.cob` | 3270-style phosphor green/amber inquiry terminal (9 screens) |
 | `ledgerbol` | `src/ledgerbol.cob` | Safe front-door CLI (`status`, `receipt`, `explain`) |
 | `ledgerbol-mcp` | `src/ledgerbol-mcp.cob` | Local read-only MCP stdio server |
@@ -253,6 +254,8 @@ Screens:
 | `ledgerbol-lab` | `src/ledgerbol-lab.cob` | Money-mechanics experiments |
 | `sha512`, `sha3-512` | `src/lib/sha512.cob`, `src/lib/sha3-512.cob` | FIPS 180-4 SHA-512 and FIPS 202 SHA3-512 subprograms |
 | `file-block` | `src/lib/file-block.cob` | 4,096-byte block reader with a proven final length, used by all three file hashes |
+| `file-proof` | `src/lib/file-proof.cob` | Syncs an output file and compares it with what was written |
+| `commit-control` | `src/lib/commit-control.cob` | The one commit path for `control.dat`, by way of `control.next` |
 | `pq-lms` | `src/lib/pq-lms.cob` | `L-LMS-SHA256` signature subprogram |
 | `merkle-sum` | `src/lib/merkle-sum.cob` | Signed-balance Merkle Sum Tree subprogram |
 | `snap-check` | `src/lib/snap-check.cob` | Evidence state of one committed generation, shared by the CLI, MCP server and cockpit |

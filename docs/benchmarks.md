@@ -20,7 +20,7 @@ Synthetic closes on one host. These numbers are not cross-ledger throughput and 
 |---|---|
 | Date and revision | 2026-12-21, commit `ff9e889`; baseline commit `8f53db4` where named |
 | Host | AMD Ryzen 9 5950X, 32 logical cores, Ubuntu 26.04 container on WSL2, GnuCOBOL 3.2.0 |
-| Storage | Container overlay filesystem, page cache warm, no fsync. Cold storage was not measured |
+| Storage | Container overlay filesystem, page cache warm, no fsync (closes sync their files only since Wave 26, after these runs). Cold storage was not measured |
 | Clock | Wall time from bash `EPOCHREALTIME` (1 ms, not monotonic). Phase times from COBOL `CURRENT-DATE` in 10 ms steps, so `0` means under one step |
 | Load | 0% of host CPU busy before each suite of the `ff9e889` runs. The baseline run did not record this |
 | Repetitions | 5 per arm; tables show median (min to max). Spread is wide, so small differences mean nothing |
