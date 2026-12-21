@@ -237,6 +237,16 @@ COPY "sched-rec.cpy".
 01  WS-INB-STAT               PIC XX VALUE SPACES.
 01  WS-EOF                    PIC 9 VALUE 0.
 01  WS-ABORT-FLAG             PIC 9 VALUE 0.
+01  WS-CALC-OVER              PIC 9 VALUE 0.
+01  WS-REV-REFUSE             PIC 9 VALUE 0.
+01  WS-OPEN-NOW               PIC 9(4) COMP-5 VALUE 0.
+01  WS-DROP-IDX               PIC 9(4) COMP-5 VALUE 0.
+01  WS-DROP-ID                PIC X(12) VALUE SPACES.
+01  WS-PAYER-OWNER            PIC X(12) VALUE SPACES.
+*> A projection too large to hold is above every limit, so it takes this value
+*> and the ordinary limit check refuses the one transaction. Only totals that
+*> already passed those checks may stop the batch.
+01  WS-MNY-TOP                PIC S9(13)V99 COMP-3 VALUE 9999999999999.99.
 
 *> Command line and generation paths
 01  WS-CMD-LINE               PIC X(128) VALUE SPACES.
@@ -1355,7 +1365,7 @@ PROCESS-ONE-INBOX.
     ADD 1 TO WS-FILES-FOUND
     MOVE 0 TO WS-EOF WS-FILE-BAD WS-HDR-SEEN WS-TRL-SEEN
     MOVE 0 TO WS-FILE-SEQ WS-FILE-REC-NO WS-STG-CNT
-    MOVE 0 TO WS-CALC-CNT WS-MNY-CALC-AMT WS-CALC-HASH
+    MOVE 0 TO WS-CALC-CNT WS-MNY-CALC-AMT WS-CALC-HASH WS-CALC-OVER
 
     PERFORM UNTIL WS-EOF = 1
         READ INBOX-FILE INTO INBOX-REC
@@ -1470,6 +1480,7 @@ STAGE-INBOX-LINE.
             ADD 1 TO WS-RECS-READ
             IF WS-TRL-SEEN = 1
                 MOVE 1 TO WS-FILE-BAD
+                ADD 1 TO WS-RECS-REJECTED
                 MOVE "E004" TO WS-REJ-CODE-W
                 MOVE DTL-TXN-REF TO WS-REJ-REF-W
                 MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
@@ -1482,6 +1493,7 @@ STAGE-INBOX-LINE.
                 OR DTL-AMOUNT IS NOT NUMERIC
                 OR DTL-EXPIRY-DATE IS NOT NUMERIC
                 MOVE 1 TO WS-FILE-BAD
+                ADD 1 TO WS-RECS-REJECTED
                 MOVE "E008" TO WS-REJ-CODE-W
                 MOVE DTL-TXN-REF TO WS-REJ-REF-W
                 MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
@@ -1492,7 +1504,7 @@ STAGE-INBOX-LINE.
             ADD 1 TO WS-CALC-CNT
             ADD DTL-AMOUNT TO WS-MNY-CALC-AMT
                 ON SIZE ERROR
-                    MOVE 1 TO WS-ABORT-FLAG
+                    MOVE 1 TO WS-CALC-OVER
             END-ADD
             ADD DTL-DR-ACCT TO WS-CALC-HASH
             ADD DTL-CR-ACCT TO WS-CALC-HASH
@@ -1541,7 +1553,7 @@ STAGE-INBOX-LINE.
                     MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
                     MOVE "Trailer detail count mismatch (entire file rejected)" TO WS-REJ-DTL-W
                     PERFORM RECORD-REJECT
-                WHEN WS-TRL-MNY-AMT NOT = WS-MNY-CALC-AMT
+                WHEN WS-CALC-OVER = 1 OR WS-TRL-MNY-AMT NOT = WS-MNY-CALC-AMT
                     MOVE 1 TO WS-FILE-BAD
                     MOVE "E006" TO WS-REJ-CODE-W
                     MOVE "TRAILER" TO WS-REJ-REF-W
@@ -1633,25 +1645,16 @@ HANDLE-XFR.
         PERFORM REJECT-CURR-E010
         EXIT PARAGRAPH
     END-IF
-    IF WA-STATUS(WS-DR-IDX) NOT = "A"
+    *> Only holds may move escrow, or INV-5 would stop every agent's night
+    IF WSG-DR-ACCT(WS-I) = 29000000 OR WSG-CR-ACCT(WS-I) = 29000000
         ADD 1 TO WS-RECS-REJECTED
-        MOVE "E011" TO WS-REJ-CODE-W
+        MOVE "E013" TO WS-REJ-CODE-W
         MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
         MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
-        MOVE "Debit account no longer active for HITL approval" TO WS-REJ-DTL-W
+        MOVE "Escrow account 29000000 accepts no direct entries" TO WS-REJ-DTL-W
         PERFORM RECORD-REJECT
         EXIT PARAGRAPH
     END-IF
-    IF WA-STATUS(WS-CR-IDX) NOT = "A" AND WA-STATUS(WS-CR-IDX) NOT = "F"
-        ADD 1 TO WS-RECS-REJECTED
-        MOVE "E012" TO WS-REJ-CODE-W
-        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
-        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
-        MOVE "Credit account suspended or closed for HITL approval" TO WS-REJ-DTL-W
-        PERFORM RECORD-REJECT
-        EXIT PARAGRAPH
-    END-IF
-
     IF WA-STATUS(WS-DR-IDX) = "F"
         ADD 1 TO WS-RECS-REJECTED
         MOVE "E011" TO WS-REJ-CODE-W
@@ -1696,7 +1699,7 @@ HANDLE-XFR.
     END-IF
 
     ADD WA-MNY-DAILY-DEBIT(WS-DR-IDX) WSG-MNY-AMT(WS-I) GIVING WS-MNY-PROJ-DAILY
-        ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+        ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-DAILY
     END-ADD
     IF WS-CUR-AGENT NOT = "OPERATOR"
         AND WA-MNY-DAILY-LIMIT(WS-DR-IDX) > 0
@@ -1721,6 +1724,9 @@ HANDLE-XFR.
                 EXIT PERFORM
             END-IF
         END-PERFORM
+        IF WS-CMP-DUP = 0 AND WS-PEND-CNT >= 256
+            PERFORM DROP-OLDEST-CLOSED-PENDING
+        END-IF
         IF WS-CMP-DUP = 1 OR WS-PEND-CNT >= 256
             ADD 1 TO WS-RECS-REJECTED
             MOVE "E021" TO WS-REJ-CODE-W
@@ -1761,10 +1767,10 @@ HANDLE-XFR.
 
     IF WA-CLASS(WS-DR-IDX) = 2
         ADD WA-MNY-WORK-BAL(WS-DR-IDX) WSG-MNY-AMT(WS-I) GIVING WS-MNY-PROJ-BAL
-            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+            ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
         END-ADD
         ADD WS-MNY-FEE-CALC TO WS-MNY-PROJ-BAL
-            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+            ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
         END-ADD
         IF WS-MNY-PROJ-BAL > WA-MNY-CREDIT-LIMIT(WS-DR-IDX)
             ADD 1 TO WS-RECS-REJECTED
@@ -1818,6 +1824,8 @@ HANDLE-CMP-GROUP.
             AND WSG-TXN-CODE(WS-J) = "CMP"
             AND WSG-TXN-REF(WS-J) = WS-CMP-REF
             IF WSG-MNY-AMT(WS-J) <= 0
+                OR (WSG-DC-FLAG(WS-J) = "D" AND WSG-DR-ACCT(WS-J) = 29000000)
+                OR (WSG-DC-FLAG(WS-J) = "C" AND WSG-CR-ACCT(WS-J) = 29000000)
                 MOVE 1 TO WS-CMP-BAD
             END-IF
             EVALUATE WSG-DC-FLAG(WS-J)
@@ -1835,7 +1843,7 @@ HANDLE-CMP-GROUP.
                             MOVE 1 TO WS-CMP-BAD
                         END-IF
                         ADD WSG-MNY-AMT(WS-J) TO WS-MNY-CMP-DR-TOT
-                            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                            ON SIZE ERROR MOVE 1 TO WS-CMP-BAD
                         END-ADD
                         IF WS-CUR-AGENT NOT = "OPERATOR"
                             IF WA-MNY-TXN-LIMIT(WS-FIND-IDX) > 0
@@ -1848,7 +1856,7 @@ HANDLE-CMP-GROUP.
                             END-IF
                             ADD WA-MNY-DAILY-DEBIT(WS-FIND-IDX) WS-MNY-CMP-DR-TOT
                                 GIVING WS-MNY-PROJ-DAILY
-                                ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                                ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-DAILY
                             END-ADD
                             IF WA-MNY-DAILY-LIMIT(WS-FIND-IDX) > 0
                                 AND WS-MNY-PROJ-DAILY > WA-MNY-DAILY-LIMIT(WS-FIND-IDX)
@@ -1858,7 +1866,7 @@ HANDLE-CMP-GROUP.
                         IF WA-CLASS(WS-FIND-IDX) = 2
                             ADD WA-MNY-WORK-BAL(WS-FIND-IDX) WS-MNY-CMP-DR-TOT
                                 GIVING WS-MNY-PROJ-BAL
-                                ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                                ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
                             END-ADD
                             IF WS-MNY-PROJ-BAL > WA-MNY-CREDIT-LIMIT(WS-FIND-IDX)
                                 MOVE 1 TO WS-CMP-BAD
@@ -1866,7 +1874,7 @@ HANDLE-CMP-GROUP.
                         END-IF
                     END-IF
                     ADD WSG-MNY-AMT(WS-J) TO WS-MNY-CMP-NET
-                        ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                        ON SIZE ERROR MOVE 1 TO WS-CMP-BAD
                     END-ADD
                 WHEN "C"
                     MOVE WSG-CR-ACCT(WS-J) TO WS-FIND-ACCT
@@ -1880,7 +1888,7 @@ HANDLE-CMP-GROUP.
                         END-IF
                     END-IF
                     SUBTRACT WSG-MNY-AMT(WS-J) FROM WS-MNY-CMP-NET
-                        ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                        ON SIZE ERROR MOVE 1 TO WS-CMP-BAD
                     END-SUBTRACT
                 WHEN OTHER
                     MOVE 1 TO WS-CMP-BAD
@@ -1971,12 +1979,23 @@ HANDLE-HLD.
         PERFORM REJECT-CURR-E010
         EXIT PARAGRAPH
     END-IF
-    IF WS-HOLD-CNT >= 256
+    *> Only holds may move escrow, or INV-5 would stop every agent's night
+    IF WSG-DR-ACCT(WS-I) = 29000000 OR WSG-CR-ACCT(WS-I) = 29000000
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E013" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Escrow account 29000000 accepts no direct entries" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM COUNT-OPEN-HOLDS
+    IF WS-OPEN-NOW >= 256
         ADD 1 TO WS-RECS-REJECTED
         MOVE "E021" TO WS-REJ-CODE-W
         MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
         MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
-        MOVE "Escrow hold register at capacity" TO WS-REJ-DTL-W
+        MOVE "Escrow hold register holds 256 open items" TO WS-REJ-DTL-W
         PERFORM RECORD-REJECT
         EXIT PARAGRAPH
     END-IF
@@ -2021,7 +2040,7 @@ HANDLE-HLD.
         EXIT PARAGRAPH
     END-IF
     ADD WA-MNY-DAILY-DEBIT(WS-DR-IDX) WSG-MNY-AMT(WS-I) GIVING WS-MNY-PROJ-DAILY
-        ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+        ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-DAILY
     END-ADD
     IF WS-CUR-AGENT NOT = "OPERATOR"
         AND WA-MNY-DAILY-LIMIT(WS-DR-IDX) > 0
@@ -2046,10 +2065,10 @@ HANDLE-HLD.
 
     IF WA-CLASS(WS-DR-IDX) = 2
         ADD WA-MNY-WORK-BAL(WS-DR-IDX) WSG-MNY-AMT(WS-I) GIVING WS-MNY-PROJ-BAL
-            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+            ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
         END-ADD
         ADD WS-MNY-FEE-CALC TO WS-MNY-PROJ-BAL
-            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+            ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
         END-ADD
         IF WS-MNY-PROJ-BAL > WA-MNY-CREDIT-LIMIT(WS-DR-IDX)
             ADD 1 TO WS-RECS-REJECTED
@@ -2062,29 +2081,33 @@ HANDLE-HLD.
         END-IF
     END-IF
 
-    IF WS-HOLD-CNT >= 256
-        ADD 1 TO WS-RECS-REJECTED
-        MOVE "E021" TO WS-REJ-CODE-W
-        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
-        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
-        MOVE "Escrow hold register at 256-entry capacity" TO WS-REJ-DTL-W
-        PERFORM RECORD-REJECT
-        EXIT PARAGRAPH
-    END-IF
-
     *> Wave 13: Validate 64-hex SHA-256 hashlock before locking funds if HTLC
     IF WSG-FEE-CODE(WS-I) = "HTLC"
         MOVE WSG-MEMO(WS-I)(1:64) TO WS-HEX-STR
         PERFORM CHECK-HEX-64
-        IF WS-HEX-OK = 0 OR WS-HTLC-CNT >= 256
+        IF WS-HEX-OK = 0
             ADD 1 TO WS-RECS-REJECTED
             MOVE "E042" TO WS-REJ-CODE-W
             MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
             MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
-            MOVE "Invalid 64-hex HTLC hashlock or HTLC table full" TO WS-REJ-DTL-W
+            MOVE "Invalid 64-hex HTLC hashlock" TO WS-REJ-DTL-W
             PERFORM RECORD-REJECT
             EXIT PARAGRAPH
         END-IF
+    END-IF
+
+    IF WS-HOLD-CNT >= 256
+        PERFORM DROP-OLDEST-CLOSED-HOLD
+    END-IF
+    *> A hash-locked hold without its lock could be captured by the payer
+    IF WSG-FEE-CODE(WS-I) = "HTLC" AND WS-HTLC-CNT >= 256
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E042" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "HTLC table full" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
     END-IF
 
     *> Lock funds on-ledger: DR payer, CR 29000000 Escrow Liability
@@ -2136,6 +2159,62 @@ HANDLE-HLD.
     END-IF
     .
 
+COUNT-OPEN-HOLDS.
+    MOVE 0 TO WS-OPEN-NOW
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-HOLD-CNT
+        IF WH-STATUS(WS-J) = "O"
+            ADD 1 TO WS-OPEN-NOW
+        END-IF
+    END-PERFORM
+    .
+
+DROP-OLDEST-CLOSED-HOLD.
+    *> The register keeps the newest 256 holds. Open holds are never dropped,
+    *> and the journal keeps every entry of a dropped one.
+    MOVE 0 TO WS-DROP-IDX
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-HOLD-CNT OR WS-DROP-IDX > 0
+        IF WH-STATUS(WS-J) NOT = "O"
+            MOVE WS-J TO WS-DROP-IDX
+        END-IF
+    END-PERFORM
+    IF WS-DROP-IDX = 0
+        EXIT PARAGRAPH
+    END-IF
+    MOVE WH-ID(WS-DROP-IDX) TO WS-DROP-ID
+    PERFORM VARYING WS-J FROM WS-DROP-IDX BY 1 UNTIL WS-J >= WS-HOLD-CNT
+        MOVE WS-HOLD-ITEM(WS-J + 1) TO WS-HOLD-ITEM(WS-J)
+    END-PERFORM
+    SUBTRACT 1 FROM WS-HOLD-CNT
+    MOVE 0 TO WS-DROP-IDX
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-HTLC-CNT OR WS-DROP-IDX > 0
+        IF WHT-HOLD-ID(WS-J) = WS-DROP-ID
+            MOVE WS-J TO WS-DROP-IDX
+        END-IF
+    END-PERFORM
+    IF WS-DROP-IDX > 0
+        PERFORM VARYING WS-J FROM WS-DROP-IDX BY 1 UNTIL WS-J >= WS-HTLC-CNT
+            MOVE WS-HTLC-ITEM(WS-J + 1) TO WS-HTLC-ITEM(WS-J)
+        END-PERFORM
+        SUBTRACT 1 FROM WS-HTLC-CNT
+    END-IF
+    .
+
+DROP-OLDEST-CLOSED-PENDING.
+    MOVE 0 TO WS-DROP-IDX
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-PEND-CNT OR WS-DROP-IDX > 0
+        IF WP-STATUS(WS-J) NOT = "P"
+            MOVE WS-J TO WS-DROP-IDX
+        END-IF
+    END-PERFORM
+    IF WS-DROP-IDX = 0
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM VARYING WS-J FROM WS-DROP-IDX BY 1 UNTIL WS-J >= WS-PEND-CNT
+        MOVE WS-PEND-ITEM(WS-J + 1) TO WS-PEND-ITEM(WS-J)
+    END-PERFORM
+    SUBTRACT 1 FROM WS-PEND-CNT
+    .
+
 HANDLE-CAP.
     MOVE 1 TO WSG-DONE(WS-I)
     MOVE 0 TO WS-HOLD-IDX
@@ -2153,6 +2232,12 @@ HANDLE-CAP.
         MOVE "Escrow hold ID not found or not open" TO WS-REJ-DTL-W
         PERFORM RECORD-REJECT
         EXIT PARAGRAPH
+    END-IF
+    MOVE WH-PAYER-ACCT(WS-HOLD-IDX) TO WS-FIND-ACCT
+    PERFORM FIND-ACCOUNT
+    MOVE SPACES TO WS-PAYER-OWNER
+    IF WS-FIND-IDX > 0
+        MOVE WA-AGENT-ID(WS-FIND-IDX) TO WS-PAYER-OWNER
     END-IF
     *> Check whether hold is HTLC hash-locked (allows trustless preimage capture!)
     MOVE 0 TO WS-HTLC-IDX
@@ -2182,7 +2267,7 @@ HANDLE-CAP.
         END-IF
     ELSE
         IF WS-CUR-AGENT NOT = "OPERATOR"
-            AND WH-AGENT-ID(WS-HOLD-IDX) NOT = WS-CUR-AGENT
+            AND WS-PAYER-OWNER NOT = WS-CUR-AGENT
             ADD 1 TO WS-RECS-REJECTED
             MOVE "E022" TO WS-REJ-CODE-W
             MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
@@ -2231,6 +2316,12 @@ HANDLE-REL.
         PERFORM RECORD-REJECT
         EXIT PARAGRAPH
     END-IF
+    MOVE WH-PAYER-ACCT(WS-HOLD-IDX) TO WS-FIND-ACCT
+    PERFORM FIND-ACCOUNT
+    MOVE SPACES TO WS-PAYER-OWNER
+    IF WS-FIND-IDX > 0
+        MOVE WA-AGENT-ID(WS-FIND-IDX) TO WS-PAYER-OWNER
+    END-IF
     MOVE WH-PAYEE-ACCT(WS-HOLD-IDX) TO WS-FIND-ACCT
     PERFORM FIND-ACCOUNT
     *> Check whether this hold is HTLC hash-locked
@@ -2255,7 +2346,7 @@ HANDLE-REL.
         END-IF
     ELSE
         IF WS-CUR-AGENT NOT = "OPERATOR"
-            AND WH-AGENT-ID(WS-HOLD-IDX) NOT = WS-CUR-AGENT
+            AND WS-PAYER-OWNER NOT = WS-CUR-AGENT
             AND (WS-FIND-IDX = 0 OR WA-AGENT-ID(WS-FIND-IDX) NOT = WS-CUR-AGENT)
             ADD 1 TO WS-RECS-REJECTED
             MOVE "E022" TO WS-REJ-CODE-W
@@ -2320,6 +2411,15 @@ HANDLE-APR.
         PERFORM REJECT-CURR-E010
         EXIT PARAGRAPH
     END-IF
+    IF WP-DR-ACCT(WS-PEND-IDX) = 29000000 OR WP-CR-ACCT(WS-PEND-IDX) = 29000000
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E013" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Escrow account 29000000 accepts no direct entries" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
     IF WA-STATUS(WS-DR-IDX) NOT = "A"
         ADD 1 TO WS-RECS-REJECTED
         MOVE "E011" TO WS-REJ-CODE-W
@@ -2340,7 +2440,7 @@ HANDLE-APR.
     END-IF
     IF WA-CLASS(WS-DR-IDX) = 2
         ADD WA-MNY-WORK-BAL(WS-DR-IDX) WP-MNY-AMT(WS-PEND-IDX) GIVING WS-MNY-PROJ-BAL
-            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+            ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
         END-ADD
         IF WS-MNY-PROJ-BAL > WA-MNY-CREDIT-LIMIT(WS-DR-IDX)
             ADD 1 TO WS-RECS-REJECTED
@@ -2661,7 +2761,7 @@ HANDLE-SPL-GROUP.
                     ADD 1 TO WS-SPL-DR-CNT
                     MOVE WS-J TO WS-SPL-DR-ROW
                     MOVE WSG-MNY-AMT(WS-J) TO WS-SPL-MNY-TOT
-                    IF WSG-MNY-AMT(WS-J) <= 0
+                    IF WSG-MNY-AMT(WS-J) <= 0 OR WSG-DR-ACCT(WS-J) = 29000000
                         MOVE 1 TO WS-SPL-BAD
                     END-IF
                     MOVE WSG-DR-ACCT(WS-J) TO WS-FIND-ACCT
@@ -2680,6 +2780,7 @@ HANDLE-SPL-GROUP.
                     END-IF
                 WHEN "C"
                     IF WS-SPL-CR-CNT >= 16 OR WSG-EXPIRY-DATE(WS-J) = 0
+                        OR WSG-CR-ACCT(WS-J) = 29000000
                         MOVE 1 TO WS-SPL-BAD
                     ELSE
                         MOVE WSG-CR-ACCT(WS-J) TO WS-FIND-ACCT
@@ -2714,7 +2815,7 @@ HANDLE-SPL-GROUP.
             MOVE 1 TO WS-SPL-BAD
         END-IF
         ADD WA-MNY-DAILY-DEBIT(WS-DR-IDX) WS-SPL-MNY-TOT GIVING WS-MNY-PROJ-DAILY
-            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+            ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-DAILY
         END-ADD
         IF WA-MNY-DAILY-LIMIT(WS-DR-IDX) > 0
             AND WS-MNY-PROJ-DAILY > WA-MNY-DAILY-LIMIT(WS-DR-IDX)
@@ -2723,7 +2824,7 @@ HANDLE-SPL-GROUP.
     END-IF
     IF WS-SPL-BAD = 0 AND WA-CLASS(WS-DR-IDX) = 2
         ADD WA-MNY-WORK-BAL(WS-DR-IDX) WS-SPL-MNY-TOT GIVING WS-MNY-PROJ-BAL
-            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+            ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
         END-ADD
         IF WS-MNY-PROJ-BAL > WA-MNY-CREDIT-LIMIT(WS-DR-IDX)
             MOVE 1 TO WS-SPL-BAD
@@ -2800,7 +2901,7 @@ HANDLE-REV.
         PERFORM REJECT-CURR-E031
         EXIT PARAGRAPH
     END-IF
-    MOVE 0 TO WS-REV-CNT WS-REV-BAD WS-REV-EOF
+    MOVE 0 TO WS-REV-CNT WS-REV-BAD WS-REV-EOF WS-REV-REFUSE
     *> Block duplicate reversal of the same TXN-REF in one batch
     PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-REV-SEEN-CNT
         IF WS-REV-SEEN-REF(WS-J) = WSG-TXN-REF(WS-I)
@@ -2819,6 +2920,10 @@ HANDLE-REV.
             READ PREV-JRN-FILE INTO JRN-REC
                 AT END MOVE 1 TO WS-REV-EOF
                 NOT AT END
+                    IF JRN-TXN-REF = WSG-TXN-REF(WS-I)
+                        AND (JRN-ACCT-ID = 29000000 OR WS-REV-CNT = 64)
+                        MOVE 1 TO WS-REV-REFUSE
+                    END-IF
                     IF JRN-TXN-REF = WSG-TXN-REF(WS-I) AND WS-REV-CNT < 64
                         IF JRN-SOURCE = "CLSE"
                             MOVE 1 TO WS-REV-BAD
@@ -2841,6 +2946,15 @@ HANDLE-REV.
         MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
         MOVE "Reversal target TXN-REF not found in previous generation journal"
             TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-REV-REFUSE = 1
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E033" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Escrow entries and entries over 64 legs cannot be reversed" TO WS-REJ-DTL-W
         PERFORM RECORD-REJECT
         EXIT PARAGRAPH
     END-IF
@@ -2908,7 +3022,8 @@ COMPUTE-TXN-FEE.
                           WS-MNY-FEE-CALC
                           WS-MATH-ERR
     IF WS-MATH-ERR NOT = 0
-        MOVE 1 TO WS-ABORT-FLAG
+        *> Only an amount too large to price fails here; no account can fund it
+        MOVE WS-MNY-TOP TO WS-MNY-FEE-CALC
     END-IF
     .
 

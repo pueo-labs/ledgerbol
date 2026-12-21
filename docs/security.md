@@ -35,6 +35,7 @@ ledgerbol treats every AI agent inbox file as **untrusted input**. Because there
 | Hostile MCP input (smuggled frames, duplicate or space-padded keys, quoted ledger text) | Strict bounded JSON recognizer, one error for an oversized line, all ledger text escaped | JSON-RPC error |
 | Offline tampering with historical master, journal, or merkle files | Opening master SHA-256 verified against `control.dat` before posting; `ledgerbol-verify` replays `g0000`..`gNNNN` and re-verifies every SHA-256 chain seal and `merkle.gNNNN` | `INV-6` abort |
 | Close interrupted by a kill or a full disk | Files proved before the commit, `control.next` written first, `ledgerbol-recover` afterwards; tested at every write ([recovery.md](recovery.md)) | Exit `3` or `4`, lock held |
+| One agent stopping everyone's close with a crafted file | Escrow accepts no direct entries, refused records stay counted, and overflow refuses the transaction. Through v5.0.0 any agent could abort the batch in these ways; a seeded generator now sends them every run | `E013` / `E008` / `E006` |
 | Language-rule evasion (C calls, SQL, ISAM, unguarded money math) | Pure-COBOL static auditor (`tools/audit/ledgerbol-audit.cob`) runs first in `./build.sh` and CI | Build fails |
 
 ## 3. What a verified snapshot does not prove

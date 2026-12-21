@@ -16,7 +16,7 @@ All ledgerbol CLI programs are 100% pure ISO COBOL, parse arguments via `ARGUMEN
 - `bin/ledgerbol` (no args) or `bin/ledgerbol help`: prints safe help with zero workspace side effects.
 - `bin/ledgerbol status [--workspace <dir>] [--json]`: read-only close cockpit summary (`evidenceState`, `trialBalance`, counts, `chainSeal`, `merkleSumRoot`, `manifestSeal`).
 - `bin/ledgerbol receipt [--workspace <dir>] [--out <file>] [--json]`: writes a reproducible shift handoff receipt (exact decimal strings, schema `ledgerbol.receipt.v1`).
-- `bin/ledgerbol explain <code>`: plain-English explanation and next operator action for reason codes `E003`-`E047` and `H001`.
+- `bin/ledgerbol explain <code>`: plain-English explanation and next operator action for every reason code the close can write (`E001`-`E047`, `H001`).
 - `--json` mode emits exactly one valid JSON value on `stdout` with zero banners or color escape codes.
 
 ## Recovery (`bin/ledgerbol-recover`)

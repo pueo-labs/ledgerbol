@@ -1808,6 +1808,11 @@ PYEOF
 run_recovery_tests() {
     echo "=== Running interrupted-close recovery decisions (#19) ==="
     local work rc d
+    # Every reason code the close can write must have an explanation
+    for d in $(grep -oE '"[EH]0[0-9]{2}"' src/ledgerbol-batch.cob | tr -d '"' | sort -u); do
+        bin/ledgerbol explain "$d" >/dev/null || { echo "FAIL: no explanation for $d"; exit 1; }
+    done
+    echo "PASS: every reason code in the close has an explanation"
     work="$(mktemp -d /tmp/ledgerbol-recover.XXXXXX)"
     mkdir -p "$work/base/inbox" "$work/base/master" "$work/base/schedules" "$work/base/reports/advice"
     (

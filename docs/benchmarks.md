@@ -9,8 +9,8 @@ Synthetic closes on one host. These numbers are not cross-ledger throughput and 
 | Accounts in master (`WS-ACCT-TBL`) | 256 | `LOAD-OPENING-MASTER` aborts fail-closed (`rc=2`); prior generation unchanged |
 | Registered agents (`WS-AGENT-TBL`) | 64 | Bounded registration |
 | Staged details per inbox (`WS-STG-TBL`) | 256 | Entire inbox rejected cleanly with `E008` (zero truncation, zero partial posting) |
-| Active escrow / HTLC holds | 256 | Rejected cleanly before posting with `E021` / `E042` |
-| Active HITL pending queue | 256 | Rejected with `E021` |
+| Active escrow / HTLC holds | 256 | Rejected cleanly before posting with `E021`; closed holds make room |
+| Active HITL pending queue | 256 | Rejected with `E021`; closed items make room |
 | Maxwell Merkle Sum Tree leaves | 256 (`depth <= 8`) | Bounded power-of-two padding |
 | Generation counter (`CTRL-GEN-NUM`) | 9,999 | Fail-closed rollover refusal at `g9999` (`rc=2`) |
 

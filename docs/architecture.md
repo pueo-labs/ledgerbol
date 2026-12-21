@@ -125,7 +125,7 @@ Where `ACCT-HASH = SUM(DR-ACCT + CR-ACCT)` over all `D` records in the file.
 
 | Code | Who can submit | Behavior |
 |---|---|---|
-| `XFR` | Account owner or `OPERATOR` | Standard 2-leg transfer: Debit `DR-ACCT`, Credit `CR-ACCT` by `AMOUNT`. Applies fee schedule if configured. |
+| `XFR` | Account owner or `OPERATOR` | Standard 2-leg transfer: Debit `DR-ACCT`, Credit `CR-ACCT` by `AMOUNT`. Applies the fee schedule if configured. `OPERATOR` entries carry no fee; this holds for `HLD` too. |
 | `CMP` | Account owner or `OPERATOR` | One leg of a multi-leg compound transaction (`DC-FLAG = D` uses `DR-ACCT`, `C` uses `CR-ACCT`). All legs sharing `TXN-REF` must sum to zero or the whole group rejects (`E018`). |
 | `HLD` | Payer owner or `OPERATOR` | Opens an escrow hold: Debit `DR-ACCT`, Credit `29000000`, creates hold record naming payee `CR-ACCT` and `EXPIRY-DATE`. |
 | `CAP` | Payer owner or `OPERATOR` | Captures an open hold (`TXN-REF` = hold ID): Debit `29000000`, Credit payee `CR-ACCT`. |
@@ -138,7 +138,15 @@ Where `ACCT-HASH = SUM(DR-ACCT + CR-ACCT)` over all `D` records in the file.
 | `LIM` | `OPERATOR` only | Dynamically updates `TXN`, `DAY`, `HITL`, or `CRDT` limit on `DR-ACCT` (selected by `FEE-CODE`). |
 | `CLS` | `OPERATOR` only | Safely closes an agent account (`MAST-STATUS = C`) only when balance is `0.00` and zero open holds exist (`E032` otherwise). |
 | `SPL` | Account owner or `OPERATOR` | Weighted multi-party exact split (`DC-FLAG = D` total + `C` recipients with integer weights) computed via `MATH-SPLIT` largest-remainder method. |
-| `REV` | `OPERATOR` only | Immutable reversing entry offsetting all legs of a prior-generation `TXN-REF` (rejects missing `E033`, duplicate `E021`, or `CLSE` rows). |
+| `REV` | `OPERATOR` only | Immutable reversing entry offsetting all legs of a prior-generation `TXN-REF` (rejects missing `E033`, duplicate `E021`, or `CLSE` rows). An entry with a leg on `29000000`, or with more than 64 legs, is refused with `E033`: use `REL` for a hold. |
+
+Rules that hold for every code:
+
+- **Escrow is moved only by holds.** `XFR`, `HLD`, `CMP`, `SPL` and `APR` refuse `29000000` as either account (`E013`; `E018` for the whole `CMP` or `SPL` group). `HLD`, `CAP`, `REL` and expiry post the escrow leg themselves.
+- **"Payer owner" means the agent that owns the payer account**, whoever opened the hold. An HTLC hold is captured by its preimage instead.
+- **One agent cannot stop the close.** A bad record, or an amount too large to add up, refuses that file or transaction with a reason code. It never aborts the batch.
+- **A file is accepted or refused as a whole** for `E001` to `E008`: one non-numeric field, unknown record type or detail after the trailer refuses the file, and each of its details counts as rejected. An unknown transaction code (`E008`) refuses only its own record. Control totals too large to hold give `E006`.
+- **Registers keep the newest 256 holds and the newest 256 approvals.** When a register is full, the oldest item that is no longer open makes room. `E021` is given only when all 256 are open. The ID of a dropped item can be used again.
 
 ### 4.5 Auxiliary generation files
 
@@ -164,23 +172,23 @@ Where `ACCT-HASH = SUM(DR-ACCT + CR-ACCT)` over all `D` records in the file.
 | `E005` | File | Trailer detail count mismatch (entire file rejected) |
 | `E006` | File | Trailer amount sum mismatch (entire file rejected) |
 | `E007` | File | Trailer account hash total mismatch (entire file rejected) |
-| `E008` | Record | Invalid record type or non-numeric field |
+| `E008` | File or record | Invalid record type, non-numeric field or more than 256 details (entire file rejected); unknown transaction code (record) |
 | `E010` | Record | Unknown debit or credit account |
 | `E011` | Record | Debit account is frozen (`F`) |
-| `E012` | Record | Account is suspended (`S`) or closed (`C`) |
-| `E013` | Record | Unauthorized debit account for submitting agent |
+| `E012` | Record | Debit or credit account is suspended (`S`) or closed (`C`) |
+| `E013` | Record | Unauthorized debit account for submitting agent, or a direct entry on escrow account `29000000` |
 | `E014` | Record | Single-transaction cap (`MAST-TXN-LIMIT`) exceeded |
 | `E015` | Record | Daily velocity cap (`MAST-DAILY-LIMIT`) exceeded |
 | `E016` | Record | Insufficient funds / credit limit exceeded |
 | `E017` | Record | Amount must be strictly positive |
 | `E018` | Group | Compound `CMP` legs for `TXN-REF` do not sum to zero |
 | `E020` | Record | Escrow hold ID not found or not open |
-| `E021` | Record | Duplicate escrow hold ID |
+| `E021` | Record | Duplicate escrow hold or approval ID, or 256 of them already open |
 | `E022` | Record | Unauthorized escrow capture or release |
 | `E030` | Record | Pending HITL approval ID not found or not pending |
 | `E031` | Record | Operator-only code submitted by non-operator |
 | `E032` | Record | Account cannot be closed (system account, non-zero balance, or active escrow holds) |
-| `E033` | Record | Reversal target `TXN-REF` not found in previous generation journal |
+| `E033` | Record | Reversal target `TXN-REF` not found in previous generation journal, or it is an escrow entry or has more than 64 legs |
 | `H001` | Record | Exceeds `MAST-HITL-LIMIT`; routed to pending approval queue |
 | `F099` | Batch | `ON SIZE ERROR` or invariant failure; batch aborted |
 
