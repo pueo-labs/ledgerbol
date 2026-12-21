@@ -6,7 +6,9 @@ PROGRAM-ID. LEDGERBOL-GEN.
 *> files and a canonical workload manifest with zero shell templating.
 *>
 *> Usage:
-*>   bin/ledgerbol-gen <BALANCED|HOT-ACCT|OVER-CAP> <seed> <count> <bus-date> <seq> <out-dir>
+*>   CHAIN is RING for night <seq> of a growing ledger: the business date is
+*>   <bus-date> plus (<seq> - 1) days, computed here, not by the shell.
+*>   bin/ledgerbol-gen <BALANCED|HOT-ACCT|OVER-CAP|RING|CHAIN> <seed> <count> <bus-date> <seq> <out-dir>
 
 ENVIRONMENT DIVISION.
 INPUT-OUTPUT SECTION.
@@ -49,9 +51,27 @@ COPY "inbox-rec.cpy".
 01  WS-COUNT                  PIC 9(4) COMP-5 VALUE 0.
 01  WS-COUNT-D                PIC 9(4) VALUE 0.
 01  WS-BUS-DATE               PIC 9(8) VALUE 20261202.
+01  WS-DAY-INT                PIC 9(8) COMP-5 VALUE 0.
 01  WS-SEQ                    PIC 9(6) VALUE 1.
 01  WS-I                      PIC 9(4) COMP-5 VALUE 0.
 01  WS-I4                     PIC 9(4) VALUE 0.
+01  WS-I5                     PIC 9(5) VALUE 0.
+01  WS-K-DISP                 PIC Z(4)9.
+01  WS-RING-IDX               PIC 9(2) COMP-5 VALUE 0.
+01  WS-RING-TOT-CNT           PIC 9(6) VALUE 0.
+01  WS-RING-MNY-TOT           PIC 9(13)V99 COMP-3 VALUE 0.
+01  WS-RING-TBL.
+    05 WS-RING-RAW.
+       10 FILLER PIC X(31) VALUE "RESEARCHER  RES2000000120000002".
+       10 FILLER PIC X(31) VALUE "CODER       COD2000000220000003".
+       10 FILLER PIC X(31) VALUE "REVIEWER    REV2000000320000004".
+       10 FILLER PIC X(31) VALUE "DESIGNER    DES2000000420000005".
+       10 FILLER PIC X(31) VALUE "OPS         OPS2000000520000001".
+    05 WS-RING-ENT REDEFINES WS-RING-RAW OCCURS 5 TIMES.
+       10 WR-AGENT            PIC X(12).
+       10 WR-PFX              PIC X(3).
+       10 WR-DR-ACCT          PIC 9(8).
+       10 WR-CR-ACCT          PIC 9(8).
 
 01  WS-PAYEE-IDX              PIC 9(2) COMP-5 VALUE 0.
 01  WS-CR-ACCT                PIC 9(8) VALUE 20000002.
@@ -72,7 +92,7 @@ PROCEDURE DIVISION.
 MAIN-PARA.
     ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
     IF WS-ARGC NOT = 6
-        DISPLAY "USAGE: ledgerbol-gen <BALANCED|HOT-ACCT|OVER-CAP> <seed> <count> <YYYYMMDD> <seq> <out-dir>"
+        DISPLAY "USAGE: ledgerbol-gen <BALANCED|HOT-ACCT|OVER-CAP|RING|CHAIN> <seed> <count> <YYYYMMDD> <seq> <out-dir>"
             UPON SYSERR
         MOVE 2 TO RETURN-CODE
         STOP RUN
@@ -89,6 +109,8 @@ MAIN-PARA.
     IF WS-PROFILE NOT = "BALANCED"
         AND WS-PROFILE NOT = "HOT-ACCT"
         AND WS-PROFILE NOT = "OVER-CAP"
+        AND WS-PROFILE NOT = "RING"
+        AND WS-PROFILE NOT = "CHAIN"
         DISPLAY "GEN ERROR: Unknown profile " FUNCTION TRIM(WS-PROFILE) UPON SYSERR
         MOVE 2 TO RETURN-CODE
         STOP RUN
@@ -110,6 +132,21 @@ MAIN-PARA.
                 " exceeds 256 supported inbox cap (use OVER-CAP for overflow testing)"
             UPON SYSERR
         MOVE 2 TO RETURN-CODE
+        STOP RUN
+    END-IF
+
+    IF WS-PROFILE = "CHAIN"
+        IF WS-SEQ < 1 OR FUNCTION TEST-DATE-YYYYMMDD(WS-BUS-DATE) NOT = 0
+            DISPLAY "GEN REFUSED: CHAIN needs a valid base date and seq >= 1" UPON SYSERR
+            MOVE 2 TO RETURN-CODE
+            STOP RUN
+        END-IF
+        COMPUTE WS-DAY-INT = FUNCTION INTEGER-OF-DATE(WS-BUS-DATE) + WS-SEQ - 1
+        COMPUTE WS-BUS-DATE = FUNCTION DATE-OF-INTEGER(WS-DAY-INT)
+    END-IF
+
+    IF WS-PROFILE = "RING" OR WS-PROFILE = "CHAIN"
+        PERFORM GENERATE-FIVE-AGENT-RING
         STOP RUN
     END-IF
 
@@ -210,6 +247,128 @@ MAIN-PARA.
             " sha=" WS-TXN-SHA(1:16) "..."
     MOVE 0 TO RETURN-CODE
     STOP RUN.
+
+GENERATE-FIVE-AGENT-RING.
+    MOVE SPACES TO WS-MAN-PATH
+    STRING FUNCTION TRIM(WS-OUT-DIR) "/gen-manifest.txt" DELIMITED BY SIZE INTO WS-MAN-PATH
+    OPEN OUTPUT MAN-FILE
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "GEN ERROR: Cannot open " FUNCTION TRIM(WS-MAN-PATH)
+                " (status=" WS-FSTAT ")" UPON SYSERR
+        MOVE 1 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE 0 TO WS-RING-TOT-CNT WS-RING-MNY-TOT WS-SIZE-ERR
+    PERFORM VARYING WS-RING-IDX FROM 1 BY 1 UNTIL WS-RING-IDX > 5
+        MOVE SPACES TO WS-TXN-PATH
+        STRING FUNCTION TRIM(WS-OUT-DIR) "/"
+               FUNCTION TRIM(WR-AGENT(WS-RING-IDX)) ".txn"
+            DELIMITED BY SIZE INTO WS-TXN-PATH
+        END-STRING
+        OPEN OUTPUT TXN-FILE
+        IF WS-FSTAT NOT = "00"
+            DISPLAY "GEN ERROR: Cannot open " FUNCTION TRIM(WS-TXN-PATH)
+                    " (status=" WS-FSTAT ")" UPON SYSERR
+            CLOSE MAN-FILE
+            MOVE 1 TO RETURN-CODE
+            EXIT PARAGRAPH
+        END-IF
+
+        INITIALIZE INBOX-REC
+        MOVE "H"                       TO INB-REC-TYPE
+        MOVE WR-AGENT(WS-RING-IDX)     TO HDR-AGENT-ID
+        MOVE WS-SEQ                    TO HDR-BATCH-SEQ
+        MOVE WS-BUS-DATE               TO HDR-BUS-DATE
+        MOVE WR-DR-ACCT(WS-RING-IDX)   TO HDR-PRIMARY-ACCT
+        MOVE INBOX-REC TO FD-TXN-REC
+        WRITE FD-TXN-REC
+
+        MOVE 0 TO WS-MNY-SUM WS-ACCT-HASH
+        MOVE 0.01 TO WS-MNY-AMT
+        PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-COUNT
+            MOVE WS-I TO WS-I5 WS-K-DISP
+            ADD WS-MNY-AMT TO WS-MNY-SUM
+                ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+            END-ADD
+            ADD WS-MNY-AMT TO WS-RING-MNY-TOT
+                ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+            END-ADD
+            ADD WR-DR-ACCT(WS-RING-IDX) TO WS-ACCT-HASH
+            ADD WR-CR-ACCT(WS-RING-IDX) TO WS-ACCT-HASH
+            ADD 1 TO WS-RING-TOT-CNT
+
+            INITIALIZE INBOX-REC
+            MOVE "D" TO INB-REC-TYPE
+            STRING "BN-" WR-PFX(WS-RING-IDX) "-" WS-I5
+                DELIMITED BY SIZE INTO DTL-TXN-REF
+            END-STRING
+            MOVE "XFR"                    TO DTL-TXN-CODE
+            MOVE WR-DR-ACCT(WS-RING-IDX)  TO DTL-DR-ACCT
+            MOVE WR-CR-ACCT(WS-RING-IDX)  TO DTL-CR-ACCT
+            MOVE " "                      TO DTL-DC-FLAG
+            MOVE WS-MNY-AMT               TO DTL-AMOUNT
+            MOVE 0                        TO DTL-EXPIRY-DATE
+            MOVE "NONE"                   TO DTL-FEE-CODE
+            STRING "BENCH TXN " FUNCTION TRIM(WS-K-DISP)
+                DELIMITED BY SIZE INTO DTL-MEMO
+            END-STRING
+            MOVE INBOX-REC TO FD-TXN-REC
+            WRITE FD-TXN-REC
+        END-PERFORM
+
+        INITIALIZE INBOX-REC
+        MOVE "T"          TO INB-REC-TYPE
+        MOVE WS-COUNT     TO TRL-DETAIL-COUNT
+        MOVE WS-MNY-SUM   TO TRL-AMOUNT-SUM
+        MOVE WS-ACCT-HASH TO TRL-ACCT-HASH
+        MOVE INBOX-REC TO FD-TXN-REC
+        WRITE FD-TXN-REC
+        CLOSE TXN-FILE
+
+        MOVE "F" TO WS-SHA-MODE
+        MOVE SPACES TO WS-SHA-DATA
+        MOVE WS-TXN-PATH TO WS-SHA-DATA
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-TXN-PATH)) TO WS-SHA-LEN
+        CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-TXN-SHA WS-SHA-ERR
+        IF WS-SHA-ERR NOT = 0 OR WS-SIZE-ERR NOT = 0
+            DISPLAY "GEN FATAL: SHA-256 or arithmetic error during RING generation"
+                UPON SYSERR
+            CLOSE MAN-FILE
+            MOVE 1 TO RETURN-CODE
+            EXIT PARAGRAPH
+        END-IF
+
+        MOVE WS-MNY-SUM TO WS-MNY-DISP
+        MOVE SPACES TO FD-MAN-REC
+        STRING "GEN-RING-V1|AGENT=" FUNCTION TRIM(WR-AGENT(WS-RING-IDX))
+               "|COUNT=" WS-COUNT-D "|SUM=" WS-MNY-DISP
+               "|SHA256=" WS-TXN-SHA
+            DELIMITED BY SIZE INTO FD-MAN-REC
+        END-STRING
+        WRITE FD-MAN-REC
+    END-PERFORM
+
+    MOVE WS-RING-MNY-TOT TO WS-MNY-DISP
+    MOVE SPACES TO FD-MAN-REC
+    STRING "REPLAY|./bin/ledgerbol-gen " FUNCTION TRIM(WS-PROFILE)
+           " " FUNCTION TRIM(WS-ARG-SEED)
+           " " FUNCTION TRIM(WS-ARG-CNT) " " FUNCTION TRIM(WS-ARG-DATE) " "
+           FUNCTION TRIM(WS-ARG-SEQ) " " FUNCTION TRIM(WS-OUT-DIR)
+        DELIMITED BY SIZE INTO FD-MAN-REC
+    END-STRING
+    WRITE FD-MAN-REC
+    CLOSE MAN-FILE
+
+    DISPLAY "LEDGERBOL-GEN OK: profile=" FUNCTION TRIM(WS-PROFILE)
+            " bus-date=" WS-BUS-DATE " agents=5 per-agent=" WS-COUNT-D
+            " total-txns=" WS-RING-TOT-CNT " total-sum=" WS-MNY-DISP
+    DISPLAY "REPLAY: ./bin/ledgerbol-gen " FUNCTION TRIM(WS-PROFILE)
+            " " FUNCTION TRIM(WS-ARG-SEED)
+            " " FUNCTION TRIM(WS-ARG-CNT) " " FUNCTION TRIM(WS-ARG-DATE) " "
+            FUNCTION TRIM(WS-ARG-SEQ) " " FUNCTION TRIM(WS-OUT-DIR)
+    MOVE 0 TO RETURN-CODE
+    .
 
 NEXT-RAND.
     COMPUTE WS-PRNG-PROD = (WS-SEED * 1103515245) + 12345
