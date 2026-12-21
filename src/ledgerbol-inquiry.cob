@@ -37,9 +37,6 @@ FILE-CONTROL.
     SELECT MERK-FILE ASSIGN TO WS-MERK-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
-    SELECT MANIF-FILE ASSIGN TO WS-MANIF-PATH
-        ORGANIZATION IS LINE SEQUENTIAL
-        FILE STATUS IS WS-FSTAT.
     SELECT RCPT-FILE ASSIGN TO WS-RCPT-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
@@ -69,9 +66,6 @@ COPY "summary-rec.cpy".
 
 FD  MERK-FILE.
 01  FD-MERK-REC               PIC X(160).
-
-FD  MANIF-FILE.
-01  FD-MANIF-REC              PIC X(160).
 
 FD  RCPT-FILE.
 01  FD-RCPT-REC               PIC X(132).
@@ -105,11 +99,12 @@ COPY "rej-rec.cpy".
 01  WS-REJ-PATH               PIC X(64) VALUE SPACES.
 01  WS-SUM-PATH               PIC X(64) VALUE SPACES.
 01  WS-MERK-PATH              PIC X(64) VALUE SPACES.
-01  WS-MANIF-PATH             PIC X(64) VALUE SPACES.
 01  WS-RCPT-PATH              PIC X(64) VALUE SPACES.
 01  WS-MST-ROOT               PIC X(64) VALUE "(NOT PUBLISHED)".
 01  WS-MF-SEAL                PIC X(64) VALUE "(NONE)".
-01  WS-EVID-STATE             PIC X(22) VALUE "UNVERIFIED-NO-MANIFEST".
+01  WS-EVID-STATE             PIC X(24) VALUE "UNVERIFIED-NO-MANIFEST".
+01  WS-EVID-REASON            PIC X(32) VALUE SPACES.
+01  WS-SNAP-DIR               PIC X(192) VALUE ".".
 01  WS-DISP-P                 PIC Z(5)9.
 01  WS-DISP-H                 PIC Z(5)9.
 01  WS-DISP-R                 PIC Z(5)9.
@@ -170,6 +165,14 @@ COPY "rej-rec.cpy".
        10 IP-STATUS           PIC X(1).
 
 01  WS-REJ-CNT                PIC 9(3) COMP-5 VALUE 0.
+*> Views are bounded. A count taken from a cut-off table is never shown as a
+*> total, and a register that could not be read is never shown as empty.
+01  WS-REJ-TOTAL              PIC 9(6) VALUE 0.
+01  WS-REJ-READ               PIC 9 VALUE 0.
+01  WS-SUM-OK                 PIC 9 VALUE 0.
+01  WS-CUT                    PIC 9 VALUE 0.
+01  WS-ACCT-CUT               PIC 9 VALUE 0.
+01  WS-DISP-TOTAL             PIC Z(5)9.
 01  WS-REJ-TBL.
     05 WS-REJ-ITEM OCCURS 128 TIMES.
        10 IR-AGENT            PIC X(12).
@@ -363,8 +366,14 @@ LOAD-ALL-STATE.
     IF WS-FSTAT NOT = "00"
         EXIT PARAGRAPH
     END-IF
+    MOVE SPACES TO CTRL-REC
     READ CTRL-FILE
+        AT END CONTINUE
+    END-READ
     CLOSE CTRL-FILE
+    IF CTRL-GEN-NUM IS NOT NUMERIC OR CTRL-BUS-DATE IS NOT NUMERIC
+        EXIT PARAGRAPH
+    END-IF
 
     MOVE CTRL-GEN-NUM  TO WS-GEN WS-GEN-STR
     MOVE CTRL-BUS-DATE TO WS-BUS-DATE
@@ -380,15 +389,22 @@ LOAD-ALL-STATE.
     STRING "master/rejects.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-REJ-PATH
     STRING "master/summary.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-SUM-PATH
     STRING "master/merkle.g"  WS-GEN-STR DELIMITED BY SIZE INTO WS-MERK-PATH
-    MOVE SPACES TO WS-MANIF-PATH WS-RCPT-PATH
-    STRING "master/manifest.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MANIF-PATH
+    MOVE SPACES TO WS-RCPT-PATH
     STRING "reports/shift-receipt.g" WS-GEN-STR ".txt" DELIMITED BY SIZE INTO WS-RCPT-PATH
 
     *> Load summary
     INITIALIZE SUMMARY-REC
     OPEN INPUT SUM-FILE
+    MOVE 0 TO WS-SUM-OK WS-CUT WS-ACCT-CUT
     IF WS-FSTAT = "00"
         READ SUM-FILE
+            AT END CONTINUE
+            NOT AT END
+                IF SUM-RECS-POSTED IS NUMERIC AND SUM-RECS-HELD IS NUMERIC
+                    AND SUM-RECS-REJECTED IS NUMERIC AND SUM-RECS-SKIPPED IS NUMERIC
+                    MOVE 1 TO WS-SUM-OK
+                END-IF
+        END-READ
         CLOSE SUM-FILE
     END-IF
 
@@ -398,35 +414,15 @@ LOAD-ALL-STATE.
     IF WS-FSTAT = "00"
         READ MERK-FILE
             NOT AT END
-                IF FD-MERK-REC(1:9) = "MST-ROOT|"
+                IF FD-MERK-REC(1:9) = "MST-RTV2|" OR FD-MERK-REC(1:9) = "MST-ROOT|"
                     MOVE FD-MERK-REC(40:64) TO WS-MST-ROOT
                 END-IF
         END-READ
         CLOSE MERK-FILE
     END-IF
 
-    *> Load canonical generation manifest seal for honest cockpit evidence state
-    MOVE "(NONE)" TO WS-MF-SEAL
-    MOVE "UNVERIFIED-NO-MANIFEST" TO WS-EVID-STATE
-    MOVE 0 TO WS-EOF
-    OPEN INPUT MANIF-FILE
-    IF WS-FSTAT = "00"
-        PERFORM UNTIL WS-EOF = 1
-            READ MANIF-FILE
-                AT END MOVE 1 TO WS-EOF
-                NOT AT END
-                    IF FD-MANIF-REC(1:8) = "MF-SEAL|"
-                        MOVE FD-MANIF-REC(9:64) TO WS-MF-SEAL
-                        IF CTRL-STATUS = "OK"
-                            MOVE "VERIFIED-MANIFEST" TO WS-EVID-STATE
-                        ELSE
-                            MOVE "STALE/UNVERIFIED" TO WS-EVID-STATE
-                        END-IF
-                    END-IF
-            END-READ
-        END-PERFORM
-        CLOSE MANIF-FILE
-    END-IF
+    *> Recompute the evidence state; a manifest file being present proves nothing
+    CALL "SNAP-CHECK" USING WS-SNAP-DIR WS-EVID-STATE WS-EVID-REASON WS-MF-SEAL CTRL-REC
 
     *> Load master accounts
     MOVE 0 TO WS-ACCT-CNT WS-EOF WS-MNY-TB
@@ -439,6 +435,14 @@ LOAD-ALL-STATE.
             READ MAST-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
+                    IF WS-ACCT-CNT >= 256
+                        MOVE 1 TO WS-CUT WS-ACCT-CUT WS-EOF
+                        EXIT PERFORM CYCLE
+                    END-IF
+                    IF MAST-BALANCE IS NOT NUMERIC OR MAST-CREDIT-LIMIT IS NOT NUMERIC
+                        MOVE 1 TO WS-CUT WS-ACCT-CUT WS-EOF
+                        EXIT PERFORM CYCLE
+                    END-IF
                     ADD 1 TO WS-ACCT-CNT
                     MOVE MAST-ACCT-ID      TO IA-ACCT-ID(WS-ACCT-CNT)
                     MOVE MAST-AGENT-ID     TO IA-AGENT-ID(WS-ACCT-CNT)
@@ -464,6 +468,10 @@ LOAD-ALL-STATE.
             END-READ
         END-PERFORM
         CLOSE MAST-FILE
+    END-IF
+    *> A sum over fewer rows than the close committed is not a trial balance
+    IF WS-ACCT-CNT NOT = CTRL-ACCT-COUNT
+        MOVE 1 TO WS-CUT WS-ACCT-CUT
     END-IF
 
     *> Load journal history across generations g0001..gNNNN
@@ -491,6 +499,8 @@ LOAD-ALL-STATE.
                             MOVE JRN-AMOUNT       TO IJ-MNY-AMT(WS-JRN-CNT)
                             MOVE JRN-SOURCE       TO IJ-SOURCE(WS-JRN-CNT)
                             MOVE JRN-MEMO(1:28)   TO IJ-MEMO(WS-JRN-CNT)
+                        ELSE
+                            MOVE 1 TO WS-CUT
                         END-IF
                 END-READ
             END-PERFORM
@@ -515,6 +525,8 @@ LOAD-ALL-STATE.
                         MOVE HOLD-AMOUNT      TO IH-MNY-AMT(WS-HOLD-CNT)
                         MOVE HOLD-EXPIRY-DATE TO IH-EXPIRY(WS-HOLD-CNT)
                         MOVE HOLD-STATUS      TO IH-STATUS(WS-HOLD-CNT)
+                    ELSE
+                        IF HOLD-ID NOT = SPACES MOVE 1 TO WS-CUT END-IF
                     END-IF
             END-READ
         END-PERFORM
@@ -537,20 +549,27 @@ LOAD-ALL-STATE.
                         MOVE PEND-CR-ACCT  TO IP-CR(WS-PEND-CNT)
                         MOVE PEND-AMOUNT   TO IP-MNY-AMT(WS-PEND-CNT)
                         MOVE PEND-STATUS   TO IP-STATUS(WS-PEND-CNT)
+                    ELSE
+                        IF PEND-ID NOT = SPACES MOVE 1 TO WS-CUT END-IF
                     END-IF
             END-READ
         END-PERFORM
         CLOSE PEND-FILE
     END-IF
 
-    MOVE 0 TO WS-REJ-CNT
+    MOVE 0 TO WS-REJ-CNT WS-REJ-TOTAL WS-REJ-READ
     OPEN INPUT REJ-FILE
     IF WS-FSTAT = "00"
+        MOVE 1 TO WS-REJ-READ
         MOVE 0 TO WS-EOF
         PERFORM UNTIL WS-EOF = 1
             READ REJ-FILE INTO REJ-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
+                    IF REJ-CODE NOT = SPACES
+                        ADD 1 TO WS-REJ-TOTAL
+                        IF WS-REJ-CNT >= 128 MOVE 1 TO WS-CUT END-IF
+                    END-IF
                     IF REJ-CODE NOT = SPACES AND WS-REJ-CNT < 128
                         ADD 1 TO WS-REJ-CNT
                         MOVE REJ-AGENT-ID    TO IR-AGENT(WS-REJ-CNT)
@@ -562,12 +581,16 @@ LOAD-ALL-STATE.
         END-PERFORM
         CLOSE REJ-FILE
     END-IF
+    IF WS-CUT = 1
+        MOVE "PARTIAL VIEW (LIMIT). SEE master/ FOR ALL ROWS." TO WS-MSG
+    END-IF
     .
 
 RENDER-ACTIVE-VIEW.
     MOVE SPACES TO WS-SCR-BODY WS-SCR-HDR WS-SCR-MSG
     MOVE WS-MNY-TB TO WS-MNY-FMT-IN
     PERFORM FORMAT-13
+    IF WS-ACCT-CUT = 1 MOVE "UNKNOWN" TO WS-FMT13 END-IF
     STRING " LEDGERBOL/3270  GEN:g" WS-GEN-STR "  DATE:" WS-DATE-FMT
            "  TB:" FUNCTION TRIM(WS-FMT13) "  SEAL:" CTRL-STATUS "  [" WS-THEME "]"
         DELIMITED BY SIZE INTO WS-SCR-HDR
@@ -619,10 +642,16 @@ RENDER-MENU.
     MOVE "    G        - AGENT POLICY GUARDRAILS (TXN / DAILY / HITL / CREDIT)" TO WS-LINE(17)
     MOVE "    I        - LIVE INCOME STATEMENT (REVENUE / EXPENSE / NET INCOME)" TO WS-LINE(18)
     MOVE "    X        - EXCEPTION COCKPIT (HELD + REJECTED)  |  Y = EXPORT SHIFT RECEIPT" TO WS-LINE(19)
-    STRING "    EVIDENCE : " FUNCTION TRIM(WS-EVID-STATE)
-           "  [SYNTHETIC-ONLY READ-ONLY SNAPSHOT]"
-        DELIMITED BY SIZE INTO WS-LINE(20)
-    END-STRING
+    IF FUNCTION TRIM(WS-EVID-STATE) = "VERIFIED-MANIFEST"
+        STRING "    EVIDENCE : VERIFIED-MANIFEST  [SYNTHETIC-ONLY READ-ONLY SNAPSHOT]"
+            DELIMITED BY SIZE INTO WS-LINE(20)
+        END-STRING
+    ELSE
+        STRING "    EVIDENCE : " FUNCTION TRIM(WS-EVID-STATE) " " FUNCTION TRIM(WS-EVID-REASON)
+               " [SYNTHETIC]"
+            DELIMITED BY SIZE INTO WS-LINE(20)
+        END-STRING
+    END-IF
     .
 
 RENDER-ACCTS.
@@ -1101,6 +1130,9 @@ RENDER-EXCEPTIONS.
     MOVE SUM-RECS-HELD     TO WS-DISP-H
     MOVE SUM-RECS-REJECTED TO WS-DISP-R
     MOVE SUM-RECS-SKIPPED  TO WS-DISP-S
+    IF WS-SUM-OK = 0
+        MOVE "?" TO WS-DISP-P(1:6) WS-DISP-H(1:6) WS-DISP-R(1:6) WS-DISP-S(1:6)
+    END-IF
     STRING "  EVIDENCE: " FUNCTION TRIM(WS-EVID-STATE)
            "  POST=" FUNCTION TRIM(WS-DISP-P)
            " HELD=" FUNCTION TRIM(WS-DISP-H)
@@ -1120,7 +1152,15 @@ RENDER-EXCEPTIONS.
         END-STRING
     END-PERFORM
     IF WS-REJ-CNT = 0
-        MOVE "  (NO EXCEPTIONS IN THIS GENERATION - ALL SUBMITTED ITEMS POSTED CLEANLY)" TO WS-LINE(6)
+        IF FUNCTION TRIM(WS-EVID-STATE) = "VERIFIED-MANIFEST"
+            IF SUM-RECS-HELD = 0 AND SUM-RECS-REJECTED = 0
+                MOVE "  (NO EXCEPTIONS IN THIS GENERATION - ALL SUBMITTED ITEMS POSTED CLEANLY)" TO WS-LINE(6)
+            ELSE
+                MOVE "  (NO REJECT ROWS - SEE HELD COUNT ABOVE AND THE PENDING QUEUE)" TO WS-LINE(6)
+            END-IF
+        ELSE
+            MOVE "  (EXCEPTIONS UNKNOWN - SNAPSHOT NOT VERIFIED, DO NOT READ THIS AS ZERO)" TO WS-LINE(6)
+        END-IF
     END-IF
     STRING "  EVIDENCE PATH: master/rejects.g" WS-GEN-STR "  |  master/manifest.g" WS-GEN-STR
         DELIMITED BY SIZE INTO WS-LINE(19)
@@ -1138,6 +1178,7 @@ EXPORT-SHIFT-RECEIPT.
     MOVE SPACES TO FD-RCPT-REC
     STRING "GENERATION     : g" WS-GEN-STR "   DATE: " WS-DATE-FMT
            "   EVIDENCE: " FUNCTION TRIM(WS-EVID-STATE)
+           " (" FUNCTION TRIM(WS-EVID-REASON) ")"
         DELIMITED BY SIZE INTO FD-RCPT-REC
     END-STRING
     WRITE FD-RCPT-REC
@@ -1150,12 +1191,25 @@ EXPORT-SHIFT-RECEIPT.
     MOVE SPACES TO FD-RCPT-REC
     STRING "MANIFEST-SEAL  : " WS-MF-SEAL DELIMITED BY SIZE INTO FD-RCPT-REC
     WRITE FD-RCPT-REC
-    MOVE WS-REJ-CNT TO WS-DISP-R
+    MOVE WS-REJ-TOTAL TO WS-DISP-TOTAL
     MOVE SPACES TO FD-RCPT-REC
-    STRING "EXCEPTIONS     : " FUNCTION TRIM(WS-DISP-R)
-           " (source: master/rejects.g" WS-GEN-STR ")"
-        DELIMITED BY SIZE INTO FD-RCPT-REC
-    END-STRING
+    EVALUATE TRUE
+        WHEN WS-REJ-READ = 0
+            STRING "EXCEPTIONS     : UNKNOWN (missing: master/rejects.g" WS-GEN-STR ")"
+                DELIMITED BY SIZE INTO FD-RCPT-REC
+        WHEN WS-REJ-TOTAL > WS-REJ-CNT
+            STRING "EXCEPTIONS     : " FUNCTION TRIM(WS-DISP-TOTAL)
+                   " (PARTIAL: first 128 listed; source: master/rejects.g" WS-GEN-STR ")"
+                DELIMITED BY SIZE INTO FD-RCPT-REC
+        WHEN FUNCTION TRIM(WS-EVID-STATE) NOT = "VERIFIED-MANIFEST"
+            STRING "EXCEPTIONS     : " FUNCTION TRIM(WS-DISP-TOTAL)
+                   " ROWS READ, UNVERIFIED (source: master/rejects.g" WS-GEN-STR ")"
+                DELIMITED BY SIZE INTO FD-RCPT-REC
+        WHEN OTHER
+            STRING "EXCEPTIONS     : " FUNCTION TRIM(WS-DISP-TOTAL)
+                   " (source: master/rejects.g" WS-GEN-STR ")"
+                DELIMITED BY SIZE INTO FD-RCPT-REC
+    END-EVALUATE
     WRITE FD-RCPT-REC
     PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-REJ-CNT
         MOVE SPACES TO FD-RCPT-REC

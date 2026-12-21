@@ -35,6 +35,16 @@ WORKING-STORAGE SECTION.
 01  WS-SAVED-CH               PIC X(1) VALUE SPACE.
 01  WS-SIZE-ERR               PIC 9 VALUE 0.
 
+01  WS-F-MODE                 PIC X(1) VALUE "M".
+01  WS-F-DATA                 PIC X(4096) VALUE SPACES.
+01  WS-F-LEN                  PIC 9(6) COMP-5 VALUE 0.
+01  WS-F-ERR                  PIC 9 VALUE 0.
+01  WS-F-A                    PIC X(64) VALUE SPACES.
+01  WS-F-B                    PIC X(64) VALUE SPACES.
+01  WS-F-NODE                 PIC X(64) VALUE SPACES.
+01  WS-F-ACCEPTED             PIC 9 VALUE 0.
+01  WS-F-LAST                 PIC 9 VALUE 0.
+
 PROCEDURE DIVISION.
 MAIN-PARA.
     *> Construct balanced 4-account ledger (+1000, -400, -350, -250 => sum = 0.00)
@@ -85,7 +95,7 @@ MAIN-PARA.
                                 WS-DEPTH WS-ROOT-HASH WS-MNY-ROOT-SUM
                                 WS-PROOF-TBL WS-STAT
         IF WS-STAT = 0
-            DISPLAY "PASS: Inclusion + 0.00 solvency proof verified for leaf " WS-I
+            DISPLAY "PASS: Inclusion + 0.00 sum proof verified for leaf " WS-I
             ADD 1 TO WS-PASS
         ELSE
             DISPLAY "FAIL: Proof failed for leaf " WS-I
@@ -136,7 +146,7 @@ MAIN-PARA.
         ADD 1 TO WS-FAIL
     END-IF
 
-    *> 5. Negative: Unbalanced ledger (sum = +0.01 != 0.00) must fail solvency check
+    *> 5. Negative: Unbalanced ledger (sum = +0.01 != 0.00) must fail
     ADD 0.01 TO WL-MNY-BAL(1)
         ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
     END-ADD
@@ -151,12 +161,14 @@ MAIN-PARA.
                             WS-DEPTH WS-ROOT-HASH WS-MNY-ROOT-SUM
                             WS-PROOF-TBL WS-STAT
     IF WS-STAT NOT = 0
-        DISPLAY "PASS: Rejected proof against insolvent (+0.01) Merkle Sum Root"
+        DISPLAY "PASS: Rejected proof against unbalanced (+0.01) Merkle Sum Root"
         ADD 1 TO WS-PASS
     ELSE
-        DISPLAY "FAIL: Accepted proof against insolvent root!"
+        DISPLAY "FAIL: Accepted proof against unbalanced root!"
         ADD 1 TO WS-FAIL
     END-IF
+
+    PERFORM SPLIT-FORGERY
 
     DISPLAY "TEST-MERKLE SUMMARY: pass=" WS-PASS " fail=" WS-FAIL
     IF WS-FAIL > 0 OR WS-SIZE-ERR > 0
@@ -165,3 +177,94 @@ MAIN-PARA.
         MOVE 0 TO RETURN-CODE
     END-IF
     STOP RUN.
+
+SPLIT-FORGERY.
+    *> 6. Vault holds 400.00 but two depositors are owed 400.00 each. The forger
+    *> publishes one root and tells each depositor that the other one holds 0.
+    MOVE 20000001 TO WL-ACCT-ID(1)
+    MOVE "ALICE"  TO WL-AGENT-ID(1)
+    MOVE -400.00  TO WL-MNY-BAL(1)
+    MOVE 20000002 TO WL-ACCT-ID(2)
+    MOVE "BOB"    TO WL-AGENT-ID(2)
+    MOVE 0        TO WL-MNY-BAL(2)
+    MOVE 10000000 TO WL-ACCT-ID(3)
+    MOVE "SYSTEM" TO WL-AGENT-ID(3)
+    MOVE 400.00   TO WL-MNY-BAL(3)
+    MOVE 0        TO WL-MNY-BAL(4)
+    *> Leaf hashes of the true claims: ALICE -400.00 (WS-F-A), BOB -400.00 (WS-F-B)
+    MOVE "MST-LEAF|20000001|-000000000040000|A|ALICE       " TO WS-F-DATA
+    MOVE 49 TO WS-F-LEN
+    CALL "SHA256" USING WS-F-MODE WS-F-DATA WS-F-LEN WS-F-A WS-F-ERR
+    MOVE "MST-LEAF|20000002|-000000000040000|A|BOB         " TO WS-F-DATA
+    CALL "SHA256" USING WS-F-MODE WS-F-DATA WS-F-LEN WS-F-B WS-F-ERR
+    *> The right half (vault, empty account) comes from an honest proof
+    MOVE "P" TO WS-OP
+    MOVE 1 TO WS-TARGET-IDX
+    CALL "MERKLE-SUM" USING WS-OP WS-LEAF-CNT WS-TARGET-IDX WS-LEAF-TBL
+                            WS-DEPTH WS-ROOT-HASH WS-MNY-ROOT-SUM
+                            WS-PROOF-TBL WS-STAT
+
+    *> 6a. Format 1 node: the total -400.00 fits both stories, so it must be refused
+    MOVE SPACES TO WS-F-DATA
+    STRING "MST-NODE|" WS-F-A "|" WS-F-B "|-000000000040000" DELIMITED BY SIZE INTO WS-F-DATA
+    MOVE 155 TO WS-F-LEN
+    CALL "SHA256" USING WS-F-MODE WS-F-DATA WS-F-LEN WS-F-NODE WS-F-ERR
+    MOVE SPACES TO WS-F-DATA
+    STRING "MST-NODE|" WS-F-NODE "|" WP-SIB-HASH(2) "|+000000000000000"
+        DELIMITED BY SIZE INTO WS-F-DATA
+    CALL "SHA256" USING WS-F-MODE WS-F-DATA WS-F-LEN WS-ROOT-HASH WS-F-ERR
+    PERFORM ASK-BOTH-DEPOSITORS
+    IF WS-F-ACCEPTED = 0
+        DISPLAY "PASS: Refused both split-sum proofs built with the format 1 node rule"
+        ADD 1 TO WS-PASS
+    ELSE
+        DISPLAY "FAIL: Accepted a format 1 split-sum proof"
+        ADD 1 TO WS-FAIL
+    END-IF
+
+    *> 6b. Format 2 node: the forger must commit to one story, and BOB sees it
+    MOVE SPACES TO WS-F-DATA
+    STRING "MST-NODE2|" WS-F-A "|-000000000040000|" WS-F-B "|+000000000000000"
+        DELIMITED BY SIZE INTO WS-F-DATA
+    MOVE 173 TO WS-F-LEN
+    CALL "SHA256" USING WS-F-MODE WS-F-DATA WS-F-LEN WS-F-NODE WS-F-ERR
+    MOVE SPACES TO WS-F-DATA
+    STRING "MST-NODE2|" WS-F-NODE "|-000000000040000|" WP-SIB-HASH(2) "|+000000000040000"
+        DELIMITED BY SIZE INTO WS-F-DATA
+    CALL "SHA256" USING WS-F-MODE WS-F-DATA WS-F-LEN WS-ROOT-HASH WS-F-ERR
+    PERFORM ASK-BOTH-DEPOSITORS
+    IF WS-F-ACCEPTED = 1 AND WS-F-LAST = 1
+        DISPLAY "PASS: One root cannot tell two depositors that the other holds 0.00"
+        ADD 1 TO WS-PASS
+    ELSE
+        DISPLAY "FAIL: Split-sum forgery accepted by " WS-F-ACCEPTED " depositors"
+        ADD 1 TO WS-FAIL
+    END-IF
+    .
+
+ASK-BOTH-DEPOSITORS.
+    MOVE 0 TO WS-F-ACCEPTED WS-F-LAST
+    MOVE "V" TO WS-OP
+    MOVE WS-LEAF-ITEM(1) TO WS-SINGLE-ITEM(1)
+    MOVE "R"    TO WP-DIR(1)
+    MOVE WS-F-B TO WP-SIB-HASH(1)
+    MOVE 0      TO WP-SIB-MNY-SUM(1)
+    CALL "MERKLE-SUM" USING WS-OP WS-LEAF-CNT WS-TARGET-IDX WS-SINGLE-TBL
+                            WS-DEPTH WS-ROOT-HASH WS-MNY-ROOT-SUM
+                            WS-PROOF-TBL WS-STAT
+    IF WS-STAT = 0
+        ADD 1 TO WS-F-ACCEPTED
+        MOVE 1 TO WS-F-LAST
+    END-IF
+    MOVE WS-LEAF-ITEM(2) TO WS-SINGLE-ITEM(1)
+    MOVE -400.00 TO WS-S-MNY-BAL(1)
+    MOVE "L"    TO WP-DIR(1)
+    MOVE WS-F-A TO WP-SIB-HASH(1)
+    CALL "MERKLE-SUM" USING WS-OP WS-LEAF-CNT WS-TARGET-IDX WS-SINGLE-TBL
+                            WS-DEPTH WS-ROOT-HASH WS-MNY-ROOT-SUM
+                            WS-PROOF-TBL WS-STAT
+    IF WS-STAT = 0
+        ADD 1 TO WS-F-ACCEPTED
+        MOVE 2 TO WS-F-LAST
+    END-IF
+    .

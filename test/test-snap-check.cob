@@ -1,0 +1,54 @@
+>>SOURCE FORMAT FREE
+IDENTIFICATION DIVISION.
+PROGRAM-ID. TEST-SNAP-CHECK.
+*> Calls SNAP-CHECK the way a reader does and prints its verdict:
+*>   test-snap-check <workspace> [<workspace the figures were loaded from>]
+*> With a second path the caller holds another control record, as it would if a
+*> close committed between loading its figures and checking the evidence.
+
+ENVIRONMENT DIVISION.
+INPUT-OUTPUT SECTION.
+FILE-CONTROL.
+    SELECT CTRL-FILE ASSIGN TO WS-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+
+DATA DIVISION.
+FILE SECTION.
+FD  CTRL-FILE.
+01  FD-CTRL                   PIC X(160).
+
+WORKING-STORAGE SECTION.
+01  WS-PATH                   PIC X(256) VALUE SPACES.
+01  WS-FSTAT                  PIC XX VALUE SPACES.
+01  WS-ARGC                   PIC 9(4) COMP-5 VALUE 0.
+01  WS-DIR                    PIC X(192) VALUE SPACES.
+01  WS-FROM                   PIC X(192) VALUE SPACES.
+01  WS-STATE                  PIC X(24) VALUE SPACES.
+01  WS-REASON                 PIC X(32) VALUE SPACES.
+01  WS-SEAL                   PIC X(64) VALUE SPACES.
+01  WS-CTRL                   PIC X(160) VALUE SPACES.
+
+PROCEDURE DIVISION.
+MAIN-PARA.
+    ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
+    ACCEPT WS-DIR FROM ARGUMENT-VALUE
+    MOVE WS-DIR TO WS-FROM
+    IF WS-ARGC > 1
+        ACCEPT WS-FROM FROM ARGUMENT-VALUE
+    END-IF
+    STRING FUNCTION TRIM(WS-FROM) "/master/control.dat" DELIMITED BY SIZE INTO WS-PATH
+    OPEN INPUT CTRL-FILE
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "FAIL: cannot open " FUNCTION TRIM(WS-PATH) UPON SYSERR
+        MOVE 1 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    READ CTRL-FILE
+        AT END CONTINUE
+        NOT AT END MOVE FD-CTRL TO WS-CTRL
+    END-READ
+    CLOSE CTRL-FILE
+    CALL "SNAP-CHECK" USING WS-DIR WS-STATE WS-REASON WS-SEAL WS-CTRL
+    DISPLAY FUNCTION TRIM(WS-STATE) "/" FUNCTION TRIM(WS-REASON)
+    STOP RUN.

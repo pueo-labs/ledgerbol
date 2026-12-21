@@ -118,6 +118,9 @@ COPY "hold-rec.cpy".
 01  WS-MF-LINES               PIC 9(3) COMP-5 VALUE 0.
 
 01  WS-MST-OP                 PIC X(1) VALUE "B".
+01  WS-MST-V2-SEEN            PIC 9 VALUE 0.
+01  WS-MERK-SEEN              PIC 9 VALUE 0.
+01  WS-MANIF-SEEN             PIC 9 VALUE 0.
 01  WS-MST-TGT                PIC 9(4) COMP-5 VALUE 1.
 01  WS-MST-CNT                PIC 9(4) COMP-5 VALUE 0.
 01  WS-MST-LEAVES.
@@ -351,6 +354,12 @@ VERIFY-GENESIS.
                     END-ADD
                 END-IF
         END-READ
+        IF WS-FSTAT(1:1) > "1"
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Read error (status=" WS-FSTAT ")"
+            MOVE 0 TO WS-GEN-OK
+            ADD 1 TO WS-FAILS
+            MOVE 1 TO WS-EOF
+        END-IF
     END-PERFORM
     CLOSE MAST-FILE
 
@@ -456,6 +465,12 @@ VERIFY-GENERATION.
                     END-ADD
                 END-IF
         END-READ
+        IF WS-FSTAT(1:1) > "1"
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Read error (status=" WS-FSTAT ")"
+            MOVE 0 TO WS-GEN-OK
+            ADD 1 TO WS-FAILS
+            MOVE 1 TO WS-EOF
+        END-IF
     END-PERFORM
     CLOSE JRN-FILE
 
@@ -513,6 +528,12 @@ VERIFY-GENERATION.
                     END-SUBTRACT
                 END-IF
         END-READ
+        IF WS-FSTAT(1:1) > "1"
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Read error (status=" WS-FSTAT ")"
+            MOVE 0 TO WS-GEN-OK
+            ADD 1 TO WS-FAILS
+            MOVE 1 TO WS-EOF
+        END-IF
     END-PERFORM
     CLOSE MAST-FILE
 
@@ -543,6 +564,12 @@ VERIFY-GENERATION.
                         END-ADD
                     END-IF
             END-READ
+            IF WS-FSTAT(1:1) > "1"
+                DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Read error (status=" WS-FSTAT ")"
+                MOVE 0 TO WS-GEN-OK
+                ADD 1 TO WS-FAILS
+                MOVE 1 TO WS-EOF
+            END-IF
         END-PERFORM
         CLOSE HOLD-FILE
     END-IF
@@ -592,14 +619,20 @@ VERIFY-GENERATION.
                 ADD 1 TO WS-FAILS
             NOT AT END
                 MOVE WS-I TO WS-MST-CNT
-                MOVE "B"  TO WS-MST-OP
+                *> Format 1 roots are valid history, but never after format 2
+                IF FD-MERK-REC(1:9) = "MST-ROOT|" AND WS-MST-V2-SEEN = 0
+                    MOVE "L" TO WS-MST-OP
+                ELSE
+                    MOVE "B" TO WS-MST-OP
+                    MOVE 1   TO WS-MST-V2-SEEN
+                END-IF
                 MOVE 1    TO WS-MST-TGT
                 CALL "MERKLE-SUM" USING WS-MST-OP WS-MST-CNT WS-MST-TGT
                                         WS-MST-LEAVES WS-MST-DEPTH WS-MST-ROOT
                                         WS-MST-MNY-SUM WS-MST-PROOF-DUMMY
                                         WS-MST-STAT
                 IF WS-MST-STAT NOT = 0 OR WS-MST-MNY-SUM NOT = 0
-                    OR FD-MERK-REC(1:9) NOT = "MST-ROOT|"
+                    OR (WS-MST-OP = "B" AND FD-MERK-REC(1:9) NOT = "MST-RTV2|")
                     OR FD-MERK-REC(40:64) NOT = WS-MST-ROOT
                     DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Merkle Sum Root mismatch"
                     MOVE 0 TO WS-GEN-OK
@@ -607,6 +640,13 @@ VERIFY-GENERATION.
                 END-IF
         END-READ
         CLOSE MERK-FILE
+        MOVE 1 TO WS-MERK-SEEN
+    ELSE
+        IF WS-MERK-SEEN = 1
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Merkle root missing after an earlier one"
+            MOVE 0 TO WS-GEN-OK
+            ADD 1 TO WS-FAILS
+        END-IF
     END-IF
 
     *> Independently verify canonical generation manifest if master/manifest.gNNNN exists
@@ -623,8 +663,15 @@ VERIFY-GEN-MANIFEST.
     STRING "master/manifest.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MANIF-PATH
     OPEN INPUT MANIF-FILE
     IF WS-FSTAT NOT = "00"
+        *> Ledgers from before manifests stay valid; a later gap does not
+        IF WS-MANIF-SEEN = 1
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest missing after an earlier one"
+            MOVE 0 TO WS-GEN-OK
+            ADD 1 TO WS-FAILS
+        END-IF
         EXIT PARAGRAPH
     END-IF
+    MOVE 1 TO WS-MANIF-SEEN
 
     MOVE SPACES TO WS-MF-H-MAST WS-MF-H-JRN WS-MF-H-HOLD WS-MF-H-PEND
                    WS-MF-H-REJ WS-MF-H-HTLC WS-MF-H-MERK WS-MF-H-PQ
@@ -673,6 +720,12 @@ VERIFY-GEN-MANIFEST.
                         MOVE FD-MANIF-REC(9:64) TO WS-MF-SEAL-FILE
                 END-EVALUATE
         END-READ
+        IF WS-FSTAT(1:1) > "1"
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Read error (status=" WS-FSTAT ")"
+            MOVE 0 TO WS-GEN-OK
+            ADD 1 TO WS-FAILS
+            MOVE 1 TO WS-EOF
+        END-IF
     END-PERFORM
     CLOSE MANIF-FILE
 

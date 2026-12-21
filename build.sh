@@ -20,12 +20,10 @@ fi
 mkdir -p bin build .agents
 
 COBC_FLAGS=(-free -Wall -I src/copy)
-COBC_LIB_FLAGS=(-free -Wall -O2 -I src/copy)
-if [ -d src/lib ]; then
-    COBC_LIB_SRCS=(src/lib/*.cob)
-else
-    COBC_LIB_SRCS=()
-fi
+
+# Compile independent programs side by side, bounded so small hosts stay responsive
+BUILD_JOBS="$(nproc 2>/dev/null || echo 2)"
+if [ "$BUILD_JOBS" -gt 8 ]; then BUILD_JOBS=8; fi
 
 build_audit() {
     echo "=== Building COBOL language-rule auditor ==="
@@ -78,39 +76,27 @@ test_audit_planted() {
 }
 
 build_libs() {
-    if [ -d src/lib ] && ls src/lib/*.cob >/dev/null 2>&1; then
-        echo "=== Building COBOL library modules ==="
-        for src in src/lib/*.cob; do
-            base="$(basename "$src" .cob)"
-            "$COBC" -c "${COBC_LIB_FLAGS[@]}" -o "build/${base}.o" "$src"
-        done
-    fi
+    echo "=== Building COBOL library modules ==="
+    printf '%s\0' src/lib/*.cob | xargs -0 -n 1 -P "$BUILD_JOBS" bash -c '
+        "$1" -c -free -Wall -O2 -I src/copy -o "build/$(basename "$2" .cob).o" "$2"
+    ' _ "$COBC"
+}
+
+build_programs() {
+    # xargs exits nonzero if any compile fails, which stops the build (set -e)
+    printf '%s\0' "$1"/*.cob | xargs -0 -n 1 -P "$BUILD_JOBS" bash -c '
+        base="$(basename "$2" .cob)"
+        echo "=== Building bin/${base} ==="
+        "$1" -x -free -Wall -I src/copy -o "bin/${base}" "$2" build/*.o
+    ' _ "$COBC"
 }
 
 build_product() {
-    local objs=()
-    if ls build/*.o >/dev/null 2>&1; then
-        objs=(build/*.o)
-    fi
-    for src in src/*.cob; do
-        [ -e "$src" ] || continue
-        base="$(basename "$src" .cob)"
-        echo "=== Building bin/${base} ==="
-        "$COBC" -x "${COBC_FLAGS[@]}" -o "bin/${base}" "$src" "${objs[@]}"
-    done
+    build_programs src
 }
 
 build_tests() {
-    local objs=()
-    if ls build/*.o >/dev/null 2>&1; then
-        objs=(build/*.o)
-    fi
-    for src in test/*.cob; do
-        [ -e "$src" ] || continue
-        base="$(basename "$src" .cob)"
-        echo "=== Building bin/${base} ==="
-        "$COBC" -x "${COBC_FLAGS[@]}" -o "bin/${base}" "$src" "${objs[@]}"
-    done
+    build_programs test
 }
 
 run_phosphor_test() {
@@ -519,7 +505,7 @@ EOF
             echo "FAIL: ledgerbol-prove VERIFY failed to catch 1-cent tampered proof"
             exit 1
         fi
-        echo "PASS: ledgerbol-prove verified O(log N) inclusion+solvency and caught 1-cent lie (rc=$rc_mst)"
+        echo "PASS: ledgerbol-prove verified O(log N) inclusion and caught 1-cent lie (rc=$rc_mst)"
 
         # Day 3: Rotate PQ key (ROT) using v1 leaf 1 (seq=2) -> resets seq to 0!
         rm -f inbox/*
@@ -800,6 +786,51 @@ run_wave16_tests() {
         "$ROOT_DIR/bin/test-wave16-stress" OVERCAP
         "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
     )
+
+    # 4. Issue #10: Frozen tiny hand-derived RING oracle (count=2 -> 10 posts, 44 legs)
+    #    + full 1,000-post RING fixture byte-for-byte equivalence vs ledgerbol-inbox BUILD
+    if [ -x bin/test-bench-oracle ]; then
+        mkdir -p "$work/ring-tiny/inbox" "$work/ring-tiny/master" "$work/ring-tiny/schedules" "$work/ring-tiny/reports/advice"
+        mkdir -p "$work/ring-full/inbox" "$work/ring-full/master" "$work/ring-full/schedules" "$work/ring-full/reports/advice"
+        mkdir -p "$work/ring-ref/inbox"
+
+        (
+            cd "$work/ring-tiny"
+            "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-gen" RING 42 2 20261202 1 inbox >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        )
+        ./bin/test-bench-oracle ORACLE "$work/ring-tiny" 2
+
+        (
+            cd "$work/ring-full"
+            "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-gen" RING 42 200 20261202 1 inbox >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        )
+        ./bin/test-bench-oracle ORACLE "$work/ring-full" 200
+
+        # Build the prior 5-agent ring via ledgerbol-inbox BUILD (pure bash, zero Python)
+        # and verify 100% byte-for-byte equivalence against ledgerbol-gen RING!
+        local spec ag src_a dst_a pfx k
+        for spec in "RESEARCHER:20000001:20000002:RES" "CODER:20000002:20000003:COD" "REVIEWER:20000003:20000004:REV" "DESIGNER:20000004:20000005:DES" "OPS:20000005:20000001:OPS"; do
+            IFS=':' read -r ag src_a dst_a pfx <<< "$spec"
+            {
+                printf 'H|%s|1|20261202|%s\n' "$ag" "$src_a"
+                for k in $(seq 1 200); do
+                    printf 'D|BN-%s-%05d|XFR|%s|%s| |0.01|0|NONE|BENCH TXN %d\n' "$pfx" "$k" "$src_a" "$dst_a" "$k"
+                done
+            } > "$work/ring-ref/${ag}.pipe"
+            ./bin/ledgerbol-inbox BUILD "$work/ring-ref/${ag}.pipe" "$work/ring-ref/inbox/${ag}.txn" >/dev/null
+            if ! cmp -s "$work/ring-full/inbox/${ag}.txn" "$work/ring-ref/inbox/${ag}.txn"; then
+                echo "FAIL: ledgerbol-gen RING diverged from prior ledgerbol-inbox fixture for ${ag}.txn!"
+                exit 1
+            fi
+        done
+        echo "PASS: ledgerbol-gen RING 5-agent 1,000-txn fixture is byte-for-byte identical to prior fixture"
+    fi
 }
 
 run_wave17_tests() {
@@ -976,17 +1007,37 @@ EOF
     local before_snap after_snap
     before_snap="$(find "$work/snap" -type f | sort | xargs sha256sum | sha256sum | awk '{print $1}')"
 
-    cat > "$work/mcp-in.jsonl" <<'EOF'
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28"}}
-{"jsonrpc":"2.0","method":"notifications/initialized"}
-{"jsonrpc":"2.0","id":2,"method":"tools/list"}
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_close_summary","arguments":{}}}
-{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_reconciliation_receipt","arguments":{"account":"20000001"}}}
-{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_reconciliation_receipt","arguments":{"account":"20000002"}}}
-{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_close_summary","arguments":{"generation":"9999"}}}
-{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"post_transfer","arguments":{}}}
+    # clientInfo.name is deliberately a tool name placed before params.name:
+    # only a path-aware parser routes these requests correctly.
+    local M='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"post_transfer","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}'
+    local BADV='"_meta":{"io.modelcontextprotocol/protocolVersion":"1900-01-01","io.modelcontextprotocol/clientCapabilities":{}}'
+    local NOCAP='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}'
+    cat > "$work/mcp-in.jsonl" <<EOF
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{$M}}
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}
+{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{$M}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{$M,"name":"get_close_summary","arguments":{}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{$M,"name":"get_reconciliation_receipt","arguments":{"account":"20000001"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{$M,"name":"get_reconciliation_receipt","arguments":{"account":"20000002"}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{$M,"name":"get_close_summary","arguments":{"generation":"9999"}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{$M,"name":"post_transfer","arguments":{}}}
 not-a-json-frame
-{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_close_summary","arguments":{"path":"../../etc/passwd"}}}
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{$M,"name":"get_close_summary","arguments":{"path":"../../etc/passwd"}}}
+{"jsonrpc":"2.0","id":9,"method":"resources/list","params":{$M}}
+{"jsonrpc":"2.0","id":10,"method":"tools/list","params":{$BADV}}
+{"jsonrpc":"2.0","id":11,"method":"tools/list"}
+{"jsonrpc":"2.0","id":12,"method":"tools/list","params":{$NOCAP}}
+{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{$M,"name":"get_close_summary","arguments":{"verbose":"1"}}}
+{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{$M,"name":"get_reconciliation_receipt","arguments":{"account":20000001}}}
+{"jsonrpc":"2.0","id":"s-1","method":"tools/call","params":{"arguments":{},"name":"get_close_summary",$M}}
+{"jsonrpc":"2.0","id":15,"method":"tools/list","params":{$M},}
+{"jsonrpc":"2.0","id":16,"method":"tools/list","params":{$M}
+{"jsonrpc":"2.0","id":null,"method":"tools/list","params":{$M}}
+{"jsonrpc":"2.0","id":17,"method":"tools/list","method":"tools/call","params":{$M}}
+{"jsonrpc":"2.0","id":20,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"legacy","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":21,"method":"ping"}
+{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"get_close_summary","arguments":{}}}
 EOF
 
     ./bin/ledgerbol-mcp --snapshot "$work/snap" --principal RESEARCHER < "$work/mcp-in.jsonl" > "$work/mcp-out.jsonl" 2> "$work/mcp-err.log"
@@ -995,17 +1046,17 @@ EOF
     python3 - "$work/mcp-out.jsonl" <<'PYEOF'
 import json, sys
 lines = [l for l in open(sys.argv[1], "r", encoding="utf-8").read().splitlines() if l.strip()]
-assert len(lines) == 9, f"Expected 9 JSON-RPC responses (10 reqs minus 1 notification), got {len(lines)}"
+assert len(lines) == 23, f"Expected 23 JSON-RPC responses (25 frames minus 2 notifications), got {len(lines)}"
 for i, line in enumerate(lines, 1):
     obj = json.loads(line)
     assert obj.get("jsonrpc") == "2.0", f"Line {i} missing jsonrpc 2.0"
 print(f"PASS: All {len(lines)} MCP stdout frames are strictly valid JSON-RPC 2.0 (0 banner chatter)")
 PYEOF
 
-    ./bin/test-mcp "$work/mcp-out.jsonl"
+    ./bin/test-mcp PROTOCOL "$work/mcp-out.jsonl"
 
     # Regression: unowned principal requesting receipt without account MUST receive SCOPE_DENIED (-32003), never Vault #1!
-    printf '{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"get_reconciliation_receipt","arguments":{}}}\n' \
+    printf '{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{%s,"name":"get_reconciliation_receipt","arguments":{}}}\n' "$M" \
         | ./bin/ledgerbol-mcp --snapshot "$work/snap" --principal ROGUE-GHOST > "$work/mcp-rogue.jsonl" 2>/dev/null
     python3 - "$work/mcp-rogue.jsonl" <<'PYEOF'
 import json, sys
@@ -1020,6 +1071,117 @@ PYEOF
         exit 1
     fi
     echo "PASS: Immutable snapshot files byte-identical before and after MCP session"
+}
+
+mcp_evidence_case() {
+    # mcp_evidence_case <snapshot> <mode> <cli-state> <cli-reason> <cli-token> <test-mcp args...>
+    local snap="$1" mode="$2" state="$3" reason="$4" cli_token="$5"
+    shift 5
+    local M='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}'
+    local principal="${MCP_PRINCIPAL:-RESEARCHER}" before after
+    before="$(find "$snap" -type f | sort | xargs sha256sum | sha256sum)"
+    {
+        printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{%s,"name":"get_close_summary","arguments":{}}}\n' "$M"
+        printf '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{%s,"name":"get_reconciliation_receipt","arguments":{}}}\n' "$M"
+    } | ./bin/ledgerbol-mcp --snapshot "$snap" --principal "$principal" > "$snap.out" 2> "$snap.err"
+    ./bin/ledgerbol status --workspace "$snap" --json > "$snap.json"
+    after="$(find "$snap" -type f | sort | xargs sha256sum | sha256sum)"
+    if [ "$before" != "$after" ]; then
+        echo "FAIL: read-only inspection changed files in $snap"
+        exit 1
+    fi
+    ./bin/test-mcp "$mode" "$snap.out" "$@" > "$snap.log" || { cat "$snap.log"; exit 1; }
+    ./bin/test-mcp CLI "$snap.json" "$state" "$reason" "$cli_token" > "$snap.log" || { cat "$snap.log" "$snap.json"; exit 1; }
+    echo "PASS: $(basename "$snap") as $principal -> $state/$reason (MCP stdio and CLI agree, files unchanged)"
+}
+
+run_wave21_tests() {
+    echo "=== Running Wave 21 (#11): snapshot evidence states over real MCP stdio and CLI ==="
+    local work=".agents/wave21-run" d k
+    rm -rf "$work"
+    mkdir -p "$work"
+
+    # Real closes: one posted transfer, a genuinely empty night, 128 and 129 rejects, 256 accounts
+    for d in posted empty rej128 rej129 acct256; do
+        mkdir -p "$work/$d/inbox" "$work/$d/master" "$work/$d/schedules" "$work/$d/reports/advice"
+        (
+            cd "$work/$d"
+            "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+            inbox=RESEARCHER
+            case "$d" in
+                posted)
+                    printf 'H|RESEARCHER|1|20261202|20000001\nD|EV-XFR-001|XFR|20000001|20000002| |10.00|0|NONE|EVIDENCE\n' > in.pipe
+                    ;;
+                rej*)
+                    printf 'H|RESEARCHER|1|20261202|20000001\n' > in.pipe
+                    for k in $(seq 1 "${d#rej}"); do
+                        printf 'D|EV-REJ-%04d|XFR|20000002|20000001| |0.01|0|NONE|NOT MY ACCOUNT\n' "$k" >> in.pipe
+                    done
+                    ;;
+                acct256)
+                    inbox=OPERATOR
+                    printf 'H|OPERATOR|1|20261202|12000000\n' > in.pipe
+                    for k in $(seq 1 236); do
+                        printf 'D|EV-OPN-%04d|OPN|%d|%d| |400.00|0|NONE|AUDITOR     CAP BOUNDARY ACCOUNT    OPER000001000000050000000300\n' \
+                            "$k" "$((20001000 + k))" "$((20001000 + k))" >> in.pipe
+                    done
+                    ;;
+            esac
+            if [ -f in.pipe ]; then
+                "$ROOT_DIR/bin/ledgerbol-inbox" BUILD in.pipe "inbox/$inbox.txn" >/dev/null
+            fi
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        )
+    done
+
+    mcp_evidence_case "$work/posted" VERIFIED VERIFIED-MANIFEST NONE '"posted":1' " posted=1 held=0 rejected=0" " noticeCode=NONE"
+    mcp_evidence_case "$work/empty" VERIFIED VERIFIED-MANIFEST NONE '"posted":0' " posted=0 held=0 rejected=0" " rejectRegister=COMPLETE rejectRows=0"
+    mcp_evidence_case "$work/rej128" VERIFIED VERIFIED-MANIFEST NONE '"rejected":128' " rejectRegister=COMPLETE rejectRows=128" " noticeCode=E013" " noticeScope=COMPLETE"
+    mcp_evidence_case "$work/rej129" VERIFIED VERIFIED-MANIFEST NONE '"rejected":129' " rejectRegister=PARTIAL rejectRows=129" " noticeCode=E013" " noticeScope=PARTIAL"
+    MCP_PRINCIPAL=CODER mcp_evidence_case "$work/rej129" VERIFIED VERIFIED-MANIFEST NONE '"rejected":129' " noticeCode=UNKNOWN" " noticeScope=PARTIAL"
+    mcp_evidence_case "$work/acct256" VERIFIED VERIFIED-MANIFEST NONE '"posted":236' " trialBalance=0.00" " noticeCode=NONE"
+
+    # Throwaway copies, one fault each
+    fault() { rm -rf "$work/$1"; cp -r "$work/${2:-posted}" "$work/$1"; }
+    withheld() { mcp_evidence_case "$work/$1" WITHHELD "$2" "$3" "$4" "$2" "$3"; }
+
+    for k in summary rejects holds merkle journal; do
+        fault "no-$k"
+        rm "$work/no-$k/master/$k.g0001"
+    done
+    withheld no-summary INCOMPLETE MISSING_SUMMARY '"posted":null,"held":null,"rejected":null,"skipped":null'
+    withheld no-rejects INCOMPLETE MISSING_REJECTS '"manifestSeal":"NONE"'
+    withheld no-holds   INCOMPLETE MISSING_HOLDS   '"manifestSeal":"NONE"'
+    withheld no-merkle  INCOMPLETE MISSING_MERKLE  '"manifestSeal":"NONE"'
+    withheld no-journal INCOMPLETE MISSING_JOURNAL '"manifestSeal":"NONE"'
+
+    fault no-manifest; rm "$work/no-manifest/master/manifest.g0001"
+    withheld no-manifest UNVERIFIED-NO-MANIFEST MISSING_MANIFEST '"manifestSeal":"NONE"'
+    fault short-seal; sed -i 's/^MF-SEAL|..../MF-SEAL|/' "$work/short-seal/master/manifest.g0001"
+    withheld short-seal INVALID MALFORMED_SEAL '"manifestSeal":"NONE"'
+    fault wrong-seal; sed -i 's/^MF-SEAL|.*/MF-SEAL|0000000000000000000000000000000000000000000000000000000000000000/' "$work/wrong-seal/master/manifest.g0001"
+    withheld wrong-seal INVALID MANIFEST_SEAL_MISMATCH '"manifestSeal":"NONE"'
+    # An earlier CLI called this file verified: a lone, well-formed seal line
+    fault seal-only; sed -i '1,16d' "$work/seal-only/master/manifest.g0001"
+    withheld seal-only INVALID MALFORMED_MANIFEST '"manifestSeal":"NONE"'
+
+    # control.dat points at g0002 while the renamed artifacts still describe g0001
+    fault wrong-gen
+    for k in "$work"/wrong-gen/master/*.g0001; do mv "$k" "${k%1}2"; done
+    sed -i 's/^0001/0002/' "$work/wrong-gen/master/control.dat"
+    withheld wrong-gen INVALID GENERATION_MISMATCH '"manifestSeal":"NONE"'
+
+    fault bad-summary; sed -i 's/^0001/0009/' "$work/bad-summary/master/summary.g0001"
+    withheld bad-summary INVALID DIGEST_MISMATCH_SUMMARY '"manifestSeal":"NONE"'
+    fault bad-rejects; echo tampered >> "$work/bad-rejects/master/rejects.g0001"
+    withheld bad-rejects INVALID DIGEST_MISMATCH_REJECTS '"manifestSeal":"NONE"'
+
+    # One account over the 256-row cap (one 115-byte record appended)
+    fault acct257 acct256
+    tail -c 115 "$work/acct256/master/master.g0001" >> "$work/acct257/master/master.g0001"
+    withheld acct257 INCOMPLETE ACCOUNT_CAP_EXCEEDED '"manifestSeal":"NONE"'
+    echo "PASS: Wave 21 evidence matrix: 6 verified views, 13 withheld faults, no silent defaults"
 }
 
 run_wave19_tests() {
@@ -1262,113 +1424,403 @@ print("PASS: CLI JSON & 3270 plain shift receipt bind identical seals (0 ANSI, G
 PYEOF
 }
 
-run_benchmarks() {
-    echo "=== Running Automated Multi-Scale Performance Benchmark Suite (100% Pure COBOL) ==="
-    local work
-    work="$(mktemp -d /tmp/ledgerbol-bench.XXXXXX)"
-    trap 'rm -rf "$work"' RETURN
-
-    python3 - "$ROOT_DIR" "$work" <<'PYEOF'
-import os, subprocess, sys, time
+run_evidence_hardening_tests() {
+    echo "=== Running evidence hardening: resealed forgeries, hostile MCP input, bounded cockpit views ==="
+    local work=".agents/hardening-run" d
+    rm -rf "$work"
+    for d in base quoted rej129 acct256; do
+        mkdir -p "$work/$d/inbox" "$work/$d/master" "$work/$d/schedules" "$work/$d/reports/advice"
+        (
+            cd "$work/$d"
+            "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+            inbox=RESEARCHER
+            printf 'H|RESEARCHER|1|20261202|20000001\n' > in.pipe
+            case "$d" in
+                base)
+                    printf 'D|HD-POST-001|XFR|20000001|20000002| |10.00|0|NONE|POSTED\n' >> in.pipe
+                    printf 'D|HD-HOLD-001|XFR|20000001|20000002| |350.00|0|NONE|NEEDS APPROVAL\n' >> in.pipe
+                    ;;
+                quoted)
+                    inbox=OPERATOR
+                    printf 'H|OPERATOR|1|20261202|12000000\n' > in.pipe
+                    printf '%s\n' 'D|HD-OPEN-001|OPN|20001001|20001001| |400.00|0|NONE|A"B\C       QUOTED AGENT NAME       OPER000001000000050000000300' >> in.pipe
+                    ;;
+                rej129)
+                    for k in $(seq 1 129); do
+                        printf 'D|HD-REJ-%04d|XFR|20000002|20000001| |0.01|0|NONE|NOT MY ACCOUNT\n' "$k" >> in.pipe
+                    done
+                    ;;
+                acct256)
+                    inbox=OPERATOR
+                    printf 'H|OPERATOR|1|20261202|12000000\n' > in.pipe
+                    for k in $(seq 1 236); do
+                        printf 'D|HD-OPN-%04d|OPN|%d|%d| |400.00|0|NONE|AUDITOR     CAP BOUNDARY ACCOUNT    OPER000001000000050000000300\n' \
+                            "$k" "$((20001000 + k))" "$((20001000 + k))" >> in.pipe
+                    done
+                    ;;
+            esac
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD in.pipe "inbox/$inbox.txn" >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        )
+    done
+    python3 - "$work" "$ROOT_DIR/bin" <<'PYEOF'
+import hashlib, json, os, pty, select, shutil, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
+work, bins = os.path.abspath(sys.argv[1]), sys.argv[2]
+KEYS = ["master", "journal", "holds", "pending", "rejects", "htlc", "merkle", "pq-keys", "replay", "summary"]
+sha = lambda b: hashlib.sha256(b).hexdigest()
+bad = []
+def check(ok, name, got=""):
+    if not ok:
+        bad.append(name)
+        print("FAIL:", name, got)
 
-root, work = sys.argv[1], sys.argv[2]
+def art(d, k): return os.path.join(work, d, "master", k + ".g0001")
+def rd(p): return open(p, "rb").read()
+def wr(p, b): open(p, "wb").write(b)
+def ctrl(d): return os.path.join(work, d, "master", "control.dat")
+def clone(name, src="base"):
+    shutil.copytree(os.path.join(work, src), os.path.join(work, name))
+    return name
 
-def run_cmd(cmd, cwd=None):
-    t0 = time.perf_counter()
-    p = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    dt = time.perf_counter() - t0
-    if p.returncode != 0:
-        raise RuntimeError(f"Command {cmd} failed (rc={p.returncode}): {p.stdout} {p.stderr}")
-    return dt, p.stdout
+def reseal(d, parent=None, keep_chain=False):
+    """Recompute every unkeyed digest, as anyone able to write the files could."""
+    lines = rd(art(d, "manifest")).decode().splitlines()
+    val = [l.rsplit("|", 1)[1] for l in lines]
+    if parent: val[4] = parent
+    val[5], val[6] = sha(rd(art(d, "master"))), sha(rd(art(d, "journal")))
+    if not keep_chain:
+        val[15] = sha("|".join([val[4], val[2], val[3], val[5], val[6]]).encode())
+    c, s = bytearray(rd(ctrl(d))), bytearray(rd(art(d, "summary")))
+    c[12:76], c[76:140] = val[5].encode(), val[15].encode()
+    s[208:272], s[272:336], s[336:400] = val[5].encode(), val[6].encode(), val[15].encode()
+    wr(ctrl(d), c); wr(art(d, "summary"), s)
+    for i, k in enumerate(KEYS): val[5 + i] = sha(rd(art(d, k)))
+    val[16] = sha("|".join(["MF-V1", val[1]] + val[2:16]).encode())
+    wr(art(d, "manifest"), "".join(l.rsplit("|", 1)[0] + "|" + v + "\n" for l, v in zip(lines, val)).encode())
 
-# 1. Pure-COBOL PQ L-LMS-SHA256 benchmark (3 rounds)
-pq_times = [run_cmd([f"{root}/bin/test-pq"])[0] for _ in range(3)]
-pq_times.sort()
-print(f"[BENCH-1] L-LMS-SHA256 test-pq (3 rounds): min={pq_times[0]:.3f}s median={pq_times[1]:.3f}s max={pq_times[2]:.3f}s", flush=True)
+def patch(p, at, new):
+    b = bytearray(rd(p)); b[at:at + len(new)] = new; wr(p, b)
+def verdict(*dirs):
+    r = subprocess.run([bins + "/test-snap-check", *[os.path.join(work, d) for d in dirs]], capture_output=True, text=True)
+    return r.stdout.strip() or r.stderr.strip()
 
-# 2. Pure-COBOL Hash primitives (SHA-256, SHA-512, SHA3-512 NIST suites)
-t256 = run_cmd([f"{root}/bin/test-sha256"])[0]
-t512 = run_cmd([f"{root}/bin/test-sha512"])[0]
-t3   = run_cmd([f"{root}/bin/test-sha3-512"])[0]
-print(f"[BENCH-2] NIST hash suites: SHA-256={t256*1000:.1f}ms  SHA-512={t512*1000:.1f}ms  SHA3-512={t3*1000:.1f}ms", flush=True)
+# 1. Forgeries whose digests all agree: only the ledger rules can refuse them.
+clone("same"); reseal("same")
+clone("chain"); reseal("chain", parent="ab" * 32, keep_chain=True)
+clone("sumdate"); patch(art("sumdate", "summary"), 4, b"20261203"); reseal("sumdate")
+clone("inv"); patch(art("inv", "summary"), 75, b"N"); reseal("inv")
+clone("tb"); m = rd(art("tb", "master"))[57]; patch(art("tb", "master"), 57, bytes([(m + 0x10) if m < 0x90 else m - 0x10])); reseal("tb")
+clone("owner"); patch(art("owner", "master"), 8, b"MALLORY     "); reseal("owner")
+clone("root"); patch(art("root", "merkle"), 39, b"0" * 64); reseal("root")
+clone("accts"); patch(ctrl("accts"), 140, b"000019")
+clone("holds"); patch(ctrl("holds"), 146, b"000001")
+clone("pends"); patch(ctrl("pends"), 152, b"000000")
+clone("pendx"); patch(ctrl("pendx"), 152, b"0000X1")
+clone("extra"); wr(ctrl("extra"), rd(ctrl("extra")) * 2)
+clone("stale"); patch(ctrl("stale"), 0, b"0002")
+expect = {
+    ("base",): "VERIFIED-MANIFEST/NONE",
+    ("same",): "VERIFIED-MANIFEST/NONE",
+    ("chain",): "INVALID/CHAIN_SEAL_MISMATCH",
+    ("sumdate",): "INVALID/SUMMARY_MISMATCH",
+    ("inv",): "INVALID/INVARIANT_FAILED",
+    ("tb",): "INVALID/TRIAL_BALANCE_NONZERO",
+    ("owner",): "INVALID/MERKLE_ROOT_MISMATCH",
+    ("root",): "INVALID/MERKLE_ROOT_MISMATCH",
+    ("accts",): "INVALID/ACCOUNT_COUNT_MISMATCH",
+    ("holds",): "INVALID/OPEN_ITEM_COUNT_MISMATCH",
+    ("pends",): "INVALID/OPEN_ITEM_COUNT_MISMATCH",
+    ("pendx",): "INVALID/MALFORMED_CONTROL",
+    ("extra",): "INVALID/MALFORMED_CONTROL",
+    ("base", "stale"): "INVALID/SNAPSHOT_CHANGED",
+}
+with ThreadPoolExecutor(4) as pool:
+    for (dirs, want), got in zip(expect.items(), pool.map(lambda d: verdict(*d), expect)):
+        check(got == want, "snapshot " + "+".join(dirs), f"want {want} got {got}")
+if not bad: print(f"PASS: {len(expect)} snapshot verdicts, including 6 forgeries with every digest recomputed")
 
-# 3. Single-node PC batch close: 200 txns (1 agent) and 1,000 txns (5 agents x 200 txns)
-def setup_node(d):
-    for sub in ["inbox", "master", "schedules", "reports/advice"]:
-        os.makedirs(os.path.join(d, sub), exist_ok=True)
-    run_cmd([f"{root}/bin/ledgerbol-init", "20261201"], cwd=d)
+# 1b. Generations sealed before the Merkle node change stay valid history, but a
+# ledger that has used format 2 can never fall back to format 1.
+def old_root(d):
+    sg = lambda n: ("-" if n < 0 else "+") + f"{abs(n):015d}"
+    m, nodes = rd(art(d, "master")), []
+    for i in range(0, len(m), 115):
+        r = m[i:i + 115]
+        h = r[50:58].hex()
+        v = int(h[:-1]) * (-1 if h[-1] == "d" else 1)
+        nodes.append((sha(f"MST-LEAF|{r[:8].decode()}|{sg(v)}|{r[49:50].decode()}|{r[8:20].decode()}".encode()), v))
+    size = 2
+    while size < len(nodes): size *= 2
+    nodes += [(sha(f"MST-PAD|{i:04d}".encode()), 0) for i in range(len(nodes) + 1, size + 1)]
+    while len(nodes) > 1:
+        nodes = [(sha(f"MST-NODE|{a[0]}|{b[0]}|{sg(a[1] + b[1])}".encode()), a[1] + b[1]) for a, b in zip(nodes[::2], nodes[1::2])]
+    patch(art(d, "merkle"), 0, b"MST-ROOT|"); patch(art(d, "merkle"), 39, nodes[0][0].encode())
+def run(d, *cmd):
+    r = subprocess.run([bins + "/" + cmd[0], *cmd[1:]], cwd=os.path.join(work, d), capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+clone("old"); old_root("old"); reseal("old")
+check(verdict("old") == "VERIFIED-MANIFEST/NONE", "format 1 snapshot", verdict("old"))
+rc, out = run("old", "ledgerbol-prove", "PROVE", "20000001", "p.txt")
+check(rc == 1 and "format 1" in out and not os.path.exists(os.path.join(work, "old", "p.txt")), "no proof from a format 1 root", out)
+check(run("old", "ledgerbol-prove", "ROOT")[0] == 1 and rd(art("old", "merkle"))[:9] == b"MST-ROOT|", "a sealed root is never replaced")
+rc, out = run("old", "ledgerbol-batch", "20261203"); check(rc == 0, "close on top of format 1", out)
+g2 = art("old", "merkle").replace("g0001", "g0002")
+check(rd(g2)[:9] == b"MST-RTV2|", "new closes use format 2")
+rc, out = run("old", "ledgerbol-verify"); check(rc == 0, "mixed history replays", out)
+rc, out = run("old", "ledgerbol-prove", "PROVE", "20000001", "p.txt"); check(rc == 0, "format 2 proof", out)
+rc, out = run("old", "ledgerbol-prove", "VERIFY", rd(g2)[39:103].decode(), "p.txt"); check(rc == 0 and "balance" in out, "format 2 proof verifies", out)
+patch(os.path.join(work, "old", "p.txt"), 0, b"PRF-HDR|")
+rc, out = run("old", "ledgerbol-prove", "VERIFY", rd(g2)[39:103].decode(), "p.txt"); check(rc == 1 and "format 1" in out, "format 1 proof refused", out)
+clone("down"); rc, out = run("down", "ledgerbol-batch", "20261203"); check(rc == 0, "second close", out)
+patch(art("down", "merkle").replace("g0001", "g0002"), 0, b"MST-ROOT|")
+rc, out = run("down", "ledgerbol-verify"); check(rc == 1 and "[g0002]: Merkle" in out, "format downgrade refused", out)
+clone("gap"); run("gap", "ledgerbol-batch", "20261203")
+for k in ("merkle", "manifest"): os.remove(art("gap", k).replace("g0001", "g0002"))
+rc, out = run("gap", "ledgerbol-verify"); check(rc == 1 and "Merkle root missing" in out and "Manifest missing" in out, "deleted evidence refused", out)
+if not bad: print("PASS: format 1 history replays, cannot issue inclusion proofs, and cannot follow format 2")
 
-n200 = os.path.join(work, "pc-200")
-setup_node(n200)
-run_cmd([f"{root}/bin/ledgerbol-gen", "BALANCED", "42", "200", "20261202", "1", "inbox"], cwd=n200)
-t_b200, _ = run_cmd([f"{root}/bin/ledgerbol-batch", "20261202"], cwd=n200)
-t_v200, _ = run_cmd([f"{root}/bin/ledgerbol-verify"], cwd=n200)
-met200 = open(os.path.join(n200, "master/metrics.g0001")).read().strip().replace("\n", " | ")
-print(f"[BENCH-3a] PC single-node 200 txns (424 legs): batch={t_b200:.3f}s ({200/t_b200:.0f} txns/s) verify={t_v200:.3f}s", flush=True)
-print(f"           {met200}", flush=True)
+# 1c. The proof tool: full ledgers, sealed files, strict proof files
+def tree(d):
+    return {f: rd(os.path.join(r, f)) for r, _, fs in os.walk(os.path.join(work, d, "master")) for f in fs}
+root = lambda d: rd(art(d, "merkle"))[39:103].decode()
+m = rd(art("acct256", "master"))
+for n in (0, 127, 254, 255):
+    a = m[n * 115:n * 115 + 8].decode()
+    rc, out = run("acct256", "ledgerbol-prove", "PROVE", a, f"p{n}.txt"); check(rc == 0, f"prove account {n + 1} of 256", out)
+    rc, out = run("acct256", "ledgerbol-prove", "VERIFY", root("acct256"), f"p{n}.txt"); check(rc == 0 and a in out, f"verify account {n + 1} of 256", out)
+rc, out = run("acct256", "ledgerbol-prove", "PROVE", "99999999", "none.txt"); check(rc == 1 and "not found" in out, "unknown account of 256", out)
+before = tree("base")
+for args, want in ((["PROVE", "20000001", "master/merkle.g0001"], 1), (["PROVE", "20000001", "./inbox/../master/control.dat"], 1),
+                   (["PROVE", "20000001", "no/such/dir/p.txt"], 1), (["PROVE", "20000001"], 2), (["PROVE", "2000001", "x.txt"], 2),
+                   (["PROVE", "20000001", "x.txt", "12"], 2), (["ROOT", "00012"], 2), (["ROOT"], 0)):
+    rc, out = run("base", "ledgerbol-prove", *args); check(rc == want and "PROVE OK" not in out, "prove " + " ".join(args), f"rc={rc} {out}")
+rc, out = run("base", "ledgerbol", "receipt", "--out", "master/master.g0001"); check(rc == 4, "receipt over a sealed file", f"rc={rc} {out}")
+for _ in range(2):
+    rc, out = run("base", "ledgerbol", "receipt", "--out", "r.json", "--json"); check(rc == 0, "receipt replaces a receipt", out)
+wr(os.path.join(work, "base", "blank.json"), b"")
+rc, out = run("base", "ledgerbol", "receipt", "--out", "blank.json", "--json"); check(rc == 0, "receipt into an empty file", out)
+rc, out = run("base", "ledgerbol", "receipt", "--out", "/dev/null"); check(rc == 0, "receipt to a device", out)
+rc, out = run("base", "ledgerbol", "receipt", "--out", "master/htlc.g0001"); check(rc == 4, "receipt over an empty sealed file", out)
+rc, out = run("base", "ledgerbol-prove", "PROVE", "20000001", "master/merkle.g0000"); check(rc == 1, "proof inside master/", out)
+clone("early"); run("early", "ledgerbol-batch", "20261203")
+for g in "12":
+    for k in ("merkle", "manifest"): os.remove(art("early", k)[:-1] + g)
+rc, out = run("early", "ledgerbol-prove", "ROOT", "0001"); check(rc == 0 and "NOT PUBLISHED" in out and not os.path.exists(art("early", "merkle")), "no root inside an old history", out)
+rc, out = run("early", "ledgerbol-verify"); check(rc == 0, "history from before manifests", out)
+rc, out = run("early", "ledgerbol-prove", "ROOT"); check(rc == 0, "root for the latest generation", out)
+rc, out = run("early", "ledgerbol-verify"); check(rc == 0, "old history with a root at the tip", out)
+check(tree("base") == before, "proof and receipt tools leave master/ unchanged")
+clone("extra-root"); wr(art("extra-root", "merkle"), rd(art("extra-root", "merkle")) + b"extra\n")
+clone("head-root"); patch(art("head-root", "merkle"), 9, b"0009")
+clone("empty-root"); wr(art("empty-root", "merkle"), b"")
+for d in ("extra-root", "head-root", "empty-root"):
+    was = tree(d)
+    for args in (["ROOT"], ["PROVE", "20000001", "p.txt"]):
+        rc, out = run(d, "ledgerbol-prove", *args); check(rc == 1, f"{d} {args[0]}", f"rc={rc} {out}")
+    check(tree(d) == was, d + " unchanged")
+good = rd(os.path.join(work, "acct256", "p0.txt")).decode().splitlines()
+amount = good[1].split("|")[2]
+hostile = {
+    "extra step": good + [good[-1]], "missing step": good[:-1], "two leaves": good[:1] + [good[1].replace("|A|", "|F|")] + good[1:],
+    "other header root": [good[0][:16] + "de" * 32] + good[1:], "letters in balance": [good[0], good[1].replace(amount, amount[0] + "p" * 15)] + good[2:],
+    "text after leaf": [good[0], good[1].ljust(60) + "paid"] + good[2:], "depth 9": [good[0].replace("|08|", "|09|")] + good[1:], "empty": [], "leaf first": good[1:],
+}
+for name, lines in hostile.items():
+    wr(os.path.join(work, "acct256", "bad.txt"), "".join(l + "\n" for l in lines).encode())
+    rc, out = run("acct256", "ledgerbol-prove", "VERIFY", root("acct256"), "bad.txt"); check(rc == 1, "proof file with " + name, f"rc={rc} {out}")
+if not bad: print(f"PASS: proofs across a full 256-account ledger, {len(hostile)} malformed proof files refused, sealed files never written")
 
-def gen_agent_inbox(d, agent, acct, dst_acct, count, date):
-    lines = [f"H|{agent}|1|{date}|{acct}"]
-    for k in range(1, count + 1):
-        lines.append(f"D|BN-{agent[:3]}-{k:05d}|XFR|{acct}|{dst_acct}| |0.01|0|NONE|BENCH TXN {k}")
-    pipe_rel = f"{agent}.pipe"
-    open(os.path.join(d, pipe_rel), "w").write("\n".join(lines) + "\n")
-    run_cmd([f"{root}/bin/ledgerbol-inbox", "BUILD", pipe_rel, f"inbox/{agent}.txn"], cwd=d)
+# 1d. A trial balance that could not be read is null, never 0.00
+clone("m-empty"); wr(art("m-empty", "master"), b"")
+clone("m-short"); wr(art("m-short", "master"), rd(art("m-short", "master"))[:50])
+clone("m-junk"); wr(art("m-junk", "master"), b"x" * 2300)
+clone("m-dir"); os.remove(art("m-dir", "master")); os.mkdir(art("m-dir", "master"))
+for d in ("m-empty", "m-short", "m-junk", "m-dir"):
+    r = subprocess.run([bins + "/ledgerbol", "status", "--json"], cwd=os.path.join(work, d), capture_output=True, text=True, timeout=20)
+    ok = r.returncode == 4 if r.returncode else json.loads(r.stdout)["trialBalance"] is None and json.loads(r.stdout)["evidenceState"] != "VERIFIED-MANIFEST"
+    check(ok, "status with " + d, f"rc={r.returncode} {r.stdout}{r.stderr}")
+    for tool in ("ledgerbol-verify",) + (("ledgerbol-prove",) if d == "m-dir" else ()):
+        r = subprocess.run([bins + "/" + tool] + (["ROOT"] if tool.endswith("prove") else []), cwd=os.path.join(work, d), capture_output=True, text=True, timeout=20)
+        check(r.returncode == 1, f"{tool} with {d}", f"rc={r.returncode} {r.stdout[-200:]}")
+check(json.loads(run("base", "ledgerbol", "status", "--json")[1])["trialBalance"] == "0.00", "status with a real zero")
+if not bad: print("PASS: unreadable masters give a null trial balance and an error, without hanging")
 
-agents_5 = [
-    ("RESEARCHER", 20000001, 20000002),
-    ("CODER",      20000002, 20000003),
-    ("REVIEWER",   20000003, 20000004),
-    ("DESIGNER",   20000004, 20000005),
-    ("OPS",        20000005, 20000001),
+# 2. Hostile MCP input
+META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
+def req(i, method="tools/call", name="get_close_summary", args=None, meta=META, **top):
+    p = {"_meta": meta}
+    if name: p["name"] = name
+    p["arguments"] = {} if args is None else args
+    return json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": p, **top})
+def mcp(d, principal, lines):
+    r = subprocess.run([bins + "/ledgerbol-mcp", "--snapshot", os.path.join(work, d), "--principal", principal],
+                       input="".join(l + "\n" for l in lines), capture_output=True, text=True, timeout=60)
+    try: return r.returncode, [json.loads(l) for l in r.stdout.splitlines()]
+    except ValueError as e: return r.returncode, [{"bad": r.stdout[:600], "why": str(e)}]
+code = lambda o: o.get("error", {}).get("code")
+name_meta = {**META, "io.modelcontextprotocol/clientInfo": {"name": "../../client", "version": "1..2"}}
+cases = [
+    ("one character id",      req("a"), lambda o: o.get("id") == "a" and "result" in o),
+    ("numeric id",            req(0), lambda o: o.get("id") == 0 and "result" in o),
+    ("jsonrpc missing",       '{"id":1,"method":"tools/list","params":{}}', lambda o: code(o) == -32600),
+    ("jsonrpc 1.0",           req(2, jsonrpc="1.0"), lambda o: code(o) == -32600),
+    ("jsonrpc number",        req(3, jsonrpc=2.0), lambda o: code(o) == -32600),
+    ("arguments string",      req(4, args="x"), lambda o: code(o) == -32602),
+    ("arguments array",       req(5, args=["x"]), lambda o: code(o) == -32602),
+    ("params array",          '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":[]}', lambda o: code(o) == -32602),
+    ("duplicate params",      req(7)[:-1] + ',"params":{}}', lambda o: code(o) == -32600),
+    ("key with space",        req(8).replace('"id"', '"id "') , None),
+    ("method with space",     req(9, method="tools/call "), lambda o: code(o) in (-32600, -32601)),
+    ("tool with space",       req(10, name="get_close_summary "), lambda o: code(o) == -32602),
+    ("dots in clientInfo",    req(11, meta=name_meta), lambda o: "result" in o),
+    ("dots in an argument",   req(12, args={"generation": "../1"}), lambda o: code(o) == -32602),
+    ("line over 1800",        req(13, args={"generation": "9" * 1900}), lambda o: "error" in o and "result" not in o),
+    ("smuggled second frame", '{"jsonrpc":"2.0","id":14,"x":"' + "a" * 60000 + req(666), lambda o: "error" in o and o.get("id") != 666),
+    ("next frame still served", req(15), lambda o: o.get("id") == 15 and "result" in o),
 ]
-n1000 = os.path.join(work, "pc-1000")
-setup_node(n1000)
-for ag, src_a, dst_a in agents_5:
-    gen_agent_inbox(n1000, ag, src_a, dst_a, 200, "20261202")
-t_b1000, _ = run_cmd([f"{root}/bin/ledgerbol-batch", "20261202"], cwd=n1000)
-t_v1000, _ = run_cmd([f"{root}/bin/ledgerbol-verify"], cwd=n1000)
-met1000 = open(os.path.join(n1000, "master/metrics.g0001")).read().strip().replace("\n", " | ")
-assert "READ=001000|POST=001000" in met1000, f"Expected 1000 posted txns, got: {met1000}"
-print(f"[BENCH-3b] PC single-node 1,000 txns (2,024 legs): batch={t_b1000:.3f}s ({1000/t_b1000:.0f} txns/s) verify={t_v1000:.3f}s", flush=True)
-print(f"           {met1000}", flush=True)
+# Every split position: no tail of an oversized line may be taken as a request
+sweep = [" " * n + req(666) for n in range(1990, 2110, 7)] + [" " * n + req(666) for n in range(4060, 4110, 7)]
+rc, out = mcp("base", "RESEARCHER", [c[1] for c in cases])
+want = [c for c in cases if c[2]]
+check(rc == 0 and len(out) == len(want), "one reply per request", f"rc={rc} want={len(want)} got={len(out)} {out[:1] if len(out) < 2 else ''}")
+if len(out) == len(want):
+    for (label, _, ok), o in zip(want, out): check(ok(o), "mcp " + label, str(o)[:300])
+rc, out = mcp("base", "RESEARCHER", sweep)
+check(len(out) == len(sweep) and all("error" in o and o.get("id") is None for o in out), "oversized line sweep", f"{len(out)} replies for {len(sweep)} lines")
+last = subprocess.run([bins + "/ledgerbol-mcp", "--snapshot", work + "/base", "--principal", "RESEARCHER"], input=" " * 5000 + req(666), capture_output=True, text=True).stdout
+check(last.count("\n") == 1 and '"error"' in last and "666" not in last, "oversized last line without newline", last[:300])
 
-# 4. Massive-scale shared-nothing horizontal sharding: 8 independent COBOL shards in parallel
-#    8 shards x 1,000 txns (5 agents x 200 txns) = 8,000 txns (16,192 double-entry legs) + 8 full verify replays!
-shards = []
-for s in range(1, 9):
-    sd = os.path.join(work, f"shard-{s}")
-    setup_node(sd)
-    for ag, src_a, dst_a in agents_5:
-        gen_agent_inbox(sd, ag, src_a, dst_a, 200, "20261202")
-    shards.append(sd)
+rc, out = mcp("quoted", 'A"B\\C', [req(1, name="get_reconciliation_receipt")])
+text = out[0].get("result", {}).get("content", [{}])[0].get("text", "") if out else ""
+check(rc == 0 and len(out) == 1 and 'A"B\\C' in text and "20001001" in text, "quoted principal", str(out)[:400])
+rej = rd(art("rej129", "rejects")); at = rej.index(b"E013")
+for code_bytes in (b'E"13', b"E\\13"):
+    d = clone("code" + str(code_bytes[1]), "rej129"); patch(art(d, "rejects"), at, code_bytes); reseal(d)
+    check(verdict(d) == "VERIFIED-MANIFEST/NONE", d + " verifies", verdict(d))
+    rc, out = mcp(d, "RESEARCHER", [req(1, name="get_reconciliation_receipt")])
+    text = out[0].get("result", {}).get("content", [{}])[0].get("text", "") if out else ""
+    check(code_bytes.decode() in text, "hostile reject code escaped", str(out)[:300])
+raw = b"".join(b'{"jsonrpc":"2.0","id":"' + i + b'","method":"nope","params":{}}\n' for i in (b"\xff", b"\xc0\xaf", b"\xed\xa0\x80", b"\xf5\x80\x80\x80", b"\xe2\x82", "\u20ac\u00e9".encode()))
+r = subprocess.run([bins + "/ledgerbol-mcp", "--snapshot", work + "/base", "--principal", "RESEARCHER"], input=raw, capture_output=True)
+try:
+    out = [json.loads(l) for l in r.stdout.decode("utf-8").splitlines()]
+    check([code(o) for o in out[:5]] == [-32700] * 5 and len(out) == 6 and out[5]["id"] == "\u20ac\u00e9", "invalid UTF-8 refused, valid UTF-8 echoed", str(out)[:400])
+except ValueError as e: check(False, "replies are valid UTF-8 JSON", str(e))
+rc, out = mcp("base", "RESEARCHERXYZ", [req(1)])
+check(rc == 2 and not out, "principal longer than 12", f"rc={rc}")
+if not bad: print(f"PASS: {len(cases)} hostile MCP frames, {len(sweep)} oversized split positions, quoted and overlong principals")
 
-def close_shard(sd):
-    dt = run_cmd([f"{root}/bin/ledgerbol-batch", "20261202"], cwd=sd)[0]
-    m = open(os.path.join(sd, "master/metrics.g0001")).read()
-    assert "READ=001000|POST=001000" in m, f"Shard {sd} did not post 1000 txns: {m}"
-    return dt
-
-def verify_shard(sd):
-    return run_cmd([f"{root}/bin/ledgerbol-verify"], cwd=sd)[0]
-
-t0_b = time.perf_counter()
-with ThreadPoolExecutor(max_workers=8) as ex:
-    b_times = list(ex.map(close_shard, shards))
-t_par_b = time.perf_counter() - t0_b
-
-t0_v = time.perf_counter()
-with ThreadPoolExecutor(max_workers=8) as ex:
-    v_times = list(ex.map(verify_shard, shards))
-t_par_v = time.perf_counter() - t0_v
-
-tot_txns = 8 * 1000
-print(f"[BENCH-4] 8-shard parallel clearinghouse ({tot_txns:,} txns, {tot_txns*2:,}+ legs, 8x Merkle+Manifest):", flush=True)
-print(f"          close_wall={t_par_b:.3f}s ({tot_txns/t_par_b:,.0f} txns/s, {tot_txns*2/t_par_b:,.0f} legs/s)  max_shard={max(b_times):.3f}s", flush=True)
-print(f"          verify_wall={t_par_v:.3f}s ({tot_txns/t_par_v:,.0f} txns/s replayed)  max_shard={max(v_times):.3f}s", flush=True)
-print("PASS: All 8 shared-nothing shards closed and independently verified (TB=0.00 on every shard)", flush=True)
+# 3. Cockpit receipts never turn missing or cut-off data into a zero
+clone("no-rej"); os.remove(art("no-rej", "rejects"))
+clone("no-sum"); os.remove(art("no-sum", "summary"))
+clone("acct257", "acct256"); m = rd(art("acct257", "master")); wr(art("acct257", "master"), m + m[-115:])
+def cockpit(d):
+    mfd, sfd = pty.openpty()
+    env = {**os.environ, "TERM": "xterm-256color", "LINES": "24", "COLUMNS": "80"}
+    p = subprocess.Popen([bins + "/ledgerbol-inquiry"], stdin=sfd, stdout=sfd, stderr=sfd, env=env, cwd=os.path.join(work, d), close_fds=True)
+    os.close(sfd)
+    screen = b""
+    def drain(quiet=0.4, limit=8):
+        nonlocal screen
+        end = time.time() + limit
+        while time.time() < end and select.select([mfd], [], [], quiet)[0]:
+            try: got = os.read(mfd, 65536)
+            except OSError: return
+            if not got: return
+            screen += got
+    drain(3)
+    for key in (b"X\r", b"Y\r", b"Q\r"):
+        if p.poll() is None:
+            os.write(mfd, key); drain()
+    try: rc = p.wait(10)
+    except subprocess.TimeoutExpired: p.kill(); rc = "timeout"
+    os.close(mfd)
+    path = os.path.join(work, d, "reports", "shift-receipt.g0001.txt")
+    return rc, screen, open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+clone("half"); wr(art("half", "master"), rd(art("half", "master"))[:1150])
+names = ["same", "half", "acct256", "no-rej", "no-sum", "rej129", "acct257"]
+with ThreadPoolExecutor(7) as pool: seen = dict(zip(names, pool.map(cockpit, names)))
+def row(d): return next((l for l in seen[d][2].splitlines() if l.startswith("EXCEPTIONS")), "")
+for d in names: check(seen[d][0] == 0, f"cockpit {d} exits cleanly", f"rc={seen[d][0]} {seen[d][1][-300:]!r}")
+check("UNKNOWN" in row("no-rej"), "cockpit missing rejects", row("no-rej"))
+check("129 (PARTIAL" in row("rej129"), "cockpit 129 rejects", row("rej129"))
+check("UNVERIFIED" in row("no-sum"), "cockpit missing summary", row("no-sum"))
+check(b"TB:UNKNOWN" in seen["half"][1] and b"PARTIAL VIEW" in seen["half"][1], "cockpit half a master", seen["half"][1][-300:])
+check("UNVERIFIED" in row("acct257"), "cockpit 257 accounts", row("acct257"))
+check(b"PARTIAL VIEW" in seen["acct257"][1] and b"TB:UNKNOWN" in seen["acct257"][1], "cockpit 257 accounts screen", seen["acct257"][1][-400:])
+check(": 0 (source" in row("acct256"), "cockpit verified zero", row("acct256"))
+check(": 1 (source" in row("same"), "cockpit held item listed", row("same"))
+check(all(b"NO EXCEPTIONS IN THIS" not in seen[d][1] for d in ("no-rej", "no-sum", "acct257")), "cockpit false all clear")
+if bad: sys.exit(f"{len(bad)} hardening checks failed")
+print("PASS: cockpit receipts label missing, partial and unverified registers; 257 accounts do not crash the view")
 PYEOF
+    rm -rf "$work"
+}
+
+run_file_block_tests() {
+    if [ ! -x bin/test-file-block ]; then
+        return 0
+    fi
+    echo "=== Running block-read hashing against independent SHA-256, SHA-512 and SHA3-512 ==="
+    local work
+    work="$(mktemp -d /tmp/ledgerbol-block.XXXXXX)"
+    python3 - "$work" "$ROOT_DIR/bin/test-file-block" <<'PYEOF'
+import hashlib, os, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+work, exe = sys.argv[1], sys.argv[2]
+sizes = [0, 1, 2, 55, 56, 63, 64, 65, 71, 72, 73, 111, 112, 127, 128, 129,
+         4095, 4096, 4097, 8191, 8192, 8193, 12345]
+# Last bytes: both fills, both possible paddings, newline, plain text, 0xFF
+tails = [b"\x01", b"\x02", b"\x01\x01\x01", b"\x02\x01", b" ", b"   ", b"\x00", b"\x00\x00", b"\n", b"A", b"\xff"]
+bodies = {"mix": bytes((i * 131 + 17) % 256 for i in range(12345)), "one": b"\x01" * 12345, "nul": bytes(12345), "spc": b" " * 12345}
+paths = []
+for n in sizes:
+    for bn, body in bodies.items():
+        for t, tail in enumerate(tails):
+            p = os.path.join(work, f"{bn}-{n}-{t}")
+            with open(p, "wb") as f:
+                f.write((body + tail)[-n:] if n else b"")
+            paths.append(p)
+bad = 0
+chunks = [paths[i:i + 64] for i in range(0, len(paths), 64)]
+with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+    runs = list(pool.map(lambda c: subprocess.run([exe, *c], capture_output=True, text=True), chunks))
+for chunk, out in zip(chunks, runs):
+    assert out.returncode == 0, out.stderr
+    lines = out.stdout.splitlines()
+    assert len(lines) == len(chunk)
+    for line, p in zip(lines, chunk):
+        data = open(p, "rb").read()
+        want = " ".join([hashlib.sha256(data).hexdigest(), hashlib.sha512(data).hexdigest(), hashlib.sha3_512(data).hexdigest(), p])
+        if line != want:
+            bad += 1
+            print("FAIL:", os.path.basename(p))
+miss = subprocess.run([exe, os.path.join(work, "absent")], capture_output=True, text=True)
+assert miss.returncode == 1, "a missing file must report an error"
+assert bad == 0, f"{bad} digests differ"
+print(f"PASS: {len(paths)} files x 3 hashes match hashlib at every block boundary and ambiguous final byte")
+PYEOF
+    rm -rf "$work"
+}
+
+run_wave22_tests() {
+    if [ ! -x bin/test-bench-oracle ] || [ ! -x bin/ledgerbol-gen ]; then
+        return 0
+    fi
+    echo "=== Running Waves 22 & 23 (#10, #12): hot account, interrupted close, growing ledger, checkpoint (tiny, no timing gate) ==="
+    bash tools/bench.sh smoke
+}
+
+# Usage: ./build.sh bench [micro|scaling|hot|growth ...]   (default: all four)
+# Suites run one after another: running them together would distort the timings.
+run_benchmarks() {
+    local suite
+    if [ "$#" -eq 0 ]; then set -- micro scaling hot growth; fi
+    for suite in "$@"; do
+        bash tools/bench.sh "$suite"
+    done
 }
 
 run_tests() {
@@ -1380,6 +1832,7 @@ run_tests() {
             "./${bin_test}"
         fi
     done
+    run_file_block_tests
     run_batch_tests
     run_security_tests
     run_v2_tests
@@ -1387,6 +1840,9 @@ run_tests() {
     run_wave16_tests
     run_wave17_tests
     run_wave18_tests
+    run_wave21_tests
+    run_evidence_hardening_tests
+    run_wave22_tests
     run_wave19_tests
     run_wave20_tests
     run_wave8_ux_tests
@@ -1405,7 +1861,8 @@ if [ "${1:-}" = "test" ]; then
     run_tests
     echo "=== ALL CHECKS PASSED ==="
 elif [ "${1:-}" = "bench" ]; then
-    run_benchmarks
+    shift
+    run_benchmarks "$@"
     echo "=== BENCHMARKS COMPLETE ==="
 elif [ "${1:-}" = "test-v3" ]; then
     run_v3_pq_htlc_tests
@@ -1422,6 +1879,13 @@ elif [ "${1:-}" = "test-w17" ]; then
 elif [ "${1:-}" = "test-w18" ]; then
     run_wave18_tests
     echo "=== WAVE 18 CHECKS PASSED ==="
+elif [ "${1:-}" = "test-w21" ]; then
+    run_wave21_tests
+    run_evidence_hardening_tests
+    echo "=== WAVE 21 CHECKS PASSED ==="
+elif [ "${1:-}" = "test-w22" ]; then
+    run_wave22_tests
+    echo "=== WAVES 22 & 23 CHECKS PASSED ==="
 elif [ "${1:-}" = "test-w1920" ]; then
     run_wave19_tests
     run_wave20_tests

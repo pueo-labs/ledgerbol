@@ -4,7 +4,32 @@ ledgerbol is built in disciplined, verifiable **waves**. Every wave ships workin
 
 **CI.** This is a public repository, so GitHub Actions workflows run exclusively on GitHub-hosted runners (`ubuntu-latest`) with GnuCOBOL 3.2 (never self-hosted runners, never `cancel-in-progress: true`).
 
-**Testing.** Every test is a standalone COBOL program under `test/` with an `ASSERT` paragraph that prints `PASS` or `FAIL` and sets a nonzero `RETURN-CODE` on any failure. `./build.sh test` runs the static auditor first and then every test suite in order.
+**Testing.** Test programs under `test/` are COBOL, print `PASS` or `FAIL` and set a nonzero `RETURN-CODE` on any failure. `build.sh` drives them and adds independent checks, such as Python `hashlib` against the COBOL hashes. `./build.sh test` runs the static auditor first and then every test suite in order.
+
+## What this is for
+
+ledgerbol is a deterministic, replayable gate between untrusted agent proposals and committed state, and it leaves evidence that others can check again. The next waves deepen that, not raw speed: test whether the gate helps, make a rewritten history visible to outsiders, and let independent code reach the same verdict.
+
+## Next waves (planned)
+
+| Order | Wave | Exit gate |
+| --- | --- | --- |
+| 26 | Seeded fault simulation for the close ([#19](https://github.com/pueo-labs/ledgerbol/issues/19)) | Interrupted at every write boundary, the ledger is always the old or the complete new generation; every failure replays from its seed |
+| 27 | Measure the central claim ([#15](https://github.com/pueo-labs/ledgerbol/issues/15)) | Identical runaway-agent traces through instant and batched arms, with predictions written first and negative results reported |
+| 28 | Approval binding and outcome lookup ([#20](https://github.com/pueo-labs/ledgerbol/issues/20)) | An approval for changed details is refused; an interrupted agent gets exactly one answer per item |
+| 29 | Witnessed checkpoints ([#16](https://github.com/pueo-labs/ledgerbol/issues/16)) | A separate witness program refuses forks and rollbacks across crashes |
+| 30 | Standard LMS with official vectors ([#17](https://github.com/pueo-labs/ledgerbol/issues/17)) | RFC 8554 test cases match byte for byte |
+| 31 | Independent verifier and ledger corpus ([#18](https://github.com/pueo-labs/ledgerbol/issues/18)) | A verifier written only from the specification reports the same verdicts |
+
+## Waves 21-25: evidence you can lean on (complete in v5.0.0)
+
+| Wave | Status & verified deliverable |
+| --- | --- |
+| 21. Snapshot evidence gate ([#11](https://github.com/pueo-labs/ledgerbol/issues/11)) | **Complete:** one checker (`src/lib/snap-check.cob`) for MCP, CLI and cockpit re-hashes all 10 artifacts and re-derives the ledger rules; figures are withheld with a state and reason otherwise. Tested over real stdio with missing, malformed, mismatched, over-cap and fully resealed forged snapshots. MCP `2026-07-28` without a handshake, `2025-11-25` still accepted. |
+| 22. Benchmarks owned by COBOL ([#10](https://github.com/pueo-labs/ledgerbol/issues/10)) | **Complete:** generator and result checks in COBOL (`test/ledgerbol-gen.cob`, `test/test-bench-oracle.cob`), shell only starts and times processes. Weak scaling at 1/2/4/8 workers, uniform versus hot account, interrupted close, per-phase peak memory. |
+| 23. Growing ledger ([#12](https://github.com/pueo-labs/ledgerbol/issues/12)) | **Complete:** last close versus full replay at depths 1, 30, 90 and 365, with and without a held checkpoint, plus damage and substitute-history controls. |
+| 24. Block hashing and README ([#13](https://github.com/pueo-labs/ledgerbol/issues/13)) | **Complete:** file hashes read 4,096 bytes per `READ` with a proven final length, checked against independent implementations. README shows two images; the rest are in [docs/screenshots.md](docs/screenshots.md). |
+| 25. Merkle node format 2 ([#14](https://github.com/pueo-labs/ledgerbol/issues/14)) | **Complete:** nodes bind both child sums, so one root cannot tell two depositors different stories. Older generations still replay. |
 
 ## Waves 15-20 & Operator Workbench: research reference build-out (complete in v4.0.0)
 
@@ -135,9 +160,9 @@ Design feedback: the [simulated COBOL, incumbent-bank and new-rails review](http
 
 ## Wave 12: Maxwell Signed-Balance Merkle Sum Trees (`MST-SHA256`) (complete)
 
-- `src/lib/merkle-sum.cob`: binary SHA-256 sum tree committing every account balance and proving global `0.00` trial balance at the root, with `O(log N)` inclusion-and-solvency proofs.
-- `src/ledgerbol-prove.cob`: standalone CLI (`ROOT`, `PROVE`, `VERIFY`) for publishing roots and verifying light solvency proofs.
-- `test/test-merkle.cob`: 8/8 unit tests verifying balanced tree builds, all leaf proofs, 1-cent balance lie detection, sibling tamper detection, and insolvent root rejection.
+- `src/lib/merkle-sum.cob`: binary SHA-256 sum tree committing every account balance and proving global `0.00` trial balance at the root, with `O(log N)` inclusion proofs (node rule replaced in Wave 25).
+- `src/ledgerbol-prove.cob`: standalone CLI (`ROOT`, `PROVE`, `VERIFY`) for publishing roots and verifying inclusion proofs.
+- `test/test-merkle.cob`: 8/8 unit tests verifying balanced tree builds, all leaf proofs, 1-cent balance lie detection, sibling tamper detection, and unbalanced root rejection.
 
 **Exit:** `test-merkle` passes 8/8 and `ledgerbol-prove VERIFY` catches 1-cent tampered proofs.
 

@@ -29,10 +29,17 @@ ledgerbol treats every AI agent inbox file as **untrusted input**. Because there
 | HTLC preimage forgery or malformed hashlock | `HANDLE-HLD` validates 64 lowercase hex chars; `HANDLE-CAP` verifies `SHA256(preimage) == HOLD-HASHLOCK` | `E042` |
 | Payer unilaterally cancelling an active HTLC hold mid-swap | `HANDLE-REL` blocks payer early release on HTLC holds until `HOLD-EXPIRY-DATE` (only payee or `OPERATOR` may release early) | `E022` |
 | Invalid PQ key rotation height or non-hex root | `HANDLE-ROT` validates height `1..10`, 64 lowercase hex chars, and non-`SYSTEM` ownership before resetting agent seq to `0` | `E043` / `E013` |
-| 1-cent balance lie or insolvent Merkle Sum Root | `MERKLE-SUM` commits signed sums at every internal node; `ledgerbol-prove VERIFY` and `ledgerbol-verify` assert matching root hash AND `root_sum == 0.00` | Verify fails |
+| 1-cent balance lie or unbalanced Merkle Sum Root | `MERKLE-SUM` hashes both child sums at every internal node; `ledgerbol-prove VERIFY` and `ledgerbol-verify` require the root hash AND `root_sum == 0.00` | Verify fails |
+| One root telling two depositors different stories | Node format 2 binds each child's own sum. Through v4.0.0 only the total was bound and this forgery verified; `test/test-merkle.cob` now builds it both ways and requires refusal | Verify fails |
+| Snapshot with missing, cut-off, mixed-generation or resealed files shown as verified | `SNAP-CHECK` re-hashes all 10 artifacts and re-derives the ledger rules; `ledgerbol-mcp` withholds every figure, the CLI and cockpit label the state | Evidence error |
+| Hostile MCP input (smuggled frames, duplicate or space-padded keys, quoted ledger text) | Strict bounded JSON recognizer, one error for an oversized line, all ledger text escaped | JSON-RPC error |
 | Offline tampering with historical master, journal, or merkle files | Opening master SHA-256 verified against `control.dat` before posting; `ledgerbol-verify` replays `g0000`..`gNNNN` and re-verifies every SHA-256 chain seal and `merkle.gNNNN` | `INV-6` abort |
 | Language-rule evasion (C calls, SQL, ISAM, unguarded money math) | Pure-COBOL static auditor (`tools/audit/ledgerbol-audit.cob`) runs first in `./build.sh` and CI | Build fails |
 
-## 3. Non-goals and scope limits
+## 3. What a verified snapshot does not prove
+
+The digests and seals are unkeyed. They show that the files of a generation agree with each other and with the ledger rules. Anyone who can write every file can build a different, equally consistent history. Only a checkpoint that was copied out earlier and held elsewhere exposes that: `ledgerbol-verify --checkpoint <file>` refuses a substituted history, and `tools/bench.sh smoke` tests this on every CI run. Signed checkpoints from independent witnesses are on the [roadmap](../ROADMAP.md).
+
+## 4. Non-goals and scope limits
 
 ledgerbol is an experimental research framework and deterministic batch settlement simulator using non-monetary units. Its pure-COBOL `SHA-256` and `L-LMS-SHA256` implementations are not FIPS-140 validated, are not hardened against timing or power side channels, do not encrypt files at rest, and must never be used to custody real funds or protect regulated assets. See [DISCLAIMER.md](DISCLAIMER.md).

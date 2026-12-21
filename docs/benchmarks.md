@@ -1,6 +1,6 @@
-# Scale Envelope, Phase Metrics & Multi-Round Measured Benchmarks
+# Benchmarks and Capacity Envelope
 
-This report records the verified single-instance capacity envelope, automated multi-scale benchmark suite (`./build.sh bench`), and measured pure-COBOL optimization rounds on GnuCOBOL 3.2 (Ubuntu Linux, x86_64, 100% pure ISO COBOL with zero external C calls).
+Synthetic closes on one host. These numbers are not cross-ledger throughput and not a qualification of any real system. Every timing below comes with raw rows in [docs/data/](data/), and every timed run also passed exact count, total and digest checks written in COBOL.
 
 ## 1. Explicit Supported Envelope (Single Clearinghouse Shard)
 
@@ -14,11 +14,96 @@ This report records the verified single-instance capacity envelope, automated mu
 | Maxwell Merkle Sum Tree leaves | 256 (`depth <= 8`) | Bounded power-of-two padding |
 | Generation counter (`CTRL-GEN-NUM`) | 9,999 | Fail-closed rollover refusal at `g9999` (`rc=2`) |
 
-For horizontal scaling from a laptop PC up to massive federated throughput, see [docs/scale-architecture.md](scale-architecture.md).
+## 2. How it was measured
 
-## 2. Multi-Round Pure-COBOL Cryptographic Optimization Progression
+| Item | Value |
+|---|---|
+| Date and revision | 2026-12-21, commit `ff9e889`; baseline commit `8f53db4` where named |
+| Host | AMD Ryzen 9 5950X, 32 logical cores, Ubuntu 26.04 container on WSL2, GnuCOBOL 3.2.0 |
+| Storage | Container overlay filesystem, page cache warm, no fsync. Cold storage was not measured |
+| Clock | Wall time from bash `EPOCHREALTIME` (1 ms, not monotonic). Phase times from COBOL `CURRENT-DATE` in 10 ms steps, so `0` means under one step |
+| Load | 0% of host CPU busy before each suite of the `ff9e889` runs. The baseline run did not record this |
+| Repetitions | 5 per arm; tables show median (min to max). Spread is wide, so small differences mean nothing |
+| Seed | 42. Fixtures come from `test/ledgerbol-gen.cob` |
 
-Every round preserves 100% pure ISO COBOL, zero external C calls, endian independence, and exact bit-for-bit NIST FIPS 180-4 / FIPS 202 / `vectors/conformance-v3.dat` equivalence.
+Reproduce, each suite on its own on an idle machine:
+
+```sh
+./build.sh
+BENCH_CSV=scaling.csv bash tools/bench.sh scaling   # also: micro, hot, growth
+```
+
+One shard fixture is `./bin/ledgerbol-gen RING 42 200 20261202 1 inbox`: five agents, 200 transfers each, 1,000 posted details and 2,024 journal legs including nightly interest. Counts are read from the close receipts. CI runs a tiny version (`tools/bench.sh smoke`) for correctness only; there is no timing gate.
+
+## 3. Parallel local closes
+
+**Same work per worker (weak scaling).** Each worker closes its own 1,000-post ledger. Preparation and replay are timed separately.
+
+| Workers | Posts | Prepare, ms | Close all, ms | Replay all, ms | One worker's close, ms |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 1,000 | 138 (97 to 232) | 233 (202 to 518) | 375 (147 to 431) | 220 (191 to 496) |
+| 2 | 2,000 | 278 (176 to 293) | 335 (243 to 377) | 237 (194 to 290) | 311 (219 to 359) |
+| 4 | 4,000 | 453 (376 to 537) | 323 (211 to 438) | 246 (180 to 334) | 279 (175 to 424) |
+| 8 | 8,000 | 851 (680 to 964) | 417 (299 to 526) | 323 (258 to 387) | 321 (252 to 511) |
+
+Eight workers took 1.8 times as long as one at the median, for eight times the work. That is useful, and it is not linear scaling.
+
+**Same total work (strong scaling).** Always eight 1,000-post ledgers, closed and replayed, with a limit on how many run at once.
+
+| At once | Until the last ledger is verified, ms | Speedup |
+|---:|---:|---:|
+| 1 | 3,715 (2,730 to 4,768) | 1.0 |
+| 2 | 1,752 (1,458 to 2,518) | 2.1 |
+| 4 | 1,262 (960 to 1,975) | 2.9 |
+| 8 | 836 (605 to 1,010) | 4.4 |
+
+The 2.1 at two workers is noise within the spread, not better than perfect scaling. More than eight workers was not measured.
+
+## 4. Reading files in blocks
+
+Through `8f53db4`, hashing a file used one `READ`, and one system call, per byte. `src/lib/file-block.cob` now reads 4,096 bytes at a time. Outputs are byte-identical. Same suite, same host, same day:
+
+| Measure | `8f53db4`, ms | `ff9e889`, ms | Ratio |
+|---|---:|---:|---:|
+| 1,000-post close, one worker | 972 (964 to 1,143) | 233 (202 to 518) | 4.2 |
+| Close all, eight workers | 1,322 (1,163 to 2,431) | 417 (299 to 526) | 3.2 |
+| Eight ledgers one at a time, close and replay | 12,459 (10,827 to 14,790) | 3,715 (2,730 to 4,768) | 3.4 |
+
+## 5. Hot account
+
+Both profiles post 1,000 transfers with 2,024 legs and the same total. In `UNIFORM`, account 20000002 is on 400 legs, like each of the other agent accounts. In `SKEWED` it is on 1,000 legs, half of all transfer legs.
+
+| Profile | Close, ms | Replay, ms | Highest memory seen, KB |
+|---|---:|---:|---:|
+| Uniform | 397 (155 to 452) | 310 (156 to 370) | 6,116 |
+| Skewed | 434 (212 to 451) | 339 (297 to 350) | 6,016 |
+
+The ranges overlap: no hot-account penalty is visible at this size. The design makes that likely, since one writer posts from a sorted file and has no row lock to fight over. It does not cover larger ledgers. Phase medians were `INGEST` 100 and 120 ms, `COMMIT` 270 and 280 ms, all other phases 20 ms or less. Per-phase peak memory is in the raw rows.
+
+All five repetitions of a profile committed identical bytes. A close killed before its commit left the previous generation valid, a second close was refused while the lock was held (`rc=3`), and the restarted close then committed the same bytes as an uninterrupted one.
+
+## 6. A growing ledger
+
+100 posted details every night, 20 accounts, empty rate, fee and standing schedules, so nights differ only in history. Journal size is constant at 18,710 bytes per night.
+
+| Nights | Last close, ms | Full replay, ms | Replay per night, ms | Journal legs checked | Files | Bytes in `master/` |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 81 (64 to 166) | 50 (47 to 66) | 50 | 200 | 20 | 44,571 |
+| 30 | 96 (59 to 107) | 727 (670 to 857) | 24 | 6,000 | 368 | 906,741 |
+| 90 | 81 (71 to 93) | 4,112 (3,641 to 4,948) | 46 | 18,000 | 1,088 | 3,497,106 |
+| 365 | 87 (60 to 202) | 19,169 (14,779 to 32,928) | 53 | 73,000 | 4,388 | 15,786,856 |
+
+- **The nightly close does not slow down with age.** It reads only the previous generation.
+- **Full replay grows with history**, and faster than history between 30 and 90 nights. Each generation carries the register that recognizes retried batches (`replay.gNNNN`). It gains one row per agent per night until its cap of 256 rows, which this fixture reaches at night 52. From then on each night adds a constant amount to hash.
+- **A checkpoint does not shorten replay.** At depth 90 with a checkpoint held at night 30, replay took 3,683 ms (2,789 to 5,143) with it and 4,660 ms (3,072 to 4,848) without. Both replayed all 91 generations and agreed; the difference is within the spread. What the checkpoint adds is detection: a complete substitute history passed plain replay and was refused with the checkpoint. One damaged byte in night 1 was refused in both modes.
+
+## 7. Cryptographic test programs
+
+These time test programs, not closes. Medians: `test-pq` 1,098 ms (934 to 1,309), `test-sha256` 23 ms, `test-sha512` 18 ms, `test-sha3-512` 33 ms.
+
+## 8. Historical numbers
+
+Recorded for v4.0.0 on another setup (WSL2 ext4, not this container). They are not a new run and cannot be compared with the tables above. The often quoted **95x is the nine-case `test-pq` program only**, never a close.
 
 | Optimization Round | Technique (100% Pure ISO COBOL) | `test-pq` (`L-LMS-SHA256`, `h=2`, 9 tests) | Cumulative Speedup | Equivalence |
 |---|---|---:|---:|---|
@@ -31,23 +116,4 @@ Exact verified Wave 16 deterministic batch digests (zero cent / zero byte diverg
 - `master/master.g0001`: `bef098f2a1735549d4520ce367927a00772f1c53b1af35cc341b1450ffaca695`
 - `master/journal.g0001`: `5f4a97343368e8dcea0c3c5281f502b27cdab407aedd6f3fc12536ca2bde4981`
 
-## 3. Automated Multi-Scale Benchmark Results (`./build.sh bench`, Native Linux Storage)
-
-Run `./build.sh bench` to reproduce all measurements automatically on your machine. Measurements below were recorded on native Linux ext4 storage (WSL2 Ubuntu, x86_64):
-
-| Benchmark | Workload | Measured Wall Time | Throughput | Verification |
-|---|---|---:|---:|---|
-| **BENCH-1: PQ Crypto** | `test-pq` (`L-LMS-SHA256` keygen + sign + 7 verify/tamper tests, 3 rounds) | `0.649 s` median (`0.649s..0.650s`) | 100% pure COBOL | `9/9 PASS` |
-| **BENCH-2: Dual-Family NIST Hashes** | `test-sha256`, `test-sha512`, `test-sha3-512` (FIPS 180-4 & FIPS 202) | `38.5 ms` / `38.3 ms` / `36.2 ms` | All < 40 ms | `18/18 PASS` |
-| **BENCH-3a: PC Single-Node (200 txns)** | 1 agent, 200 txns, 424 legs, Merkle Sum Root, 10-artifact manifest | Batch `0.105 s` (`TOTAL=100ms`), Verify `0.082 s` | **`1,902 txns/s`** | `TB=0.00`, `VERIFY PASS` |
-| **BENCH-3b: PC Single-Node (1,000 txns)** | 5 agents x 200 txns, 2,024 legs, Merkle Sum Root, 10-artifact manifest | Batch `0.323 s` (`TOTAL=320ms`), Verify `0.231 s` | **`3,100 txns/s`** (`6,266 legs/s`) | `READ=001000`, `POST=001000`, `VERIFY PASS` |
-| **BENCH-4: 8-Shard Parallel Clearinghouse** | 8 independent COBOL shards x 1,000 txns = **8,000 txns** (16,192 legs), 8x Merkle + Manifest + Verify | Close **`0.452 s`** (max shard `0.451 s`), Verify **`0.267 s`** (max shard `0.263 s`) | **`17,695 txns/s`** close (**`35,389 legs/s`**); **`29,984 txns/s`** replay | `8/8 shards TB=0.00`, `VERIFY PASS` |
-
-Phase breakdown from COBOL `master/metrics.g0001` (1,000-txn PC single-node close):
-- `LOAD=20ms`, `INGEST=80ms`, `POST=0ms (<10ms)`, `SORT=10ms`, `INV=0ms (<10ms)`, `COMMIT=210ms`, `TOTAL=320ms`.
-
-## 4. Filesystem & Instrumentation Notes
-
-- **Timer resolution:** `master/metrics.gNNNN` uses ISO COBOL `FUNCTION CURRENT-DATE` (10ms centisecond resolution, midnight-rollover safe) so zero OS-specific C calls are required.
-- **Storage sensitivity:** File hashing (`SHA-256`, `SHA-512`, `SHA3-512`) streams 1 byte per `RECORD SEQUENTIAL` `READ` for portable handling of arbitrary non-block-aligned files. On native local filesystems (Linux ext4, NVMe, tmpfs), the OS page cache makes 1,000-txn closes finish in `320 ms`. On cross-OS network/9P bridges (such as WSL2 `/mnt/c`), per-read IPC latency dominates; run production or benchmark workloads on native local storage.
-- **Reproduce locally:** Run `./build.sh bench` (multi-scale benchmark suite) or `./build.sh test-w16` (deterministic hash-equivalence and stress checks).
+An earlier version of this page reported 17,695 transactions per second for eight parallel closes, from a fixture and timer written in Python. That harness is gone; section 3 replaces it.

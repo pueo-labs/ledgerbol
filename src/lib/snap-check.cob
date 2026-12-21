@@ -1,0 +1,499 @@
+>>SOURCE FORMAT FREE
+IDENTIFICATION DIVISION.
+PROGRAM-ID. SNAP-CHECK.
+*> Pure-COBOL evidence check for one committed generation (Issue #11).
+*> Single source of truth for the evidence state shown by ledgerbol-mcp,
+*> the ledgerbol CLI and the 3270-style cockpit. Opens files INPUT only.
+*>
+*> LK-STATE is VERIFIED-MANIFEST only when ALL of these hold:
+*>   - control.dat is one well formed, committed record (status OK) and is
+*>     byte for byte the record the caller loaded its own figures from
+*>   - the manifest has exactly its 17 lines, each key once, 64-hex digests
+*>   - generation, date, chain and master digest agree with control.dat
+*>   - all 10 bound artifacts exist and re-hash to their manifest digests
+*>   - the chain seal and the manifest self-seal recompute
+*>   - the summary is well formed, committed, and reports all 7 invariants
+*>   - the master is within the account cap, balances to 0.00, matches the
+*>     control account count, and rebuilds the published Merkle Sum Root
+*>   - open holds and pending approvals on file match the control counts
+*> Other states: UNVERIFIED-NO-MANIFEST, INCOMPLETE, INVALID.
+*>
+*> Scope: one generation only. The digests are unkeyed, so this shows internal
+*> consistency, not authorship and not history. Use ledgerbol-verify
+*> --checkpoint with a separately held checkpoint for both of those.
+
+ENVIRONMENT DIVISION.
+INPUT-OUTPUT SECTION.
+FILE-CONTROL.
+    SELECT CTRL-FILE ASSIGN TO WS-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT MANIF-FILE ASSIGN TO WS-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT SUM-FILE ASSIGN TO WS-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT MERK-FILE ASSIGN TO WS-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT ROW-FILE ASSIGN TO WS-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT MAST-FILE ASSIGN TO WS-PATH
+        ORGANIZATION IS RECORD SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+
+DATA DIVISION.
+FILE SECTION.
+FD  CTRL-FILE.
+COPY "ctrl-rec.cpy".
+FD  MANIF-FILE.
+01  FD-MANIF-REC              PIC X(160).
+FD  SUM-FILE.
+COPY "summary-rec.cpy".
+FD  MERK-FILE.
+01  FD-MERK-REC               PIC X(160).
+FD  ROW-FILE.
+01  FD-ROW-REC                PIC X(256).
+FD  MAST-FILE.
+COPY "mast-rec.cpy".
+
+WORKING-STORAGE SECTION.
+01  WS-PATH                   PIC X(256) VALUE SPACES.
+01  WS-FSTAT                  PIC XX VALUE SPACES.
+01  WS-EOF                    PIC 9 VALUE 0.
+01  WS-SIZE-ERR               PIC 9 VALUE 0.
+01  WS-I                      PIC 9(4) COMP-5 VALUE 0.
+01  WS-K                      PIC 9(4) COMP-5 VALUE 0.
+01  WS-LINES                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-KLEN                   PIC 9(4) COMP-5 VALUE 0.
+01  WS-BAD-HEX                PIC 9(4) COMP-5 VALUE 0.
+01  WS-ACCTS                  PIC 9(6) COMP-5 VALUE 0.
+01  WS-MNY-TB                 PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-GEN-X                  PIC X(4) VALUE SPACES.
+01  WS-CTRL-SAVE              PIC X(160) VALUE SPACES.
+01  WS-OPEN-HOLDS             PIC 9(6) VALUE 0.
+01  WS-OPEN-PENDS             PIC 9(6) VALUE 0.
+COPY "hold-rec.cpy".
+COPY "pend-rec.cpy".
+01  WS-DATE-X                 PIC X(8) VALUE SPACES.
+
+*> Bound artifacts in canonical manifest and seal order
+01  WS-ART-RAW.
+    05 FILLER                 PIC X(18) VALUE "MASTER  master.g  ".
+    05 FILLER                 PIC X(18) VALUE "JOURNAL journal.g ".
+    05 FILLER                 PIC X(18) VALUE "HOLDS   holds.g   ".
+    05 FILLER                 PIC X(18) VALUE "PENDING pending.g ".
+    05 FILLER                 PIC X(18) VALUE "REJECTS rejects.g ".
+    05 FILLER                 PIC X(18) VALUE "HTLC    htlc.g    ".
+    05 FILLER                 PIC X(18) VALUE "MERKLE  merkle.g  ".
+    05 FILLER                 PIC X(18) VALUE "PQKEYS  pq-keys.g ".
+    05 FILLER                 PIC X(18) VALUE "REPLAY  replay.g  ".
+    05 FILLER                 PIC X(18) VALUE "SUMMARY summary.g ".
+01  WS-ART-TBL REDEFINES WS-ART-RAW.
+    05 WS-ART OCCURS 10 TIMES.
+       10 ART-KEY             PIC X(8).
+       10 ART-FILE            PIC X(10).
+
+*> Manifest line prefixes in the exact order the batch writes them
+01  WS-PFX                    PIC X(20) VALUE SPACES.
+01  WS-MF-VAL                 PIC X(64) OCCURS 17 TIMES VALUE SPACES.
+
+01  WS-SHA-MODE               PIC X(1) VALUE "F".
+01  WS-SHA-DATA               PIC X(4096) VALUE SPACES.
+01  WS-SHA-LEN                PIC 9(6) COMP-5 VALUE 0.
+01  WS-SHA-OUT                PIC X(64) VALUE SPACES.
+01  WS-SHA-ERR                PIC 9 VALUE 0.
+
+01  WS-MST-OP                 PIC X(1) VALUE "B".
+01  WS-MST-TGT                PIC 9(4) COMP-5 VALUE 1.
+01  WS-MST-CNT                PIC 9(4) COMP-5 VALUE 0.
+01  WS-MST-LEAVES.
+    05 WS-MST-LEAF OCCURS 256 TIMES.
+       10 WML-ACCT-ID         PIC 9(8).
+       10 WML-AGENT-ID        PIC X(12).
+       10 WML-STATUS          PIC X(1).
+       10 WML-MNY-BAL         PIC S9(13)V99 COMP-3.
+01  WS-MST-DEPTH              PIC 9(2) COMP-5 VALUE 0.
+01  WS-MST-ROOT               PIC X(64) VALUE SPACES.
+01  WS-MST-MNY-SUM            PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-MST-PROOF.
+    05 WS-MST-P-STEP OCCURS 8 TIMES.
+       10 WMP-DIR             PIC X(1).
+       10 WMP-HASH            PIC X(64).
+       10 WMP-MNY-SUM         PIC S9(13)V99 COMP-3.
+01  WS-MST-STAT               PIC 9 VALUE 0.
+
+LINKAGE SECTION.
+01  LK-DIR                    PIC X(192).
+01  LK-STATE                  PIC X(24).
+01  LK-REASON                 PIC X(32).
+01  LK-SEAL                   PIC X(64).
+01  LK-CTRL                   PIC X(160).
+
+PROCEDURE DIVISION USING LK-DIR LK-STATE LK-REASON LK-SEAL LK-CTRL.
+MAIN-PARA.
+    MOVE "INVALID" TO LK-STATE
+    MOVE SPACES    TO LK-REASON
+    MOVE "NONE"    TO LK-SEAL
+    MOVE 0 TO WS-SIZE-ERR
+
+    PERFORM CHECK-CONTROL
+    IF LK-REASON = SPACES PERFORM CHECK-MANIFEST-FORM END-IF
+    IF LK-REASON = SPACES PERFORM CHECK-MASTER-CAP END-IF
+    IF LK-REASON = SPACES PERFORM CHECK-ARTIFACTS END-IF
+    IF LK-REASON = SPACES PERFORM CHECK-SEALS END-IF
+    IF LK-REASON = SPACES PERFORM CHECK-SUMMARY END-IF
+    IF LK-REASON = SPACES PERFORM CHECK-MASTER-AND-MERKLE END-IF
+    IF LK-REASON = SPACES PERFORM CHECK-OPEN-COUNTS END-IF
+
+    IF LK-REASON = SPACES
+        MOVE "VERIFIED-MANIFEST" TO LK-STATE
+        MOVE "NONE"              TO LK-REASON
+        MOVE WS-MF-VAL(17)       TO LK-SEAL
+    END-IF
+    GOBACK.
+
+CHECK-CONTROL.
+    MOVE SPACES TO WS-PATH
+    STRING FUNCTION TRIM(LK-DIR) "/master/control.dat" DELIMITED BY SIZE INTO WS-PATH
+    OPEN INPUT CTRL-FILE
+    IF WS-FSTAT NOT = "00"
+        MOVE "INCOMPLETE"      TO LK-STATE
+        MOVE "MISSING_CONTROL" TO LK-REASON
+        EXIT PARAGRAPH
+    END-IF
+    MOVE SPACES TO CTRL-REC
+    READ CTRL-FILE
+        AT END MOVE "MALFORMED_CONTROL" TO LK-REASON
+    END-READ
+    IF WS-FSTAT NOT = "00"
+        MOVE "MALFORMED_CONTROL" TO LK-REASON
+    END-IF
+    MOVE CTRL-REC TO WS-CTRL-SAVE
+    IF LK-REASON = SPACES
+        READ CTRL-FILE
+            AT END CONTINUE
+            NOT AT END MOVE "MALFORMED_CONTROL" TO LK-REASON
+        END-READ
+    END-IF
+    CLOSE CTRL-FILE
+    MOVE WS-CTRL-SAVE TO CTRL-REC
+    IF CTRL-GEN-NUM IS NOT NUMERIC OR CTRL-BUS-DATE IS NOT NUMERIC
+        OR CTRL-ACCT-COUNT IS NOT NUMERIC OR CTRL-HOLD-COUNT IS NOT NUMERIC
+        OR CTRL-PEND-COUNT IS NOT NUMERIC
+        MOVE "MALFORMED_CONTROL" TO LK-REASON
+    END-IF
+    IF LK-REASON NOT = SPACES EXIT PARAGRAPH END-IF
+    IF CTRL-STATUS NOT = "OK"
+        MOVE "CONTROL_NOT_COMMITTED" TO LK-REASON
+        EXIT PARAGRAPH
+    END-IF
+    IF CTRL-REC NOT = LK-CTRL
+        MOVE "SNAPSHOT_CHANGED" TO LK-REASON
+        EXIT PARAGRAPH
+    END-IF
+    MOVE CTRL-GEN-NUM  TO WS-GEN-X
+    MOVE CTRL-BUS-DATE TO WS-DATE-X
+    .
+
+CHECK-MANIFEST-FORM.
+    MOVE SPACES TO WS-PATH
+    STRING FUNCTION TRIM(LK-DIR) "/master/manifest.g" WS-GEN-X
+        DELIMITED BY SIZE INTO WS-PATH
+    OPEN INPUT MANIF-FILE
+    IF WS-FSTAT NOT = "00"
+        MOVE "UNVERIFIED-NO-MANIFEST" TO LK-STATE
+        MOVE "MISSING_MANIFEST"       TO LK-REASON
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-EOF WS-LINES
+    PERFORM UNTIL WS-EOF = 1
+        MOVE SPACES TO FD-MANIF-REC
+        READ MANIF-FILE
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                ADD 1 TO WS-LINES
+                IF WS-FSTAT NOT = "00" OR WS-LINES > 17
+                    MOVE "MALFORMED_MANIFEST" TO LK-REASON
+                    MOVE 1 TO WS-EOF
+                ELSE
+                    PERFORM PARSE-MANIFEST-LINE
+                END-IF
+        END-READ
+        IF WS-FSTAT(1:1) NOT = "0" AND WS-FSTAT(1:1) NOT = "1"
+            MOVE "MALFORMED_MANIFEST" TO LK-REASON
+            MOVE 1 TO WS-EOF
+        END-IF
+    END-PERFORM
+    CLOSE MANIF-FILE
+    IF LK-REASON NOT = SPACES EXIT PARAGRAPH END-IF
+    IF WS-LINES NOT = 17
+        MOVE "MALFORMED_MANIFEST" TO LK-REASON
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-MF-VAL(3) NOT = WS-GEN-X
+        MOVE "GENERATION_MISMATCH" TO LK-REASON
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-MF-VAL(4) NOT = WS-DATE-X OR WS-MF-VAL(6) NOT = CTRL-MASTER-HASH
+        OR WS-MF-VAL(16) NOT = CTRL-CHAIN-HASH
+        MOVE "CONTROL_MISMATCH" TO LK-REASON
+    END-IF
+    .
+
+PARSE-MANIFEST-LINE.
+    *> Line order is fixed, so position alone rejects duplicate or missing keys.
+    MOVE SPACES TO WS-PFX
+    EVALUATE WS-LINES
+        WHEN 1  MOVE "MF-VER|"    TO WS-PFX
+        WHEN 2  MOVE "MF-LEDGER|" TO WS-PFX
+        WHEN 3  MOVE "MF-GEN|"    TO WS-PFX
+        WHEN 4  MOVE "MF-DATE|"   TO WS-PFX
+        WHEN 5  MOVE "MF-PARENT|" TO WS-PFX
+        WHEN 16 MOVE "MF-CHAIN|"  TO WS-PFX
+        WHEN 17 MOVE "MF-SEAL|"   TO WS-PFX
+        WHEN OTHER
+            COMPUTE WS-K = WS-LINES - 5
+            STRING "MF-SHA|" FUNCTION TRIM(ART-KEY(WS-K)) "|"
+                DELIMITED BY SIZE INTO WS-PFX
+    END-EVALUATE
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-PFX)) TO WS-KLEN
+    IF FD-MANIF-REC(1:WS-KLEN) NOT = WS-PFX(1:WS-KLEN)
+        OR FD-MANIF-REC(WS-KLEN + 65:) NOT = SPACES
+        MOVE "MALFORMED_MANIFEST" TO LK-REASON
+        EXIT PARAGRAPH
+    END-IF
+    MOVE FD-MANIF-REC(WS-KLEN + 1:64) TO WS-MF-VAL(WS-LINES)
+    EVALUATE WS-LINES
+        WHEN 1
+            IF WS-MF-VAL(1) NOT = "1"
+                MOVE "MALFORMED_MANIFEST" TO LK-REASON
+            END-IF
+        WHEN 2
+            IF WS-MF-VAL(2) NOT = "LEDGERBOL-SYNTHETIC-V3"
+                MOVE "MALFORMED_MANIFEST" TO LK-REASON
+            END-IF
+        WHEN 3 CONTINUE
+        WHEN 4 CONTINUE
+        WHEN OTHER
+            MOVE 0 TO WS-BAD-HEX
+            PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 64
+                IF NOT ((WS-MF-VAL(WS-LINES)(WS-I:1) >= "0"
+                         AND WS-MF-VAL(WS-LINES)(WS-I:1) <= "9")
+                     OR (WS-MF-VAL(WS-LINES)(WS-I:1) >= "a"
+                         AND WS-MF-VAL(WS-LINES)(WS-I:1) <= "f"))
+                    ADD 1 TO WS-BAD-HEX
+                END-IF
+            END-PERFORM
+            IF WS-BAD-HEX > 0
+                IF WS-LINES = 17
+                    MOVE "MALFORMED_SEAL" TO LK-REASON
+                ELSE
+                    MOVE "MALFORMED_MANIFEST" TO LK-REASON
+                END-IF
+            END-IF
+    END-EVALUATE
+    .
+
+CHECK-MASTER-CAP.
+    *> Runs before hashing so an oversized master is reported as a cap problem.
+    MOVE SPACES TO WS-PATH
+    STRING FUNCTION TRIM(LK-DIR) "/master/master.g" WS-GEN-X
+        DELIMITED BY SIZE INTO WS-PATH
+    OPEN INPUT MAST-FILE
+    IF WS-FSTAT NOT = "00"
+        MOVE "INCOMPLETE"     TO LK-STATE
+        MOVE "MISSING_MASTER" TO LK-REASON
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-EOF WS-ACCTS WS-MNY-TB
+    PERFORM UNTIL WS-EOF = 1
+        READ MAST-FILE
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                ADD 1 TO WS-ACCTS
+                IF WS-ACCTS > 256
+                    MOVE "INCOMPLETE"           TO LK-STATE
+                    MOVE "ACCOUNT_CAP_EXCEEDED" TO LK-REASON
+                    MOVE 1 TO WS-EOF
+                ELSE
+                    IF WS-FSTAT NOT = "00" OR MAST-ACCT-ID IS NOT NUMERIC
+                        OR MAST-BALANCE IS NOT NUMERIC
+                        MOVE "MALFORMED_MASTER" TO LK-REASON
+                        MOVE 1 TO WS-EOF
+                    ELSE
+                        MOVE MAST-ACCT-ID  TO WML-ACCT-ID(WS-ACCTS)
+                        MOVE MAST-AGENT-ID TO WML-AGENT-ID(WS-ACCTS)
+                        MOVE MAST-STATUS   TO WML-STATUS(WS-ACCTS)
+                        MOVE MAST-BALANCE  TO WML-MNY-BAL(WS-ACCTS)
+                        ADD MAST-BALANCE TO WS-MNY-TB
+                            ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                        END-ADD
+                    END-IF
+                END-IF
+        END-READ
+        IF WS-FSTAT(1:1) NOT = "0" AND WS-FSTAT(1:1) NOT = "1"
+            MOVE "MALFORMED_MASTER" TO LK-REASON
+            MOVE 1 TO WS-EOF
+        END-IF
+    END-PERFORM
+    CLOSE MAST-FILE
+    .
+
+CHECK-ARTIFACTS.
+    PERFORM VARYING WS-K FROM 1 BY 1 UNTIL WS-K > 10 OR LK-REASON NOT = SPACES
+        MOVE "F" TO WS-SHA-MODE
+        MOVE SPACES TO WS-SHA-DATA
+        STRING FUNCTION TRIM(LK-DIR) "/master/" FUNCTION TRIM(ART-FILE(WS-K)) WS-GEN-X
+            DELIMITED BY SIZE INTO WS-SHA-DATA
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-SHA-DATA)) TO WS-SHA-LEN
+        CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-SHA-OUT WS-SHA-ERR
+        IF WS-SHA-ERR NOT = 0
+            MOVE "INCOMPLETE" TO LK-STATE
+            STRING "MISSING_" FUNCTION TRIM(ART-KEY(WS-K))
+                DELIMITED BY SIZE INTO LK-REASON
+        ELSE
+            IF WS-SHA-OUT NOT = WS-MF-VAL(WS-K + 5)
+                STRING "DIGEST_MISMATCH_" FUNCTION TRIM(ART-KEY(WS-K))
+                    DELIMITED BY SIZE INTO LK-REASON
+            END-IF
+        END-IF
+    END-PERFORM
+    .
+
+CHECK-SEALS.
+    MOVE "M" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    STRING WS-MF-VAL(5) "|" WS-GEN-X "|" WS-DATE-X "|" WS-MF-VAL(6) "|" WS-MF-VAL(7)
+        DELIMITED BY SIZE INTO WS-SHA-DATA
+    MOVE 208 TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-SHA-OUT WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0 OR WS-SHA-OUT NOT = WS-MF-VAL(16)
+        MOVE "CHAIN_SEAL_MISMATCH" TO LK-REASON
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "MF-V1|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-X "|" WS-DATE-X "|" WS-MF-VAL(5)
+           "|" WS-MF-VAL(6)  "|" WS-MF-VAL(7)  "|" WS-MF-VAL(8)  "|" WS-MF-VAL(9)
+           "|" WS-MF-VAL(10) "|" WS-MF-VAL(11) "|" WS-MF-VAL(12) "|" WS-MF-VAL(13)
+           "|" WS-MF-VAL(14) "|" WS-MF-VAL(15) "|" WS-MF-VAL(16)
+        DELIMITED BY SIZE INTO WS-SHA-DATA
+    MOVE 822 TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-SHA-OUT WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0 OR WS-SHA-OUT NOT = WS-MF-VAL(17)
+        MOVE "MANIFEST_SEAL_MISMATCH" TO LK-REASON
+    END-IF
+    .
+
+CHECK-SUMMARY.
+    MOVE SPACES TO WS-PATH
+    STRING FUNCTION TRIM(LK-DIR) "/master/summary.g" WS-GEN-X
+        DELIMITED BY SIZE INTO WS-PATH
+    MOVE SPACES TO SUMMARY-REC
+    OPEN INPUT SUM-FILE
+    IF WS-FSTAT = "00"
+        READ SUM-FILE
+            AT END MOVE "MALFORMED_SUMMARY" TO LK-REASON
+        END-READ
+        IF WS-FSTAT NOT = "00" MOVE "MALFORMED_SUMMARY" TO LK-REASON END-IF
+        CLOSE SUM-FILE
+    ELSE
+        MOVE "MALFORMED_SUMMARY" TO LK-REASON
+    END-IF
+    IF SUM-RECS-POSTED IS NOT NUMERIC OR SUM-RECS-HELD IS NOT NUMERIC
+        OR SUM-RECS-REJECTED IS NOT NUMERIC OR SUM-RECS-SKIPPED IS NOT NUMERIC
+        OR SUM-MNY-TRIAL-BAL IS NOT NUMERIC
+        MOVE "MALFORMED_SUMMARY" TO LK-REASON
+    END-IF
+    IF LK-REASON NOT = SPACES EXIT PARAGRAPH END-IF
+    IF SUM-GEN-NUM NOT = CTRL-GEN-NUM OR SUM-BUS-DATE NOT = CTRL-BUS-DATE
+        OR SUM-CHAIN-HASH NOT = CTRL-CHAIN-HASH OR SUM-DRY-RUN NOT = "N"
+        MOVE "SUMMARY_MISMATCH" TO LK-REASON
+        EXIT PARAGRAPH
+    END-IF
+    IF SUM-INV-TXN-OK NOT = "Y" OR SUM-INV-TB-OK NOT = "Y"
+        OR SUM-INV-ROLL-OK NOT = "Y" OR SUM-INV-CTRL-OK NOT = "Y"
+        OR SUM-INV-ESCR-OK NOT = "Y" OR SUM-INV-HASH-OK NOT = "Y"
+        OR SUM-INV-ZERO-OK NOT = "Y" OR SUM-MNY-TRIAL-BAL NOT = 0
+        MOVE "INVARIANT_FAILED" TO LK-REASON
+    END-IF
+    .
+
+CHECK-MASTER-AND-MERKLE.
+    IF WS-SIZE-ERR NOT = 0 OR WS-MNY-TB NOT = 0
+        MOVE "TRIAL_BALANCE_NONZERO" TO LK-REASON
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-ACCTS NOT = CTRL-ACCT-COUNT
+        MOVE "ACCOUNT_COUNT_MISMATCH" TO LK-REASON
+        EXIT PARAGRAPH
+    END-IF
+    MOVE SPACES TO WS-PATH FD-MERK-REC
+    STRING FUNCTION TRIM(LK-DIR) "/master/merkle.g" WS-GEN-X
+        DELIMITED BY SIZE INTO WS-PATH
+    OPEN INPUT MERK-FILE
+    IF WS-FSTAT = "00"
+        READ MERK-FILE
+            AT END MOVE "MALFORMED_MERKLE" TO LK-REASON
+        END-READ
+        CLOSE MERK-FILE
+    ELSE
+        MOVE "MALFORMED_MERKLE" TO LK-REASON
+    END-IF
+    IF LK-REASON NOT = SPACES EXIT PARAGRAPH END-IF
+    MOVE WS-ACCTS TO WS-MST-CNT
+    MOVE "B" TO WS-MST-OP
+    IF FD-MERK-REC(1:9) = "MST-ROOT|" MOVE "L" TO WS-MST-OP END-IF
+    MOVE 1   TO WS-MST-TGT
+    CALL "MERKLE-SUM" USING WS-MST-OP WS-MST-CNT WS-MST-TGT WS-MST-LEAVES
+                            WS-MST-DEPTH WS-MST-ROOT WS-MST-MNY-SUM
+                            WS-MST-PROOF WS-MST-STAT
+    IF WS-MST-STAT NOT = 0 OR WS-MST-MNY-SUM NOT = 0
+        OR (FD-MERK-REC(1:9) NOT = "MST-RTV2|" AND FD-MERK-REC(1:9) NOT = "MST-ROOT|")
+        OR FD-MERK-REC(10:4) NOT = WS-GEN-X
+        OR FD-MERK-REC(40:64) NOT = WS-MST-ROOT
+        MOVE "MERKLE_ROOT_MISMATCH" TO LK-REASON
+    END-IF
+    .
+
+CHECK-OPEN-COUNTS.
+    MOVE 0 TO WS-OPEN-HOLDS WS-OPEN-PENDS
+    MOVE SPACES TO WS-PATH
+    STRING FUNCTION TRIM(LK-DIR) "/master/holds.g" WS-GEN-X
+        DELIMITED BY SIZE INTO WS-PATH
+    MOVE 0 TO WS-EOF
+    OPEN INPUT ROW-FILE
+    IF WS-FSTAT NOT = "00" MOVE 1 TO WS-EOF END-IF
+    PERFORM UNTIL WS-EOF = 1
+        READ ROW-FILE INTO HOLD-REC
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF HOLD-ID NOT = SPACES AND HOLD-STATUS = "O"
+                    ADD 1 TO WS-OPEN-HOLDS
+                END-IF
+        END-READ
+    END-PERFORM
+    CLOSE ROW-FILE
+    MOVE SPACES TO WS-PATH
+    STRING FUNCTION TRIM(LK-DIR) "/master/pending.g" WS-GEN-X
+        DELIMITED BY SIZE INTO WS-PATH
+    MOVE 0 TO WS-EOF
+    OPEN INPUT ROW-FILE
+    IF WS-FSTAT NOT = "00" MOVE 1 TO WS-EOF END-IF
+    PERFORM UNTIL WS-EOF = 1
+        READ ROW-FILE INTO PEND-REC
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF PEND-ID NOT = SPACES AND PEND-STATUS = "P"
+                    ADD 1 TO WS-OPEN-PENDS
+                END-IF
+        END-READ
+    END-PERFORM
+    CLOSE ROW-FILE
+    IF WS-OPEN-HOLDS NOT = CTRL-HOLD-COUNT OR WS-OPEN-PENDS NOT = CTRL-PEND-COUNT
+        MOVE "OPEN_ITEM_COUNT_MISMATCH" TO LK-REASON
+    END-IF
+    .

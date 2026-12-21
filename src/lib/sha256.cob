@@ -8,22 +8,23 @@ PROGRAM-ID. SHA256.
 *>   LK-MODE = "F" : streams raw bytes from file path LK-DATA(1:LK-LEN).
 *> Outputs 64-character lowercase hex digest in LK-HEX-OUT.
 
-ENVIRONMENT DIVISION.
-INPUT-OUTPUT SECTION.
-FILE-CONTROL.
-    SELECT HASH-FILE ASSIGN TO WS-FILE-PATH
-        ORGANIZATION IS RECORD SEQUENTIAL
-        FILE STATUS IS WS-FSTAT.
-
 DATA DIVISION.
-FILE SECTION.
-FD  HASH-FILE.
-01  HASH-BYTE                 PIC X(1).
-
 WORKING-STORAGE SECTION.
 01  WS-FILE-PATH              PIC X(512) VALUE SPACES.
-01  WS-FSTAT                  PIC XX VALUE SPACES.
-01  WS-EOF                    PIC 9 VALUE 0.
+01  WS-FB-OP                  PIC X(1) VALUE "O".
+01  WS-FB-BUF                 PIC X(4096) VALUE SPACES.
+01  WS-FB-LEN                 USAGE BINARY-LONG UNSIGNED VALUE 0.
+01  WS-FB-ERR                 PIC 9 VALUE 0.
+01  WS-FB-I                   USAGE BINARY-LONG UNSIGNED VALUE 0.
+01  WS-GA0                    USAGE BINARY-LONG VALUE 0.
+01  WS-GA1                    USAGE BINARY-LONG VALUE 0.
+01  WS-GB0                    USAGE BINARY-LONG VALUE 0.
+01  WS-GB1                    USAGE BINARY-LONG VALUE 0.
+01  WS-GROW                   USAGE BINARY-LONG VALUE 0.
+01  WS-GCOL                   USAGE BINARY-LONG VALUE 0.
+01  WS-GHX                    USAGE BINARY-LONG VALUE 0.
+01  WS-GHA                    USAGE BINARY-LONG VALUE 0.
+01  WS-GV                     USAGE BINARY-LONG VALUE 0.
 
 01  WS-MASK32                 USAGE BINARY-LONG UNSIGNED VALUE 4294967295.
 01  WS-MOD32                  PIC 9(18) COMP-5 VALUE 4294967296.
@@ -356,43 +357,47 @@ MAIN-PARA.
 
     EVALUATE TRUE
         WHEN LK-MODE = "M"
-            PERFORM VARYING WS-M-IDX FROM 1 BY 1 UNTIL WS-M-IDX > LK-LEN
+            MOVE 1 TO WS-M-IDX
+            PERFORM UNTIL WS-M-IDX + 63 > LK-LEN
+                MOVE LK-DATA(WS-M-IDX:64) TO WS-BLK-BYTES
+                PERFORM COMPRESS-BLOCK
+                ADD 64 TO WS-M-IDX WS-TOTAL-BYTES
+            END-PERFORM
+            PERFORM UNTIL WS-M-IDX > LK-LEN
                 MOVE LK-DATA(WS-M-IDX:1) TO WS-CH-IN
-                ADD 1 TO WS-BLK-LEN
-                MOVE WS-CH-BYTE TO WS-BLK-B(WS-BLK-LEN)
-                ADD 1 TO WS-TOTAL-BYTES
-                IF WS-BLK-LEN = 64
-                    PERFORM COMPRESS-BLOCK
-                    MOVE 0 TO WS-BLK-LEN
-                END-IF
+                PERFORM FEED-TAIL-BYTE
+                ADD 1 TO WS-M-IDX
             END-PERFORM
         WHEN LK-MODE = "F"
             MOVE SPACES TO WS-FILE-PATH
             IF LK-LEN > 0 AND LK-LEN <= 512
                 MOVE LK-DATA(1:LK-LEN) TO WS-FILE-PATH
             END-IF
-            OPEN INPUT HASH-FILE
-            IF WS-FSTAT NOT = "00"
+            MOVE "O" TO WS-FB-OP
+            CALL "FILE-BLOCK" USING WS-FB-OP WS-FILE-PATH WS-FB-BUF WS-FB-LEN WS-FB-ERR
+            MOVE "N" TO WS-FB-OP
+            PERFORM UNTIL WS-FB-ERR NOT = 0
+                CALL "FILE-BLOCK" USING WS-FB-OP WS-FILE-PATH WS-FB-BUF WS-FB-LEN WS-FB-ERR
+                IF WS-FB-LEN = 0 OR WS-FB-ERR NOT = 0
+                    EXIT PERFORM
+                END-IF
+                *> Every block but the last is 4096 bytes, so chunks stay aligned
+                MOVE 1 TO WS-FB-I
+                PERFORM UNTIL WS-FB-I + 63 > WS-FB-LEN
+                    MOVE WS-FB-BUF(WS-FB-I:64) TO WS-BLK-BYTES
+                    PERFORM COMPRESS-BLOCK
+                    ADD 64 TO WS-FB-I WS-TOTAL-BYTES
+                END-PERFORM
+                PERFORM UNTIL WS-FB-I > WS-FB-LEN
+                    MOVE WS-FB-BUF(WS-FB-I:1) TO WS-CH-IN
+                    PERFORM FEED-TAIL-BYTE
+                    ADD 1 TO WS-FB-I
+                END-PERFORM
+            END-PERFORM
+            IF WS-FB-ERR NOT = 0
                 MOVE 1 TO LK-ERR-FLAG
                 GOBACK
             END-IF
-            MOVE 0 TO WS-EOF
-            PERFORM UNTIL WS-EOF = 1
-                READ HASH-FILE
-                    AT END
-                        MOVE 1 TO WS-EOF
-                    NOT AT END
-                        MOVE HASH-BYTE TO WS-CH-IN
-                        ADD 1 TO WS-BLK-LEN
-                        MOVE WS-CH-BYTE TO WS-BLK-B(WS-BLK-LEN)
-                        ADD 1 TO WS-TOTAL-BYTES
-                        IF WS-BLK-LEN = 64
-                            PERFORM COMPRESS-BLOCK
-                            MOVE 0 TO WS-BLK-LEN
-                        END-IF
-                END-READ
-            END-PERFORM
-            CLOSE HASH-FILE
         WHEN OTHER
             MOVE 1 TO LK-ERR-FLAG
             GOBACK
@@ -409,20 +414,26 @@ INIT-BIN-TABLES.
             MOVE WS-AND-VAL(WS-TI, WS-TJ) TO WS-AND-BIN(WS-TI, WS-TJ)
         END-PERFORM
     END-PERFORM
-    *> Build endian-independent 256x256 integer XOR/AND tables and 256-entry hex table
-    PERFORM VARYING WS-TI FROM 0 BY 1 UNTIL WS-TI > 255
-        DIVIDE WS-TI BY 16 GIVING WS-AHI REMAINDER WS-ALO
-        MOVE WS-HEX-DIGITS(WS-AHI + 1:1) TO WS-HEX256(WS-TI + 1)(1:1)
-        MOVE WS-HEX-DIGITS(WS-ALO + 1:1) TO WS-HEX256(WS-TI + 1)(2:1)
-        PERFORM VARYING WS-TJ FROM 0 BY 1 UNTIL WS-TJ > 255
-            DIVIDE WS-TJ BY 16 GIVING WS-BHI REMAINDER WS-BLO
-            COMPUTE WS-BVAL = (WS-XOR-BIN(WS-AHI + 1, WS-BHI + 1) * 16)
-                            + WS-XOR-BIN(WS-ALO + 1, WS-BLO + 1)
-            MOVE WS-BVAL TO WS-XOR256-B(WS-TI + 1, WS-TJ + 1)
-            COMPUTE WS-XOR256-N(WS-TI + 1, WS-TJ + 1) = WS-BVAL + 1
-            COMPUTE WS-BVAL = (WS-AND-BIN(WS-AHI + 1, WS-BHI + 1) * 16)
-                            + WS-AND-BIN(WS-ALO + 1, WS-BLO + 1)
-            COMPUTE WS-AND256-N(WS-TI + 1, WS-TJ + 1) = WS-BVAL + 1
+    *> 256x256 tables from nibble tables; native binary loop indexes, no DIVIDE
+    MOVE 0 TO WS-GROW
+    PERFORM VARYING WS-GA1 FROM 0 BY 1 UNTIL WS-GA1 > 15
+        PERFORM VARYING WS-GA0 FROM 0 BY 1 UNTIL WS-GA0 > 15
+            ADD 1 TO WS-GROW
+            MOVE WS-HEX-DIGITS(WS-GA1 + 1:1) TO WS-HEX256(WS-GROW)(1:1)
+            MOVE WS-HEX-DIGITS(WS-GA0 + 1:1) TO WS-HEX256(WS-GROW)(2:1)
+            MOVE 0 TO WS-GCOL
+            PERFORM VARYING WS-GB1 FROM 0 BY 1 UNTIL WS-GB1 > 15
+                COMPUTE WS-GHX = WS-XOR-BIN(WS-GA1 + 1, WS-GB1 + 1) * 16
+                COMPUTE WS-GHA = WS-AND-BIN(WS-GA1 + 1, WS-GB1 + 1) * 16
+                PERFORM VARYING WS-GB0 FROM 1 BY 1 UNTIL WS-GB0 > 16
+                    ADD 1 TO WS-GCOL
+                    COMPUTE WS-GV = WS-GHX + WS-XOR-BIN(WS-GA0 + 1, WS-GB0)
+                    MOVE WS-GV TO WS-XOR256-B(WS-GROW, WS-GCOL)
+                    COMPUTE WS-XOR256-N(WS-GROW, WS-GCOL) = WS-GV + 1
+                    COMPUTE WS-GV = WS-GHA + WS-AND-BIN(WS-GA0 + 1, WS-GB0)
+                    COMPUTE WS-AND256-N(WS-GROW, WS-GCOL) = WS-GV + 1
+                END-PERFORM
+            END-PERFORM
         END-PERFORM
     END-PERFORM
     *> Detect host endianness once for byte-order-aware block load & hex output
@@ -443,6 +454,28 @@ INIT-BIN-TABLES.
     *> Precompute GF(2)-linear 4x256 1-based tables for Sigma0, Sigma1, sigma0, sigma1
     PERFORM VARYING WS-POS FROM 1 BY 1 UNTIL WS-POS > 4
         PERFORM VARYING WS-TI FROM 0 BY 1 UNTIL WS-TI > 255
+            *> Rotation and shift are linear over XOR, so only 0 and the eight
+            *> single-bit bytes need rotating; T(x) = T(x - low) xor T(low)
+            IF WS-TI = 0
+                MOVE 1 TO WS-GROW
+            ELSE
+                IF WS-TI = WS-GROW * 2 MOVE WS-TI TO WS-GROW END-IF
+            END-IF
+            IF WS-TI > 1 AND WS-TI NOT = WS-GROW
+                COMPUTE WS-GA0 = WS-TI - WS-GROW + 1
+                COMPUTE WS-GA1 = WS-GROW + 1
+                PERFORM VARYING WS-GB0 FROM 1 BY 1 UNTIL WS-GB0 > 4
+                    MOVE WS-XOR256-N(WS-BS0(WS-POS, WS-GA0, WS-GB0), WS-BS0(WS-POS, WS-GA1, WS-GB0))
+                        TO WS-BS0(WS-POS, WS-TI + 1, WS-GB0)
+                    MOVE WS-XOR256-N(WS-BS1(WS-POS, WS-GA0, WS-GB0), WS-BS1(WS-POS, WS-GA1, WS-GB0))
+                        TO WS-BS1(WS-POS, WS-TI + 1, WS-GB0)
+                    MOVE WS-XOR256-N(WS-SS0(WS-POS, WS-GA0, WS-GB0), WS-SS0(WS-POS, WS-GA1, WS-GB0))
+                        TO WS-SS0(WS-POS, WS-TI + 1, WS-GB0)
+                    MOVE WS-XOR256-N(WS-SS1(WS-POS, WS-GA0, WS-GB0), WS-SS1(WS-POS, WS-GA1, WS-GB0))
+                        TO WS-SS1(WS-POS, WS-TI + 1, WS-GB0)
+                END-PERFORM
+                EXIT PERFORM CYCLE
+            END-IF
             MOVE 0 TO WS-U32-A
             MOVE WS-TI TO WS-AB(WS-POS)
             MOVE WS-U32-A TO WS-ROT-IN
@@ -506,6 +539,11 @@ INIT-STATE.
     MOVE 1541459225 TO WS-H(8)
     MOVE 0 TO WS-BLK-LEN
     MOVE 0 TO WS-TOTAL-BYTES
+    .
+
+FEED-TAIL-BYTE.
+    ADD 1 TO WS-BLK-LEN WS-TOTAL-BYTES
+    MOVE WS-CH-BYTE TO WS-BLK-B(WS-BLK-LEN)
     .
 
 FINALIZE-HASH.
