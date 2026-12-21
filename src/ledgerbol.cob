@@ -28,9 +28,6 @@ FILE-CONTROL.
     SELECT MERK-FILE ASSIGN TO WS-MERK-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
-    SELECT MANIF-FILE ASSIGN TO WS-MANIF-PATH
-        ORGANIZATION IS LINE SEQUENTIAL
-        FILE STATUS IS WS-FSTAT.
     SELECT OUT-FILE ASSIGN TO WS-OUT-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
@@ -48,9 +45,6 @@ COPY "summary-rec.cpy".
 
 FD  MERK-FILE.
 01  FD-MERK-REC               PIC X(160).
-
-FD  MANIF-FILE.
-01  FD-MANIF-REC              PIC X(160).
 
 FD  OUT-FILE.
 01  FD-OUT-REC                PIC X(1024).
@@ -74,7 +68,6 @@ WORKING-STORAGE SECTION.
 01  WS-MAST-PATH              PIC X(256) VALUE SPACES.
 01  WS-SUM-PATH               PIC X(256) VALUE SPACES.
 01  WS-MERK-PATH              PIC X(256) VALUE SPACES.
-01  WS-MANIF-PATH             PIC X(256) VALUE SPACES.
 01  WS-FSTAT                  PIC XX VALUE SPACES.
 01  WS-EOF                    PIC 9 VALUE 0.
 01  WS-SIZE-ERR               PIC 9 VALUE 0.
@@ -86,13 +79,19 @@ WORKING-STORAGE SECTION.
 01  WS-MST-ROOT               PIC X(64) VALUE "NONE".
 01  WS-MF-SEAL                PIC X(64) VALUE "NONE".
 01  WS-EVID-STATE             PIC X(24) VALUE "UNVERIFIED-NO-MANIFEST".
+01  WS-EVID-REASON            PIC X(32) VALUE SPACES.
+01  WS-SUM-OK                 PIC 9 VALUE 0.
 
 01  WS-MNY-EDIT               PIC -(13)9.99.
 01  WS-TB-STR                 PIC X(20) VALUE SPACES.
 01  WS-POST-D                 PIC Z(5)9.
+01  WS-POST-S                 PIC X(6) VALUE SPACES.
 01  WS-HELD-D                 PIC Z(5)9.
+01  WS-HELD-S                 PIC X(6) VALUE SPACES.
 01  WS-REJ-D                  PIC Z(5)9.
+01  WS-REJ-S                  PIC X(6) VALUE SPACES.
 01  WS-SKIP-D                 PIC Z(5)9.
+01  WS-SKIP-S                 PIC X(6) VALUE SPACES.
 01  WS-JSON-BUF               PIC X(1024) VALUE SPACES.
 
 PROCEDURE DIVISION.
@@ -164,7 +163,7 @@ MAIN-PARA.
     STOP RUN.
 
 PRINT-HELP.
-    DISPLAY "ledgerbol 4.0.0 - 100% pure-COBOL post-quantum verifiable research ledger"
+    DISPLAY "ledgerbol 4.1.0 - 100% pure-COBOL post-quantum verifiable research ledger"
     DISPLAY "Synthetic units only. Read-only inspection never mutates authoritative state."
     DISPLAY " "
     DISPLAY "SAFE FRONT-DOOR COMMANDS:"
@@ -190,7 +189,7 @@ PRINT-HELP.
     .
 
 PRINT-VERSION.
-    DISPLAY "ledgerbol 4.0.0 (100% pure COBOL, GnuCOBOL 3.2, synthetic research units only)"
+    DISPLAY "ledgerbol 4.1.0 (100% pure COBOL, GnuCOBOL 3.2, synthetic research units only)"
     .
 
 PARSE-SNAPSHOT-OPTIONS.
@@ -267,16 +266,24 @@ LOAD-SNAPSHOT.
     MOVE CTRL-GEN-NUM  TO WS-GEN-STR
     MOVE CTRL-BUS-DATE TO WS-BUS-DATE
 
-    MOVE SPACES TO WS-MAST-PATH WS-SUM-PATH WS-MERK-PATH WS-MANIF-PATH
+    MOVE SPACES TO WS-MAST-PATH WS-SUM-PATH WS-MERK-PATH
     STRING FUNCTION TRIM(WS-WORKSPACE) "/master/master.g"   WS-GEN-STR DELIMITED BY SIZE INTO WS-MAST-PATH
     STRING FUNCTION TRIM(WS-WORKSPACE) "/master/summary.g"  WS-GEN-STR DELIMITED BY SIZE INTO WS-SUM-PATH
     STRING FUNCTION TRIM(WS-WORKSPACE) "/master/merkle.g"   WS-GEN-STR DELIMITED BY SIZE INTO WS-MERK-PATH
-    STRING FUNCTION TRIM(WS-WORKSPACE) "/master/manifest.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MANIF-PATH
 
-    INITIALIZE SUMMARY-REC
+    *> A missing or malformed summary must never read as a genuine zero count
+    MOVE 0 TO WS-SUM-OK
+    MOVE SPACES TO SUMMARY-REC
     OPEN INPUT SUM-FILE
     IF WS-FSTAT = "00"
         READ SUM-FILE
+            AT END CONTINUE
+        END-READ
+        IF WS-FSTAT = "00" AND SUM-RECS-POSTED IS NUMERIC
+            AND SUM-RECS-HELD IS NUMERIC AND SUM-RECS-REJECTED IS NUMERIC
+            AND SUM-RECS-SKIPPED IS NUMERIC
+            MOVE 1 TO WS-SUM-OK
+        END-IF
         CLOSE SUM-FILE
     END-IF
 
@@ -311,45 +318,38 @@ LOAD-SNAPSHOT.
         CLOSE MERK-FILE
     END-IF
 
-    MOVE "NONE" TO WS-MF-SEAL
-    MOVE "UNVERIFIED-NO-MANIFEST" TO WS-EVID-STATE
-    MOVE 0 TO WS-EOF
-    OPEN INPUT MANIF-FILE
-    IF WS-FSTAT = "00"
-        PERFORM UNTIL WS-EOF = 1
-            READ MANIF-FILE
-                AT END MOVE 1 TO WS-EOF
-                NOT AT END
-                    IF FD-MANIF-REC(1:8) = "MF-SEAL|"
-                        MOVE FD-MANIF-REC(9:64) TO WS-MF-SEAL
-                        IF CTRL-STATUS = "OK" AND WS-MNY-TB = 0 AND WS-SIZE-ERR = 0
-                            MOVE "VERIFIED-MANIFEST" TO WS-EVID-STATE
-                        ELSE
-                            MOVE "STALE-OR-UNBALANCED" TO WS-EVID-STATE
-                        END-IF
-                    END-IF
-            END-READ
-        END-PERFORM
-        CLOSE MANIF-FILE
+    CALL "SNAP-CHECK" USING WS-WORKSPACE WS-EVID-STATE WS-EVID-REASON WS-MF-SEAL
+    PERFORM FORMAT-COUNTS
+    .
+
+FORMAT-COUNTS.
+    IF WS-SUM-OK = 1
+        MOVE SUM-RECS-POSTED   TO WS-POST-D
+        MOVE SUM-RECS-HELD     TO WS-HELD-D
+        MOVE SUM-RECS-REJECTED TO WS-REJ-D
+        MOVE SUM-RECS-SKIPPED  TO WS-SKIP-D
+        MOVE FUNCTION TRIM(WS-POST-D) TO WS-POST-S
+        MOVE FUNCTION TRIM(WS-HELD-D) TO WS-HELD-S
+        MOVE FUNCTION TRIM(WS-REJ-D)  TO WS-REJ-S
+        MOVE FUNCTION TRIM(WS-SKIP-D) TO WS-SKIP-S
+    ELSE
+        MOVE "null" TO WS-POST-S WS-HELD-S WS-REJ-S WS-SKIP-S
     END-IF
     .
 
 BUILD-JSON-PAYLOAD.
     MOVE WS-MNY-TB         TO WS-MNY-EDIT
     MOVE FUNCTION TRIM(WS-MNY-EDIT) TO WS-TB-STR
-    MOVE SUM-RECS-POSTED   TO WS-POST-D
-    MOVE SUM-RECS-HELD     TO WS-HELD-D
-    MOVE SUM-RECS-REJECTED TO WS-REJ-D
-    MOVE SUM-RECS-SKIPPED  TO WS-SKIP-D
     MOVE SPACES TO WS-JSON-BUF
     STRING '{"schema":"ledgerbol.receipt.v1","syntheticOnly":true,"readOnly":true,'
            '"generation":"g' WS-GEN-STR '","businessDate":"' WS-BUS-DATE '",'
            '"evidenceState":"' FUNCTION TRIM(WS-EVID-STATE) '",'
+           '"evidenceReason":"' FUNCTION TRIM(WS-EVID-REASON) '",'
            '"trialBalance":"' FUNCTION TRIM(WS-TB-STR) '",'
-           '"counts":{"posted":' FUNCTION TRIM(WS-POST-D)
-           ',"held":' FUNCTION TRIM(WS-HELD-D)
-           ',"rejected":' FUNCTION TRIM(WS-REJ-D)
-           ',"skipped":' FUNCTION TRIM(WS-SKIP-D) '},'
+           '"counts":{"posted":' FUNCTION TRIM(WS-POST-S)
+           ',"held":' FUNCTION TRIM(WS-HELD-S)
+           ',"rejected":' FUNCTION TRIM(WS-REJ-S)
+           ',"skipped":' FUNCTION TRIM(WS-SKIP-S) '},'
            '"chainSeal":"' CTRL-CHAIN-HASH '",'
            '"merkleSumRoot":"' FUNCTION TRIM(WS-MST-ROOT) '",'
            '"manifestSeal":"' FUNCTION TRIM(WS-MF-SEAL) '"}'
@@ -367,9 +367,10 @@ EMIT-STATUS.
         DISPLAY "  Workspace       : " FUNCTION TRIM(WS-WORKSPACE)
         DISPLAY "  Generation      : g" WS-GEN-STR "   Business Date: " WS-BUS-DATE
         DISPLAY "  Evidence State  : " FUNCTION TRIM(WS-EVID-STATE)
+                " (reason: " FUNCTION TRIM(WS-EVID-REASON) ")"
         DISPLAY "  Trial Balance   : " FUNCTION TRIM(WS-MNY-EDIT)
-        DISPLAY "  Posted/Held/Rej : " SUM-RECS-POSTED " / " SUM-RECS-HELD
-                " / " SUM-RECS-REJECTED " (Skipped=" SUM-RECS-SKIPPED ")"
+        DISPLAY "  Posted/Held/Rej : " FUNCTION TRIM(WS-POST-S) " / " FUNCTION TRIM(WS-HELD-S)
+                " / " FUNCTION TRIM(WS-REJ-S) " (Skipped=" FUNCTION TRIM(WS-SKIP-S) ")"
         DISPLAY "  Chain Seal      : " CTRL-CHAIN-HASH
         DISPLAY "  Merkle Sum Root : " FUNCTION TRIM(WS-MST-ROOT)
         DISPLAY "  Manifest Seal   : " FUNCTION TRIM(WS-MF-SEAL)
@@ -396,6 +397,7 @@ EMIT-RECEIPT.
             MOVE SPACES TO FD-OUT-REC
             STRING "GENERATION=" WS-GEN-STR " DATE=" WS-BUS-DATE
                    " EVIDENCE=" FUNCTION TRIM(WS-EVID-STATE)
+                   " REASON=" FUNCTION TRIM(WS-EVID-REASON)
                    " TB=" FUNCTION TRIM(WS-TB-STR)
                 DELIMITED BY SIZE INTO FD-OUT-REC
             END-STRING
