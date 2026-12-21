@@ -6,9 +6,12 @@ PROGRAM-ID. LEDGERBOL-GEN.
 *> files and a canonical workload manifest with zero shell templating.
 *>
 *> Usage:
+*>   UNIFORM and SKEWED send the same details from the same five agents. UNIFORM
+*>   rotates each agent through the other four accounts, so all five accounts
+*>   carry equal legs. SKEWED sends every payment it can to 20000002.
 *>   CHAIN is RING for night <seq> of a growing ledger: the business date is
 *>   <bus-date> plus (<seq> - 1) days, computed here, not by the shell.
-*>   bin/ledgerbol-gen <BALANCED|HOT-ACCT|OVER-CAP|RING|CHAIN> <seed> <count> <bus-date> <seq> <out-dir>
+*>   bin/ledgerbol-gen <BALANCED|HOT-ACCT|OVER-CAP|RING|CHAIN|UNIFORM|SKEWED> <seed> <count> <bus-date> <seq> <out-dir>
 
 ENVIRONMENT DIVISION.
 INPUT-OUTPUT SECTION.
@@ -92,7 +95,7 @@ PROCEDURE DIVISION.
 MAIN-PARA.
     ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
     IF WS-ARGC NOT = 6
-        DISPLAY "USAGE: ledgerbol-gen <BALANCED|HOT-ACCT|OVER-CAP|RING|CHAIN> <seed> <count> <YYYYMMDD> <seq> <out-dir>"
+        DISPLAY "USAGE: ledgerbol-gen <BALANCED|HOT-ACCT|OVER-CAP|RING|CHAIN|UNIFORM|SKEWED> <seed> <count> <YYYYMMDD> <seq> <out-dir>"
             UPON SYSERR
         MOVE 2 TO RETURN-CODE
         STOP RUN
@@ -111,6 +114,8 @@ MAIN-PARA.
         AND WS-PROFILE NOT = "OVER-CAP"
         AND WS-PROFILE NOT = "RING"
         AND WS-PROFILE NOT = "CHAIN"
+        AND WS-PROFILE NOT = "UNIFORM"
+        AND WS-PROFILE NOT = "SKEWED"
         DISPLAY "GEN ERROR: Unknown profile " FUNCTION TRIM(WS-PROFILE) UPON SYSERR
         MOVE 2 TO RETURN-CODE
         STOP RUN
@@ -146,6 +151,7 @@ MAIN-PARA.
     END-IF
 
     IF WS-PROFILE = "RING" OR WS-PROFILE = "CHAIN"
+        OR WS-PROFILE = "UNIFORM" OR WS-PROFILE = "SKEWED"
         PERFORM GENERATE-FIVE-AGENT-RING
         STOP RUN
     END-IF
@@ -294,8 +300,18 @@ GENERATE-FIVE-AGENT-RING.
             ADD WS-MNY-AMT TO WS-RING-MNY-TOT
                 ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
             END-ADD
+            MOVE WR-CR-ACCT(WS-RING-IDX) TO WS-CR-ACCT
+            IF WS-PROFILE = "UNIFORM" OR WS-PROFILE = "SKEWED"
+                DIVIDE WS-I BY 4 GIVING WS-PRNG-QUOT REMAINDER WS-PAYEE-IDX
+                COMPUTE WS-STEP-NUM = WS-RING-IDX + WS-PAYEE-IDX
+                IF WS-STEP-NUM > 4 SUBTRACT 5 FROM WS-STEP-NUM END-IF
+                COMPUTE WS-CR-ACCT = 20000001 + WS-STEP-NUM
+                IF WS-PROFILE = "SKEWED" AND WR-DR-ACCT(WS-RING-IDX) NOT = 20000002
+                    MOVE 20000002 TO WS-CR-ACCT
+                END-IF
+            END-IF
             ADD WR-DR-ACCT(WS-RING-IDX) TO WS-ACCT-HASH
-            ADD WR-CR-ACCT(WS-RING-IDX) TO WS-ACCT-HASH
+            ADD WS-CR-ACCT TO WS-ACCT-HASH
             ADD 1 TO WS-RING-TOT-CNT
 
             INITIALIZE INBOX-REC
@@ -305,7 +321,7 @@ GENERATE-FIVE-AGENT-RING.
             END-STRING
             MOVE "XFR"                    TO DTL-TXN-CODE
             MOVE WR-DR-ACCT(WS-RING-IDX)  TO DTL-DR-ACCT
-            MOVE WR-CR-ACCT(WS-RING-IDX)  TO DTL-CR-ACCT
+            MOVE WS-CR-ACCT               TO DTL-CR-ACCT
             MOVE " "                      TO DTL-DC-FLAG
             MOVE WS-MNY-AMT               TO DTL-AMOUNT
             MOVE 0                        TO DTL-EXPIRY-DATE

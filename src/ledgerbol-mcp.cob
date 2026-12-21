@@ -70,6 +70,16 @@ COPY "rej-rec.cpy".
 01  WS-FSTAT                  PIC XX VALUE SPACES.
 01  WS-EOF                    PIC 9 VALUE 0.
 01  WS-IN-EOF                 PIC 9 VALUE 0.
+01  WS-SPLIT                  PIC 9 VALUE 0.
+01  WS-SPLIT-SEEN             PIC 9 VALUE 0.
+01  WS-ESC-IN                 PIC X(64) VALUE SPACES.
+01  WS-ESC-OUT                PIC X(400) VALUE SPACES.
+01  WS-ESC-I                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-ESC-N                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-ESC-P                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-ESC-HEX                PIC X(2) VALUE SPACES.
+01  WS-ESC-PRINC              PIC X(80) VALUE SPACES.
+01  WS-ESC-DTL                PIC X(400) VALUE SPACES.
 
 01  WS-CTRL-PATH              PIC X(256) VALUE SPACES.
 01  WS-MAST-PATH              PIC X(256) VALUE SPACES.
@@ -117,7 +127,7 @@ COPY "rej-rec.cpy".
 *> Values captured by the path-aware scanner. Each slot is matched on its full
 *> JSON path, so a nested "name" (for example clientInfo.name) never matches.
 01  WS-SLOT-TBL.
-    05 WS-SLOT OCCURS 9 TIMES.
+    05 WS-SLOT OCCURS 13 TIMES.
        10 SL-KIND             PIC X(1).
        10 SL-LEN              PIC 9(4) COMP-5.
        10 SL-VAL              PIC X(64).
@@ -185,12 +195,30 @@ MAIN-PARA.
             AT END
                 MOVE 1 TO WS-IN-EOF
             NOT AT END
-                MOVE MCP-IN-REC TO WS-LINE
-                IF FUNCTION TRIM(WS-LINE) NOT = SPACES
-                    PERFORM HANDLE-JSONRPC-FRAME
+                *> The runtime splits a line longer than the record. Its pieces
+                *> are one refused frame, never requests of their own.
+                IF WS-IN-STAT = "06"
+                    MOVE 1 TO WS-SPLIT
+                    MOVE 1 TO WS-SPLIT-SEEN
+                ELSE
+                    MOVE 0 TO WS-SPLIT
+                END-IF
+                IF WS-SPLIT = 0
+                    IF WS-SPLIT-SEEN = 1
+                        PERFORM EMIT-ERR-OVERSIZED
+                        MOVE 0 TO WS-SPLIT-SEEN
+                    ELSE
+                        MOVE MCP-IN-REC TO WS-LINE
+                        IF FUNCTION TRIM(WS-LINE) NOT = SPACES
+                            PERFORM HANDLE-JSONRPC-FRAME
+                        END-IF
+                    END-IF
                 END-IF
         END-READ
     END-PERFORM
+    IF WS-SPLIT-SEEN = 1
+        PERFORM EMIT-ERR-OVERSIZED
+    END-IF
     CLOSE MCP-IN
     MOVE 0 TO RETURN-CODE
     STOP RUN.
@@ -207,7 +235,13 @@ PARSE-ARGS.
                 MOVE FUNCTION TRIM(WS-ARG-VAL) TO WS-SNAP-DIR
                 MOVE "N" TO WS-EXPECT
             WHEN WS-EXPECT = "P"
-                MOVE FUNCTION UPPER-CASE(FUNCTION TRIM(WS-ARG-VAL)) TO WS-PRINCIPAL
+                IF FUNCTION LENGTH(FUNCTION TRIM(WS-ARG-VAL)) > 12
+                    DISPLAY "MCP USAGE ERROR: Principal is longer than 12 characters"
+                        UPON SYSERR
+                    MOVE 2 TO RETURN-CODE
+                    STOP RUN
+                END-IF
+                MOVE WS-ARG-UP TO WS-PRINCIPAL
                 MOVE "N" TO WS-EXPECT
             WHEN WS-ARG-UP = "--SNAPSHOT"
                 MOVE "S" TO WS-EXPECT
@@ -249,7 +283,7 @@ LOAD-IMMUTABLE-SNAPSHOT.
     END-READ
     CLOSE CTRL-FILE
 
-    CALL "SNAP-CHECK" USING WS-SNAP-DIR WS-EVID-STATE WS-EVID-REASON WS-MF-SEAL
+    CALL "SNAP-CHECK" USING WS-SNAP-DIR WS-EVID-STATE WS-EVID-REASON WS-MF-SEAL CTRL-REC
     IF CTRL-GEN-NUM IS NUMERIC AND CTRL-BUS-DATE IS NUMERIC
         MOVE CTRL-GEN-NUM  TO WS-GEN-STR
         MOVE CTRL-BUS-DATE TO WS-BUS-DATE
@@ -260,6 +294,7 @@ LOAD-IMMUTABLE-SNAPSHOT.
     *> Check again after loading: files that changed underneath us are not evidence
     IF FUNCTION TRIM(WS-EVID-STATE) = "VERIFIED-MANIFEST"
         CALL "SNAP-CHECK" USING WS-SNAP-DIR WS-EVID-STATE WS-EVID-REASON WS-MF-SEAL-2
+            CTRL-REC
         IF WS-MF-SEAL-2 NOT = WS-MF-SEAL
             MOVE "INVALID"          TO WS-EVID-STATE
             MOVE "SNAPSHOT_CHANGED" TO WS-EVID-REASON
@@ -354,9 +389,6 @@ LOAD-VERIFIED-ARTIFACTS.
                         MOVE REJ-TXN-REF      TO MR-REF(WS-REJ-CNT)
                         MOVE REJ-CODE         TO MR-CODE(WS-REJ-CNT)
                         MOVE REJ-DETAIL(1:64) TO MR-DETAIL(WS-REJ-CNT)
-                        *> Keep the text inert inside a JSON string
-                        INSPECT MR-DETAIL(WS-REJ-CNT) REPLACING ALL '"' BY "'"
-                        INSPECT MR-DETAIL(WS-REJ-CNT) REPLACING ALL "\" BY "/"
                     ELSE
                         MOVE "PARTIAL" TO WS-REJ-SCOPE
                     END-IF
@@ -370,6 +402,30 @@ LOAD-VERIFIED-ARTIFACTS.
     CLOSE REJ-FILE
     .
 
+ESCAPE-JSON.
+    *> Ledger text is data. Quotes, backslashes, controls and every byte above
+    *> ASCII leave as JSON escapes, so stored text cannot break a response.
+    MOVE SPACES TO WS-ESC-OUT
+    MOVE 1 TO WS-ESC-P
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-ESC-IN TRAILING)) TO WS-ESC-N
+    PERFORM VARYING WS-ESC-I FROM 1 BY 1 UNTIL WS-ESC-I > WS-ESC-N
+        EVALUATE TRUE
+            WHEN WS-ESC-IN(WS-ESC-I:1) = '"' OR WS-ESC-IN(WS-ESC-I:1) = "\"
+                MOVE "\" TO WS-ESC-OUT(WS-ESC-P:1)
+                MOVE WS-ESC-IN(WS-ESC-I:1) TO WS-ESC-OUT(WS-ESC-P + 1:1)
+                ADD 2 TO WS-ESC-P
+            WHEN WS-ESC-IN(WS-ESC-I:1) < SPACE OR WS-ESC-IN(WS-ESC-I:1) > "~"
+                MOVE FUNCTION HEX-OF(WS-ESC-IN(WS-ESC-I:1)) TO WS-ESC-HEX
+                MOVE "\u00" TO WS-ESC-OUT(WS-ESC-P:4)
+                MOVE WS-ESC-HEX TO WS-ESC-OUT(WS-ESC-P + 4:2)
+                ADD 6 TO WS-ESC-P
+            WHEN OTHER
+                MOVE WS-ESC-IN(WS-ESC-I:1) TO WS-ESC-OUT(WS-ESC-P:1)
+                ADD 1 TO WS-ESC-P
+        END-EVALUATE
+    END-PERFORM
+    .
+
 MARK-LOAD-FAILED.
     MOVE "INVALID"              TO WS-EVID-STATE
     MOVE "ARTIFACT_LOAD_FAILED" TO WS-EVID-REASON
@@ -378,7 +434,8 @@ MARK-LOAD-FAILED.
 HANDLE-JSONRPC-FRAME.
     *> Slots: 1 id, 2 method, 3 params.name, 4 account, 5 principal,
     *> 6 generation, 7 _meta protocolVersion, 8 _meta clientCapabilities,
-    *> 9 unknown tool argument seen
+    *> 9 unknown tool argument seen, 10 jsonrpc, and the containers
+    *> 11 params, 12 params.arguments, 13 params._meta
     MOVE "null" TO WS-REQ-ID
     MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-LINE TRAILING)) TO WS-LINE-LEN
     IF WS-LINE-LEN > 1800
@@ -392,12 +449,14 @@ HANDLE-JSONRPC-FRAME.
         EXIT PARAGRAPH
     END-IF
 
-    *> A request without an id is a notification: never answer it
+    *> A request without an id is a notification: never answer it. Anything else
+    *> must say exactly "jsonrpc":"2.0"
     IF SL-KIND(1) = SPACE AND SL-KIND(2) = "S" AND JS-DUP = 0
         EXIT PARAGRAPH
     END-IF
     IF (SL-KIND(1) = "S" OR SL-KIND(1) = "N") AND SL-LEN(1) <= 64 AND SL-LEN(1) > 0
         IF SL-KIND(1) = "S"
+            MOVE SPACES TO WS-REQ-ID
             STRING '"' SL-VAL(1)(1:SL-LEN(1)) '"' DELIMITED BY SIZE INTO WS-REQ-ID
         ELSE
             MOVE SL-VAL(1) TO WS-REQ-ID
@@ -407,13 +466,18 @@ HANDLE-JSONRPC-FRAME.
         EXIT PARAGRAPH
     END-IF
     IF JS-DUP = 1 OR SL-KIND(2) NOT = "S" OR SL-LEN(2) = 0
+        OR SL-KIND(10) NOT = "S" OR SL-VAL(10) NOT = "2.0"
         PERFORM EMIT-ERR-REQUEST
         EXIT PARAGRAPH
     END-IF
+    IF (SL-KIND(11) NOT = SPACE AND SL-KIND(11) NOT = "O")
+        OR (SL-KIND(12) NOT = SPACE AND SL-KIND(12) NOT = "O")
+        OR (SL-KIND(13) NOT = SPACE AND SL-KIND(13) NOT = "O")
+        PERFORM EMIT-ERR-ARGS
+        EXIT PARAGRAPH
+    END-IF
 
-    *> Reject path traversal tokens anywhere in params
-    MOVE 0 TO WS-HAS-TRAVERSAL
-    INSPECT WS-LINE TALLYING WS-HAS-TRAVERSAL FOR ALL ".."
+    *> Path traversal tokens are refused in any tool argument value, known or not
     IF WS-HAS-TRAVERSAL > 0
         PERFORM EMIT-ERR-TRAVERSAL
         EXIT PARAGRAPH
@@ -459,7 +523,7 @@ SCAN-JSON-FRAME.
     *> JS-WANT: V value, A value or ], K key or }, k key, C colon, E , or close
     INITIALIZE WS-SLOT-TBL
     MOVE SPACES TO JS-STACK
-    MOVE 0 TO JS-ERR JS-DUP JS-DONE JS-DEPTH
+    MOVE 0 TO JS-ERR JS-DUP JS-DONE JS-DEPTH WS-HAS-TRAVERSAL
     MOVE 1 TO JS-POS
     MOVE "V" TO JS-WANT
     IF WS-LINE(1:1) NOT = "{"
@@ -532,6 +596,7 @@ SCAN-KEY.
     IF JS-ERR = 1 EXIT PARAGRAPH END-IF
     *> Escaped or oversized keys can never alias a recognized key
     IF JS-ESC = 1 OR JS-LEN = 0 OR JS-LEN > 48
+        OR WS-LINE(JS-POS - 2:1) = SPACE
         MOVE "?" TO JS-KEY(JS-DEPTH)
     ELSE
         MOVE WS-LINE(JS-BEG:JS-LEN) TO JS-KEY(JS-DEPTH)
@@ -672,14 +737,23 @@ CAPTURE-VALUE.
     IF JS-TYPE(JS-DEPTH) NOT = "O" EXIT PARAGRAPH END-IF
     IF JS-DEPTH = 1
         EVALUATE JS-KEY(1)
-            WHEN "id"     MOVE 1 TO JS-IDX
-            WHEN "method" MOVE 2 TO JS-IDX
+            WHEN "id"      MOVE 1 TO JS-IDX
+            WHEN "method"  MOVE 2 TO JS-IDX
+            WHEN "jsonrpc" MOVE 10 TO JS-IDX
+            WHEN "params"  MOVE 11 TO JS-IDX
         END-EVALUATE
     ELSE
         IF JS-KEY(1) NOT = "params" EXIT PARAGRAPH END-IF
         IF JS-DEPTH = 2
-            IF JS-KEY(2) = "name" MOVE 3 TO JS-IDX END-IF
+            EVALUATE JS-KEY(2)
+                WHEN "name"      MOVE 3 TO JS-IDX
+                WHEN "arguments" MOVE 12 TO JS-IDX
+                WHEN "_meta"     MOVE 13 TO JS-IDX
+            END-EVALUATE
         ELSE
+            IF JS-KEY(2) = "arguments" AND JS-KIND = "S" AND JS-LEN > 1
+                INSPECT WS-LINE(JS-BEG:JS-LEN) TALLYING WS-HAS-TRAVERSAL FOR ALL ".."
+            END-IF
             EVALUATE TRUE
                 WHEN JS-KEY(2) = "arguments" AND JS-KEY(3) = "account"
                     MOVE 4 TO JS-IDX
@@ -705,9 +779,17 @@ CAPTURE-VALUE.
     END-IF
     MOVE JS-KIND TO SL-KIND(JS-IDX)
     MOVE JS-LEN  TO SL-LEN(JS-IDX)
+    IF JS-KIND = "O" OR JS-KIND = "A" EXIT PARAGRAPH END-IF
     IF JS-ESC = 1 OR JS-LEN > 64
         MOVE "?" TO SL-KIND(JS-IDX)
     ELSE
+        *> COBOL compares pad with spaces, so "tools/call " must not match.
+        *> An id is only echoed, never compared.
+        IF JS-IDX NOT = 1 AND JS-LEN > 0 AND JS-KIND = "S"
+            IF WS-LINE(JS-BEG:1) = SPACE OR WS-LINE(JS-POS - 2:1) = SPACE
+                MOVE "?" TO SL-KIND(JS-IDX)
+            END-IF
+        END-IF
         IF JS-LEN > 0
             MOVE WS-LINE(JS-BEG:JS-LEN) TO SL-VAL(JS-IDX)
         END-IF
@@ -818,6 +900,9 @@ EMIT-EVIDENCE-WITHHELD.
     .
 
 TOOL-CLOSE-SUMMARY.
+    MOVE WS-PRINCIPAL TO WS-ESC-IN
+    PERFORM ESCAPE-JSON
+    MOVE WS-ESC-OUT TO WS-ESC-PRINC
     MOVE WS-MNY-TB         TO WS-MNY-EDIT
     MOVE FUNCTION TRIM(WS-MNY-EDIT) TO WS-TB-STR
     MOVE SUM-RECS-POSTED   TO WS-POST-DISP
@@ -830,7 +915,7 @@ TOOL-CLOSE-SUMMARY.
            ',"result":{' FUNCTION TRIM(WS-RESULT-HEAD) ',"content":[{"type":"text","text":"'
            'LEDGERBOL-RECEIPT-V1 gen=g' WS-GEN-STR
            ' date=' WS-BUS-DATE
-           ' scope=' FUNCTION TRIM(WS-PRINCIPAL)
+           ' scope=' FUNCTION TRIM(WS-ESC-PRINC)
            ' syntheticOnly=true readOnly=true'
            ' evidenceState=VERIFIED-MANIFEST'
            ' trialBalance=' FUNCTION TRIM(WS-TB-STR)
@@ -917,6 +1002,13 @@ TOOL-RECON-RECEIPT.
         MOVE "Reject register exceeds 128-row view; read rejects file directly" TO WS-REJ-DTL-OUT
     END-IF
 
+    MOVE MA-AGENT-ID(WS-SEL-IDX) TO WS-ESC-IN
+    PERFORM ESCAPE-JSON
+    MOVE WS-ESC-OUT TO WS-ESC-PRINC
+    MOVE WS-REJ-DTL-OUT TO WS-ESC-IN
+    PERFORM ESCAPE-JSON
+    MOVE WS-ESC-OUT TO WS-ESC-DTL
+
     MOVE MA-MNY-BAL(WS-SEL-IDX)    TO WS-MNY-EDIT
     MOVE FUNCTION TRIM(WS-MNY-EDIT) TO WS-BAL-STR
     MOVE MA-MNY-CR-LIM(WS-SEL-IDX) TO WS-MNY-EDIT
@@ -929,13 +1021,13 @@ TOOL-RECON-RECEIPT.
            'RECON-RECEIPT-V1 gen=g' WS-GEN-STR
            ' date=' WS-BUS-DATE
            ' acct=' MA-ACCT-ID(WS-SEL-IDX)
-           ' principal=' FUNCTION TRIM(MA-AGENT-ID(WS-SEL-IDX))
+           ' principal=' FUNCTION TRIM(WS-ESC-PRINC)
            ' status=' MA-STATUS(WS-SEL-IDX)
            ' closingBalance=' FUNCTION TRIM(WS-BAL-STR)
            ' creditLimit=' FUNCTION TRIM(WS-LIM-STR)
            ' lastSeq=' FUNCTION TRIM(WS-SEQ-DISP)
            ' noticeCode=' FUNCTION TRIM(WS-REJ-CODE-OUT)
-           ' noticeDetail=' FUNCTION TRIM(WS-REJ-DTL-OUT)
+           ' noticeDetail=' FUNCTION TRIM(WS-ESC-DTL)
            ' chainSeal=' WS-CHAIN-SEAL
            ' merkleSumRoot=' FUNCTION TRIM(WS-MST-ROOT)
            ' evidenceState=VERIFIED-MANIFEST'

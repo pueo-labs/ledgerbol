@@ -10,9 +10,10 @@ PROGRAM-ID. TEST-BENCH-ORACLE.
 *>     Reads every shard's authoritative master/summary.g0001 and
 *>     master/metrics.g0001, asserts 0.00 TB and all 7 invariants, and outputs
 *>     exact receipt-derived totals (never 2 * txns or fixed labels).
-*>   bin/test-bench-oracle HOT <balanced-dir> <hot-dir> <count>
-*>     Asserts both one-night closes posted the same number of details for the
-*>     same number of cents with no rejects, and that only the payee mix differs.
+*>   bin/test-bench-oracle HOT <uniform-dir> <skewed-dir> <per-agent>
+*>     Asserts two one-night closes posted the same number of details for the
+*>     same number of cents with no rejects, and hand-derived legs per account:
+*>     2n on every account when uniform; 5n on 20000002 when skewed.
 *>   bin/test-bench-oracle GROWTH <dir> <depth> <per-agent>
 *>     Checks a CHAIN ledger with empty schedules: every night's date, posts and
 *>     legs, zero net journal, tip balances equal to genesis and exact
@@ -113,10 +114,9 @@ COPY "jrn-rec.cpy".
     05 WS-ARM-ENT OCCURS 2 TIMES.
        10 WA-POSTS            PIC 9(6) VALUE 0.
        10 WA-LEGS             PIC 9(6) VALUE 0.
-       10 WA-DETAIL          PIC 9(6) VALUE 0.
+       10 WA-FILE-LEGS        PIC 9(6) VALUE 0.
        10 WA-MNY              PIC S9(13)V99 COMP-3 VALUE 0.
-       10 WA-PAYEES           PIC 9(2) VALUE 0.
-       10 WA-SEEN             PIC 9 OCCURS 5 TIMES VALUE 0.
+       10 WA-ACCT-LEGS        PIC 9(6) OCCURS 5 TIMES VALUE 0.
 
 PROCEDURE DIVISION.
 MAIN-PARA.
@@ -145,7 +145,7 @@ MAIN-PARA.
             PERFORM RUN-AGGREGATE
         WHEN "HOT"
             IF WS-ARGC NOT = 4
-                DISPLAY "USAGE: test-bench-oracle HOT <balanced-dir> <hot-dir> <count>"
+                DISPLAY "USAGE: test-bench-oracle HOT <uniform-dir> <skewed-dir> <per-agent>"
                     UPON SYSERR
                 MOVE 2 TO RETURN-CODE
                 STOP RUN
@@ -421,6 +421,9 @@ RUN-AGGREGATE.
         IF WS-FOUND-TOT = 1
             IF WS-CUR-MS < WS-MIN-MS MOVE WS-CUR-MS TO WS-MIN-MS END-IF
             IF WS-CUR-MS > WS-MAX-MS MOVE WS-CUR-MS TO WS-MAX-MS END-IF
+        ELSE
+            DISPLAY "FAIL: No phase metrics in " FUNCTION TRIM(WS-MET-PATH) UPON SYSERR
+            ADD 1 TO WS-FAIL
         END-IF
     END-PERFORM
 
@@ -526,8 +529,8 @@ RUN-HOT.
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
                     PERFORM SIGNED-LEG
-                    IF JRN-TXN-REF(1:4) = "GEN-" AND JRN-ACCT-ID NOT = 20000001
-                        PERFORM COUNT-PAYEE-LEG
+                    IF JRN-TXN-REF(1:3) = "BN-"
+                        PERFORM COUNT-FILE-LEG
                     END-IF
             END-READ
         END-PERFORM
@@ -541,9 +544,16 @@ RUN-HOT.
     END-PERFORM
 
     ACCEPT WS-ARG-CNT FROM ARGUMENT-VALUE
-    MOVE FUNCTION NUMVAL(FUNCTION TRIM(WS-ARG-CNT)) TO WS-EXP-POST
+    MOVE FUNCTION NUMVAL(FUNCTION TRIM(WS-ARG-CNT)) TO WS-PER-AGENT
+    IF FUNCTION MOD(WS-PER-AGENT, 4) NOT = 0 OR WS-PER-AGENT = 0
+        DISPLAY "FAIL: per-agent count must be a multiple of 4"
+        ADD 1 TO WS-FAIL
+        EXIT PARAGRAPH
+    END-IF
+    COMPUTE WS-EXP-POST = WS-PER-AGENT * 5
+    COMPUTE WS-EXP-LEGS = WS-PER-AGENT * 10
     IF WA-POSTS(1) = WS-EXP-POST AND WA-POSTS(2) = WS-EXP-POST
-        AND WA-DETAIL(1) = WS-EXP-POST AND WA-DETAIL(2) = WS-EXP-POST
+        AND WA-FILE-LEGS(1) = WS-EXP-LEGS AND WA-FILE-LEGS(2) = WS-EXP-LEGS
         AND WA-LEGS(1) = WA-LEGS(2) AND WA-MNY(1) = WA-MNY(2)
         AND WA-MNY(1) NOT = 0
         ADD 1 TO WS-PASS
@@ -551,33 +561,43 @@ RUN-HOT.
         DISPLAY "FAIL: arms differ in posts, legs or cents"
         ADD 1 TO WS-FAIL
     END-IF
-    IF WA-PAYEES(1) > 1 AND WA-PAYEES(2) = 1
+    COMPUTE WS-EXP-P2 = WS-PER-AGENT * 2
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 5
+        IF WA-ACCT-LEGS(1, WS-I) = WS-EXP-P2
+            ADD 1 TO WS-PASS
+        ELSE
+            DISPLAY "FAIL: uniform arm account " WS-I " legs=" WA-ACCT-LEGS(1, WS-I)
+            ADD 1 TO WS-FAIL
+        END-IF
+    END-PERFORM
+    COMPUTE WS-EXP-P3 = WS-PER-AGENT * 5
+    IF WA-ACCT-LEGS(2, 2) = WS-EXP-P3
         ADD 1 TO WS-PASS
     ELSE
-        DISPLAY "FAIL: payee mix balanced=" WA-PAYEES(1) " hot=" WA-PAYEES(2)
+        DISPLAY "FAIL: skewed arm hot legs=" WA-ACCT-LEGS(2, 2)
         ADD 1 TO WS-FAIL
     END-IF
     MOVE WA-MNY(1) TO WS-MNY-EDIT
     DISPLAY "HOT-ORACLE|POST=" WA-POSTS(1) "|LEGS=" WA-LEGS(1)
-            "|PAYEE-SUM=" FUNCTION TRIM(WS-MNY-EDIT)
-            "|PAYEES-BALANCED=" WA-PAYEES(1) "|PAYEES-HOT=" WA-PAYEES(2)
+            "|SUM=" FUNCTION TRIM(WS-MNY-EDIT)
+            "|LEGS-20000002-UNIFORM=" WA-ACCT-LEGS(1, 2)
+            "|LEGS-20000002-SKEWED=" WA-ACCT-LEGS(2, 2)
             "|PASS=" WS-PASS "|FAIL=" WS-FAIL
     .
 
-COUNT-PAYEE-LEG.
-    ADD WS-MNY-LEG TO WA-MNY(WS-ARM)
-        ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
-    END-ADD
-    ADD 1 TO WA-DETAIL(WS-ARM)
-    IF JRN-ACCT-ID < 20000002 OR JRN-ACCT-ID > 20000006
-        DISPLAY "FAIL: unexpected payee " JRN-ACCT-ID
+COUNT-FILE-LEG.
+    IF WS-MNY-LEG > 0
+        ADD WS-MNY-LEG TO WA-MNY(WS-ARM)
+            ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+        END-ADD
+    END-IF
+    ADD 1 TO WA-FILE-LEGS(WS-ARM)
+    IF JRN-ACCT-ID < 20000001 OR JRN-ACCT-ID > 20000005
+        DISPLAY "FAIL: unexpected account " JRN-ACCT-ID
         ADD 1 TO WS-FAIL
     ELSE
-        COMPUTE WS-I = JRN-ACCT-ID - 20000001
-        IF WA-SEEN(WS-ARM, WS-I) = 0
-            MOVE 1 TO WA-SEEN(WS-ARM, WS-I)
-            ADD 1 TO WA-PAYEES(WS-ARM)
-        END-IF
+        COMPUTE WS-I = JRN-ACCT-ID - 20000000
+        ADD 1 TO WA-ACCT-LEGS(WS-ARM, WS-I)
     END-IF
     .
 

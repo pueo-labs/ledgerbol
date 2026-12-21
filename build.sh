@@ -1424,6 +1424,266 @@ print("PASS: CLI JSON & 3270 plain shift receipt bind identical seals (0 ANSI, G
 PYEOF
 }
 
+run_evidence_hardening_tests() {
+    echo "=== Running evidence hardening: resealed forgeries, hostile MCP input, bounded cockpit views ==="
+    local work=".agents/hardening-run" d
+    rm -rf "$work"
+    for d in base quoted rej129 acct256; do
+        mkdir -p "$work/$d/inbox" "$work/$d/master" "$work/$d/schedules" "$work/$d/reports/advice"
+        (
+            cd "$work/$d"
+            "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+            inbox=RESEARCHER
+            printf 'H|RESEARCHER|1|20261202|20000001\n' > in.pipe
+            case "$d" in
+                base)
+                    printf 'D|HD-POST-001|XFR|20000001|20000002| |10.00|0|NONE|POSTED\n' >> in.pipe
+                    printf 'D|HD-HOLD-001|XFR|20000001|20000002| |350.00|0|NONE|NEEDS APPROVAL\n' >> in.pipe
+                    ;;
+                quoted)
+                    inbox=OPERATOR
+                    printf 'H|OPERATOR|1|20261202|12000000\n' > in.pipe
+                    printf '%s\n' 'D|HD-OPEN-001|OPN|20001001|20001001| |400.00|0|NONE|A"B\C       QUOTED AGENT NAME       OPER000001000000050000000300' >> in.pipe
+                    ;;
+                rej129)
+                    for k in $(seq 1 129); do
+                        printf 'D|HD-REJ-%04d|XFR|20000002|20000001| |0.01|0|NONE|NOT MY ACCOUNT\n' "$k" >> in.pipe
+                    done
+                    ;;
+                acct256)
+                    inbox=OPERATOR
+                    printf 'H|OPERATOR|1|20261202|12000000\n' > in.pipe
+                    for k in $(seq 1 236); do
+                        printf 'D|HD-OPN-%04d|OPN|%d|%d| |400.00|0|NONE|AUDITOR     CAP BOUNDARY ACCOUNT    OPER000001000000050000000300\n' \
+                            "$k" "$((20001000 + k))" "$((20001000 + k))" >> in.pipe
+                    done
+                    ;;
+            esac
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD in.pipe "inbox/$inbox.txn" >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        )
+    done
+    python3 - "$work" "$ROOT_DIR/bin" <<'PYEOF'
+import hashlib, json, os, pty, select, shutil, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
+work, bins = os.path.abspath(sys.argv[1]), sys.argv[2]
+KEYS = ["master", "journal", "holds", "pending", "rejects", "htlc", "merkle", "pq-keys", "replay", "summary"]
+sha = lambda b: hashlib.sha256(b).hexdigest()
+bad = []
+def check(ok, name, got=""):
+    if not ok:
+        bad.append(name)
+        print("FAIL:", name, got)
+
+def art(d, k): return os.path.join(work, d, "master", k + ".g0001")
+def rd(p): return open(p, "rb").read()
+def wr(p, b): open(p, "wb").write(b)
+def ctrl(d): return os.path.join(work, d, "master", "control.dat")
+def clone(name, src="base"):
+    shutil.copytree(os.path.join(work, src), os.path.join(work, name))
+    return name
+
+def reseal(d, parent=None, keep_chain=False):
+    """Recompute every unkeyed digest, as anyone able to write the files could."""
+    lines = rd(art(d, "manifest")).decode().splitlines()
+    val = [l.rsplit("|", 1)[1] for l in lines]
+    if parent: val[4] = parent
+    val[5], val[6] = sha(rd(art(d, "master"))), sha(rd(art(d, "journal")))
+    if not keep_chain:
+        val[15] = sha("|".join([val[4], val[2], val[3], val[5], val[6]]).encode())
+    c, s = bytearray(rd(ctrl(d))), bytearray(rd(art(d, "summary")))
+    c[12:76], c[76:140] = val[5].encode(), val[15].encode()
+    s[208:272], s[272:336], s[336:400] = val[5].encode(), val[6].encode(), val[15].encode()
+    wr(ctrl(d), c); wr(art(d, "summary"), s)
+    for i, k in enumerate(KEYS): val[5 + i] = sha(rd(art(d, k)))
+    val[16] = sha("|".join(["MF-V1", val[1]] + val[2:16]).encode())
+    wr(art(d, "manifest"), "".join(l.rsplit("|", 1)[0] + "|" + v + "\n" for l, v in zip(lines, val)).encode())
+
+def patch(p, at, new):
+    b = bytearray(rd(p)); b[at:at + len(new)] = new; wr(p, b)
+def verdict(*dirs):
+    r = subprocess.run([bins + "/test-snap-check", *[os.path.join(work, d) for d in dirs]], capture_output=True, text=True)
+    return r.stdout.strip() or r.stderr.strip()
+
+# 1. Forgeries whose digests all agree: only the ledger rules can refuse them.
+clone("same"); reseal("same")
+clone("chain"); reseal("chain", parent="ab" * 32, keep_chain=True)
+clone("sumdate"); patch(art("sumdate", "summary"), 4, b"20261203"); reseal("sumdate")
+clone("inv"); patch(art("inv", "summary"), 75, b"N"); reseal("inv")
+clone("tb"); m = rd(art("tb", "master"))[57]; patch(art("tb", "master"), 57, bytes([(m + 0x10) if m < 0x90 else m - 0x10])); reseal("tb")
+clone("owner"); patch(art("owner", "master"), 8, b"MALLORY     "); reseal("owner")
+clone("root"); patch(art("root", "merkle"), 39, b"0" * 64); reseal("root")
+clone("accts"); patch(ctrl("accts"), 140, b"000019")
+clone("holds"); patch(ctrl("holds"), 146, b"000001")
+clone("pends"); patch(ctrl("pends"), 152, b"000000")
+clone("pendx"); patch(ctrl("pendx"), 152, b"0000X1")
+clone("extra"); wr(ctrl("extra"), rd(ctrl("extra")) * 2)
+clone("stale"); patch(ctrl("stale"), 0, b"0002")
+expect = {
+    ("base",): "VERIFIED-MANIFEST/NONE",
+    ("same",): "VERIFIED-MANIFEST/NONE",
+    ("chain",): "INVALID/CHAIN_SEAL_MISMATCH",
+    ("sumdate",): "INVALID/SUMMARY_MISMATCH",
+    ("inv",): "INVALID/INVARIANT_FAILED",
+    ("tb",): "INVALID/TRIAL_BALANCE_NONZERO",
+    ("owner",): "INVALID/MERKLE_ROOT_MISMATCH",
+    ("root",): "INVALID/MERKLE_ROOT_MISMATCH",
+    ("accts",): "INVALID/ACCOUNT_COUNT_MISMATCH",
+    ("holds",): "INVALID/OPEN_ITEM_COUNT_MISMATCH",
+    ("pends",): "INVALID/OPEN_ITEM_COUNT_MISMATCH",
+    ("pendx",): "INVALID/MALFORMED_CONTROL",
+    ("extra",): "INVALID/MALFORMED_CONTROL",
+    ("base", "stale"): "INVALID/SNAPSHOT_CHANGED",
+}
+with ThreadPoolExecutor(4) as pool:
+    for (dirs, want), got in zip(expect.items(), pool.map(lambda d: verdict(*d), expect)):
+        check(got == want, "snapshot " + "+".join(dirs), f"want {want} got {got}")
+if not bad: print(f"PASS: {len(expect)} snapshot verdicts, including 7 forgeries with every digest recomputed")
+
+# 2. Hostile MCP input
+META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
+def req(i, method="tools/call", name="get_close_summary", args=None, meta=META, **top):
+    p = {"_meta": meta}
+    if name: p["name"] = name
+    p["arguments"] = {} if args is None else args
+    return json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": p, **top})
+def mcp(d, principal, lines):
+    r = subprocess.run([bins + "/ledgerbol-mcp", "--snapshot", os.path.join(work, d), "--principal", principal],
+                       input="".join(l + "\n" for l in lines), capture_output=True, text=True, timeout=60)
+    try: return r.returncode, [json.loads(l) for l in r.stdout.splitlines()]
+    except ValueError as e: return r.returncode, [{"bad": r.stdout[:600], "why": str(e)}]
+code = lambda o: o.get("error", {}).get("code")
+name_meta = {**META, "io.modelcontextprotocol/clientInfo": {"name": "../../client", "version": "1..2"}}
+cases = [
+    ("one character id",      req("a"), lambda o: o.get("id") == "a" and "result" in o),
+    ("numeric id",            req(0), lambda o: o.get("id") == 0 and "result" in o),
+    ("jsonrpc missing",       '{"id":1,"method":"tools/list","params":{}}', lambda o: code(o) == -32600),
+    ("jsonrpc 1.0",           req(2, jsonrpc="1.0"), lambda o: code(o) == -32600),
+    ("jsonrpc number",        req(3, jsonrpc=2.0), lambda o: code(o) == -32600),
+    ("arguments string",      req(4, args="x"), lambda o: code(o) == -32602),
+    ("arguments array",       req(5, args=["x"]), lambda o: code(o) == -32602),
+    ("params array",          '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":[]}', lambda o: code(o) == -32602),
+    ("duplicate params",      req(7)[:-1] + ',"params":{}}', lambda o: code(o) == -32600),
+    ("key with space",        req(8).replace('"id"', '"id "') , None),
+    ("method with space",     req(9, method="tools/call "), lambda o: code(o) in (-32600, -32601)),
+    ("tool with space",       req(10, name="get_close_summary "), lambda o: code(o) == -32602),
+    ("dots in clientInfo",    req(11, meta=name_meta), lambda o: "result" in o),
+    ("dots in an argument",   req(12, args={"generation": "../1"}), lambda o: code(o) == -32602),
+    ("line over 1800",        req(13, args={"generation": "9" * 1900}), lambda o: "error" in o and "result" not in o),
+    ("smuggled second frame", '{"jsonrpc":"2.0","id":14,"x":"' + "a" * 60000 + req(666), lambda o: "error" in o and o.get("id") != 666),
+    ("next frame still served", req(15), lambda o: o.get("id") == 15 and "result" in o),
+]
+# Every split position: no tail of an oversized line may be taken as a request
+sweep = [" " * n + req(666) for n in range(1990, 2110, 7)] + [" " * n + req(666) for n in range(4060, 4110, 7)]
+rc, out = mcp("base", "RESEARCHER", [c[1] for c in cases])
+want = [c for c in cases if c[2]]
+check(rc == 0 and len(out) == len(want), "one reply per request", f"rc={rc} want={len(want)} got={len(out)} {out[:1] if len(out) < 2 else ''}")
+if len(out) == len(want):
+    for (label, _, ok), o in zip(want, out): check(ok(o), "mcp " + label, str(o)[:300])
+rc, out = mcp("base", "RESEARCHER", sweep)
+check(len(out) == len(sweep) and all("error" in o and o.get("id") is None for o in out), "oversized line sweep", f"{len(out)} replies for {len(sweep)} lines")
+last = subprocess.run([bins + "/ledgerbol-mcp", "--snapshot", work + "/base", "--principal", "RESEARCHER"], input=" " * 5000 + req(666), capture_output=True, text=True).stdout
+check(last.count("\n") == 1 and '"error"' in last and "666" not in last, "oversized last line without newline", last[:300])
+
+rc, out = mcp("quoted", 'A"B\\C', [req(1, name="get_reconciliation_receipt")])
+text = out[0].get("result", {}).get("content", [{}])[0].get("text", "") if out else ""
+check(rc == 0 and len(out) == 1 and 'A"B\\C' in text and "20001001" in text, "quoted principal", str(out)[:400])
+rc, out = mcp("base", "RESEARCHERXYZ", [req(1)])
+check(rc == 2 and not out, "principal longer than 12", f"rc={rc}")
+if not bad: print(f"PASS: {len(cases)} hostile MCP frames, {len(sweep)} oversized split positions, quoted and overlong principals")
+
+# 3. Cockpit receipts never turn missing or cut-off data into a zero
+clone("no-rej"); os.remove(art("no-rej", "rejects"))
+clone("no-sum"); os.remove(art("no-sum", "summary"))
+clone("acct257", "acct256"); m = rd(art("acct257", "master")); wr(art("acct257", "master"), m + m[-115:])
+def cockpit(d):
+    mfd, sfd = pty.openpty()
+    env = {**os.environ, "TERM": "xterm-256color", "LINES": "24", "COLUMNS": "80"}
+    p = subprocess.Popen([bins + "/ledgerbol-inquiry"], stdin=sfd, stdout=sfd, stderr=sfd, env=env, cwd=os.path.join(work, d), close_fds=True)
+    os.close(sfd)
+    screen = b""
+    def drain(quiet=0.4, limit=8):
+        nonlocal screen
+        end = time.time() + limit
+        while time.time() < end and select.select([mfd], [], [], quiet)[0]:
+            try: got = os.read(mfd, 65536)
+            except OSError: return
+            if not got: return
+            screen += got
+    drain(3)
+    for key in (b"X\r", b"Y\r", b"Q\r"):
+        if p.poll() is None:
+            os.write(mfd, key); drain()
+    try: rc = p.wait(10)
+    except subprocess.TimeoutExpired: p.kill(); rc = "timeout"
+    os.close(mfd)
+    path = os.path.join(work, d, "reports", "shift-receipt.g0001.txt")
+    return rc, screen, open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+names = ["same", "acct256", "no-rej", "no-sum", "rej129", "acct257"]
+with ThreadPoolExecutor(6) as pool: seen = dict(zip(names, pool.map(cockpit, names)))
+def row(d): return next((l for l in seen[d][2].splitlines() if l.startswith("EXCEPTIONS")), "")
+for d in names: check(seen[d][0] == 0, f"cockpit {d} exits cleanly", f"rc={seen[d][0]} {seen[d][1][-300:]!r}")
+check("UNKNOWN" in row("no-rej"), "cockpit missing rejects", row("no-rej"))
+check("129 (PARTIAL" in row("rej129"), "cockpit 129 rejects", row("rej129"))
+check("UNVERIFIED" in row("no-sum"), "cockpit missing summary", row("no-sum"))
+check("UNVERIFIED" in row("acct257"), "cockpit 257 accounts", row("acct257"))
+check(b"PARTIAL VIEW" in seen["acct257"][1] and b"TB:UNKNOWN" in seen["acct257"][1], "cockpit 257 accounts screen", seen["acct257"][1][-400:])
+check(": 0 (source" in row("acct256"), "cockpit verified zero", row("acct256"))
+check(": 1 (source" in row("same"), "cockpit held item listed", row("same"))
+check(all(b"NO EXCEPTIONS IN THIS" not in seen[d][1] for d in ("no-rej", "no-sum", "acct257")), "cockpit false all clear")
+if bad: sys.exit(f"{len(bad)} hardening checks failed")
+print("PASS: cockpit receipts label missing, partial and unverified registers; 257 accounts do not crash the view")
+PYEOF
+    rm -rf "$work"
+}
+
+run_file_block_tests() {
+    if [ ! -x bin/test-file-block ]; then
+        return 0
+    fi
+    echo "=== Running block-read hashing against independent SHA-256, SHA-512 and SHA3-512 ==="
+    local work
+    work="$(mktemp -d /tmp/ledgerbol-block.XXXXXX)"
+    python3 - "$work" "$ROOT_DIR/bin/test-file-block" <<'PYEOF'
+import hashlib, os, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+work, exe = sys.argv[1], sys.argv[2]
+sizes = [0, 1, 2, 55, 56, 63, 64, 65, 71, 72, 73, 111, 112, 127, 128, 129,
+         4095, 4096, 4097, 8191, 8192, 8193, 12345]
+# Last bytes: both fills, both possible paddings, newline, plain text, 0xFF
+tails = [b"\x01", b"\x02", b"\x01\x01\x01", b"\x02\x01", b" ", b"   ", b"\x00", b"\x00\x00", b"\n", b"A", b"\xff"]
+bodies = {"mix": bytes((i * 131 + 17) % 256 for i in range(12345)), "one": b"\x01" * 12345, "nul": bytes(12345), "spc": b" " * 12345}
+paths = []
+for n in sizes:
+    for bn, body in bodies.items():
+        for t, tail in enumerate(tails):
+            p = os.path.join(work, f"{bn}-{n}-{t}")
+            with open(p, "wb") as f:
+                f.write((body + tail)[-n:] if n else b"")
+            paths.append(p)
+bad = 0
+chunks = [paths[i:i + 64] for i in range(0, len(paths), 64)]
+with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+    runs = list(pool.map(lambda c: subprocess.run([exe, *c], capture_output=True, text=True), chunks))
+for chunk, out in zip(chunks, runs):
+    assert out.returncode == 0, out.stderr
+    lines = out.stdout.splitlines()
+    assert len(lines) == len(chunk)
+    for line, p in zip(lines, chunk):
+        data = open(p, "rb").read()
+        want = " ".join([hashlib.sha256(data).hexdigest(), hashlib.sha512(data).hexdigest(), hashlib.sha3_512(data).hexdigest(), p])
+        if line != want:
+            bad += 1
+            print("FAIL:", os.path.basename(p))
+miss = subprocess.run([exe, os.path.join(work, "absent")], capture_output=True, text=True)
+assert miss.returncode == 1, "a missing file must report an error"
+assert bad == 0, f"{bad} digests differ"
+print(f"PASS: {len(paths)} files x 3 hashes match hashlib at every block boundary and ambiguous final byte")
+PYEOF
+    rm -rf "$work"
+}
+
 run_wave22_tests() {
     if [ ! -x bin/test-bench-oracle ] || [ ! -x bin/ledgerbol-gen ]; then
         return 0
@@ -1451,6 +1711,7 @@ run_tests() {
             "./${bin_test}"
         fi
     done
+    run_file_block_tests
     run_batch_tests
     run_security_tests
     run_v2_tests
@@ -1459,6 +1720,7 @@ run_tests() {
     run_wave17_tests
     run_wave18_tests
     run_wave21_tests
+    run_evidence_hardening_tests
     run_wave22_tests
     run_wave19_tests
     run_wave20_tests
@@ -1498,6 +1760,7 @@ elif [ "${1:-}" = "test-w18" ]; then
     echo "=== WAVE 18 CHECKS PASSED ==="
 elif [ "${1:-}" = "test-w21" ]; then
     run_wave21_tests
+    run_evidence_hardening_tests
     echo "=== WAVE 21 CHECKS PASSED ==="
 elif [ "${1:-}" = "test-w22" ]; then
     run_wave22_tests

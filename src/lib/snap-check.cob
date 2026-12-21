@@ -6,7 +6,8 @@ PROGRAM-ID. SNAP-CHECK.
 *> the ledgerbol CLI and the 3270-style cockpit. Opens files INPUT only.
 *>
 *> LK-STATE is VERIFIED-MANIFEST only when ALL of these hold:
-*>   - control.dat is well formed and committed (status OK)
+*>   - control.dat is one well formed, committed record (status OK) and is
+*>     byte for byte the record the caller loaded its own figures from
 *>   - the manifest has exactly its 17 lines, each key once, 64-hex digests
 *>   - generation, date, chain and master digest agree with control.dat
 *>   - all 10 bound artifacts exist and re-hash to their manifest digests
@@ -14,6 +15,7 @@ PROGRAM-ID. SNAP-CHECK.
 *>   - the summary is well formed, committed, and reports all 7 invariants
 *>   - the master is within the account cap, balances to 0.00, matches the
 *>     control account count, and rebuilds the published Merkle Sum Root
+*>   - open holds and pending approvals on file match the control counts
 *> Other states: UNVERIFIED-NO-MANIFEST, INCOMPLETE, INVALID.
 *>
 *> Scope: one generation only. The digests are unkeyed, so this shows internal
@@ -35,6 +37,9 @@ FILE-CONTROL.
     SELECT MERK-FILE ASSIGN TO WS-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
+    SELECT ROW-FILE ASSIGN TO WS-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
     SELECT MAST-FILE ASSIGN TO WS-PATH
         ORGANIZATION IS RECORD SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
@@ -49,6 +54,8 @@ FD  SUM-FILE.
 COPY "summary-rec.cpy".
 FD  MERK-FILE.
 01  FD-MERK-REC               PIC X(160).
+FD  ROW-FILE.
+01  FD-ROW-REC                PIC X(256).
 FD  MAST-FILE.
 COPY "mast-rec.cpy".
 
@@ -65,6 +72,11 @@ WORKING-STORAGE SECTION.
 01  WS-ACCTS                  PIC 9(6) COMP-5 VALUE 0.
 01  WS-MNY-TB                 PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-GEN-X                  PIC X(4) VALUE SPACES.
+01  WS-CTRL-SAVE              PIC X(160) VALUE SPACES.
+01  WS-OPEN-HOLDS             PIC 9(6) VALUE 0.
+01  WS-OPEN-PENDS             PIC 9(6) VALUE 0.
+COPY "hold-rec.cpy".
+COPY "pend-rec.cpy".
 01  WS-DATE-X                 PIC X(8) VALUE SPACES.
 
 *> Bound artifacts in canonical manifest and seal order
@@ -118,8 +130,9 @@ LINKAGE SECTION.
 01  LK-STATE                  PIC X(24).
 01  LK-REASON                 PIC X(32).
 01  LK-SEAL                   PIC X(64).
+01  LK-CTRL                   PIC X(160).
 
-PROCEDURE DIVISION USING LK-DIR LK-STATE LK-REASON LK-SEAL.
+PROCEDURE DIVISION USING LK-DIR LK-STATE LK-REASON LK-SEAL LK-CTRL.
 MAIN-PARA.
     MOVE "INVALID" TO LK-STATE
     MOVE SPACES    TO LK-REASON
@@ -133,6 +146,7 @@ MAIN-PARA.
     IF LK-REASON = SPACES PERFORM CHECK-SEALS END-IF
     IF LK-REASON = SPACES PERFORM CHECK-SUMMARY END-IF
     IF LK-REASON = SPACES PERFORM CHECK-MASTER-AND-MERKLE END-IF
+    IF LK-REASON = SPACES PERFORM CHECK-OPEN-COUNTS END-IF
 
     IF LK-REASON = SPACES
         MOVE "VERIFIED-MANIFEST" TO LK-STATE
@@ -157,14 +171,27 @@ CHECK-CONTROL.
     IF WS-FSTAT NOT = "00"
         MOVE "MALFORMED_CONTROL" TO LK-REASON
     END-IF
+    MOVE CTRL-REC TO WS-CTRL-SAVE
+    IF LK-REASON = SPACES
+        READ CTRL-FILE
+            AT END CONTINUE
+            NOT AT END MOVE "MALFORMED_CONTROL" TO LK-REASON
+        END-READ
+    END-IF
     CLOSE CTRL-FILE
+    MOVE WS-CTRL-SAVE TO CTRL-REC
     IF CTRL-GEN-NUM IS NOT NUMERIC OR CTRL-BUS-DATE IS NOT NUMERIC
-        OR CTRL-ACCT-COUNT IS NOT NUMERIC
+        OR CTRL-ACCT-COUNT IS NOT NUMERIC OR CTRL-HOLD-COUNT IS NOT NUMERIC
+        OR CTRL-PEND-COUNT IS NOT NUMERIC
         MOVE "MALFORMED_CONTROL" TO LK-REASON
     END-IF
     IF LK-REASON NOT = SPACES EXIT PARAGRAPH END-IF
     IF CTRL-STATUS NOT = "OK"
         MOVE "CONTROL_NOT_COMMITTED" TO LK-REASON
+        EXIT PARAGRAPH
+    END-IF
+    IF CTRL-REC NOT = LK-CTRL
+        MOVE "SNAPSHOT_CHANGED" TO LK-REASON
         EXIT PARAGRAPH
     END-IF
     MOVE CTRL-GEN-NUM  TO WS-GEN-X
@@ -427,5 +454,44 @@ CHECK-MASTER-AND-MERKLE.
         OR FD-MERK-REC(1:9) NOT = "MST-ROOT|" OR FD-MERK-REC(10:4) NOT = WS-GEN-X
         OR FD-MERK-REC(40:64) NOT = WS-MST-ROOT
         MOVE "MERKLE_ROOT_MISMATCH" TO LK-REASON
+    END-IF
+    .
+
+CHECK-OPEN-COUNTS.
+    MOVE 0 TO WS-OPEN-HOLDS WS-OPEN-PENDS
+    MOVE SPACES TO WS-PATH
+    STRING FUNCTION TRIM(LK-DIR) "/master/holds.g" WS-GEN-X
+        DELIMITED BY SIZE INTO WS-PATH
+    MOVE 0 TO WS-EOF
+    OPEN INPUT ROW-FILE
+    IF WS-FSTAT NOT = "00" MOVE 1 TO WS-EOF END-IF
+    PERFORM UNTIL WS-EOF = 1
+        READ ROW-FILE INTO HOLD-REC
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF HOLD-ID NOT = SPACES AND HOLD-STATUS = "O"
+                    ADD 1 TO WS-OPEN-HOLDS
+                END-IF
+        END-READ
+    END-PERFORM
+    CLOSE ROW-FILE
+    MOVE SPACES TO WS-PATH
+    STRING FUNCTION TRIM(LK-DIR) "/master/pending.g" WS-GEN-X
+        DELIMITED BY SIZE INTO WS-PATH
+    MOVE 0 TO WS-EOF
+    OPEN INPUT ROW-FILE
+    IF WS-FSTAT NOT = "00" MOVE 1 TO WS-EOF END-IF
+    PERFORM UNTIL WS-EOF = 1
+        READ ROW-FILE INTO PEND-REC
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF PEND-ID NOT = SPACES AND PEND-STATUS = "P"
+                    ADD 1 TO WS-OPEN-PENDS
+                END-IF
+        END-READ
+    END-PERFORM
+    CLOSE ROW-FILE
+    IF WS-OPEN-HOLDS NOT = CTRL-HOLD-COUNT OR WS-OPEN-PENDS NOT = CTRL-PEND-COUNT
+        MOVE "OPEN_ITEM_COUNT_MISMATCH" TO LK-REASON
     END-IF
     .

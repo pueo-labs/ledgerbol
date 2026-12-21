@@ -32,6 +32,13 @@ raw() {
     if [ -n "$CSV" ]; then echo "$1" >> "$CSV"; fi
 }
 
+busy_pct() { # share of non-idle CPU over two seconds
+    local a b
+    a="$(awk '/^cpu /{print $2+$3+$4+$7+$8+$9, $5+$6}' /proc/stat)"; sleep 2
+    b="$(awk '/^cpu /{print $2+$3+$4+$7+$8+$9, $5+$6}' /proc/stat)"
+    echo "$a $b" | awk '{u=$3-$1; i=$4-$2; printf "%d", (u+i > 0) ? 100*u/(u+i) : 0}'
+}
+
 stats() { # min median max of the arguments
     printf '%s\n' "$@" | sort -n | awk '{v[NR]=$1} END {
         m = (NR % 2) ? v[(NR+1)/2] : (v[NR/2] + v[NR/2+1]) / 2
@@ -62,6 +69,11 @@ environment() {
     echo "TOOL: $(cobc --version 2>/dev/null | head -n1) rev=$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)$(git -C "$ROOT_DIR" diff --quiet HEAD 2>/dev/null || echo +dirty)"
     echo "FS:   $(df -T "$WORK" | awk 'NR==2 {print $2}') at $WORK (page cache warm; no fsync or cache drop is performed)"
     echo "TIME: wall via EPOCHREALTIME (1 ms, not monotonic); phases via COBOL CURRENT-DATE (10 ms steps)"
+    local busy; busy="$(busy_pct)"
+    echo "LOAD: ${busy}% of host CPU was already busy before the run (2 s sample of /proc/stat)"
+    if [ "$busy" -gt "${BENCH_MAX_BUSY:-10}" ]; then
+        echo "WARNING: BUSY HOST. Correctness checks stand; do not publish these timings."
+    fi
     echo "NOTE: synthetic local closes on one host. Not cross-ledger throughput, not a system qualification."
 }
 
@@ -104,7 +116,7 @@ bench_scaling() {
     local r c k t0 t1 d dirs rcpt post legs
     declare -A A
     for r in $(seq 1 "$REPS"); do
-        for c in 1 2 4 8; do
+        for c in $([ $((r % 2)) -eq 1 ] && echo 1 2 4 8 || echo 8 4 2 1); do
             dirs=()
             t0="$(now_ms)"
             for k in $(seq 1 "$c"); do
@@ -211,30 +223,23 @@ restart_check() { # <template> <reference-seal> <label>
     rm -rf "$d"
 }
 
-bench_hot() { # <details>
-    local n="${1:-250}" p r t0 t1 d ref rss ph
-    echo "=== Hot account: one agent, $n details, uniform payees versus one payee, $REPS repetitions ==="
+bench_hot() { # <details-per-agent>
+    local n="${1:-200}" p r t0 t1 d ref rss ph
+    echo "=== Hot account: five agents, $((n * 5)) details, uniform accounts versus one account on half of all legs, $REPS repetitions ==="
     declare -A H
-    for p in BALANCED HOT-ACCT; do
+    for p in UNIFORM SKEWED; do
         new_node "$WORK/$p"
         (cd "$WORK/$p" && "$BIN/ledgerbol-gen" "$p" 42 "$n" 20261202 1 inbox | sed 's/^/FIXTURE: /')
     done
     for r in $(seq 1 "$REPS"); do
-        for p in $([ $((r % 2)) -eq 1 ] && echo BALANCED HOT-ACCT || echo HOT-ACCT BALANCED); do
+        for p in $([ $((r % 2)) -eq 1 ] && echo UNIFORM SKEWED || echo SKEWED UNIFORM); do
             d="$WORK/run-$p"; rm -rf "$d"; cp -r "$WORK/$p" "$d"
-            rss=unavailable
-            t0="$(now_ms)"
-            if [ -x /usr/bin/time ]; then
-                (cd "$d" && /usr/bin/time -o rss.txt -f %M "$BIN/ledgerbol-batch" 20261202 >/dev/null)
-                t1="$(now_ms)"; rss="$(cat "$d/rss.txt")"
-            else
-                (cd "$d" && "$BIN/ledgerbol-batch" 20261202 >/dev/null)
-                t1="$(now_ms)"
-            fi
+            t0="$(now_ms)"; (cd "$d" && "$BIN/ledgerbol-batch" 20261202 >/dev/null); t1="$(now_ms)"
             H[c$p]+=" $((t1 - t0))"; raw "hot,$p,$r,,close_wall_ms,$((t1 - t0))"
-            H[m$p]="$rss"; raw "hot,$p,$r,,peak_rss_kb,$rss"
             for ph in LOAD INGEST POST SORT INV COMMIT; do
                 H[$ph$p]+=" $(phase_ms "$d" 0001 "$ph")"; raw "hot,$p,$r,$ph,phase_ms,$(phase_ms "$d" 0001 "$ph")"
+                rss="$(sed -n "s/^MET-PEAK-KB.*|$ph=\([0-9NA]*\).*/\1/p" "$d/master/metrics.g0001")"
+                H[k$ph$p]+=" $rss"; raw "hot,$p,$r,$ph,peak_kb,$rss"
             done
             t0="$(now_ms)"; (cd "$d" && "$BIN/ledgerbol-verify" >/dev/null); t1="$(now_ms)"
             H[v$p]+=" $((t1 - t0))"; raw "hot,$p,$r,,replay_wall_ms,$((t1 - t0))"
@@ -243,14 +248,20 @@ bench_hot() { # <details>
             H[s$p]="$ref"
         done
     done
-    "$BIN/test-bench-oracle" HOT "$WORK/run-BALANCED" "$WORK/run-HOT-ACCT" "$n"
-    for p in BALANCED HOT-ACCT; do
+    "$BIN/test-bench-oracle" HOT "$WORK/run-UNIFORM" "$WORK/run-SKEWED" "$n"
+    for p in UNIFORM SKEWED; do
         # shellcheck disable=SC2086
-        echo "[HOT $p] close: $(stats ${H[c$p]}) | replay: $(stats ${H[v$p]}) | peak RSS whole process: ${H[m$p]} KB"
+        echo "[HOT $p] close: $(stats ${H[c$p]}) | replay: $(stats ${H[v$p]})"
         printf '    phase medians (ms, 10 ms steps):'
         for ph in LOAD INGEST POST SORT INV COMMIT; do
             # shellcheck disable=SC2086
             printf ' %s=%s' "$ph" "$(median ${H[$ph$p]})"
+        done
+        echo
+        printf '    peak memory after each phase (KB, process high-water, repetitions min..max):'
+        for ph in LOAD INGEST POST SORT INV COMMIT; do
+            # shellcheck disable=SC2086
+            printf ' %s=%s' "$ph" "$(printf '%s\n' ${H[k$ph$p]} | sort -n | sed -n '1p;$p' | sed 's/^0*//' | paste -sd'~' | sed 's/~/../')"
         done
         echo; echo "    repeated committed bytes: ${H[s$p]:0:16}"
         restart_check "$WORK/$p" "${H[s$p]}" "$p"
@@ -337,6 +348,25 @@ bench_growth() {
             fi
             echo "PASS: one damaged byte in journal.g0001 fails replay with and without the g$chkgen checkpoint"
             rm -rf "$WORK/bad"; last=done
+
+            # What a held checkpoint adds: a different history that is internally
+            # perfect passes plain replay. Only the earlier checkpoint exposes it.
+            local fork="$WORK/fork" i fdate
+            new_node "$fork"
+            : > "$fork/schedules/rates.dat"; : > "$fork/schedules/fees.dat"; : > "$fork/schedules/standing.dat"
+            for i in $(seq 1 "$chkgen"); do
+                rm -f "$fork"/inbox/*.txn
+                fdate="$(cd "$fork" && "$BIN/ledgerbol-gen" CHAIN 42 "$((PER_AGENT + 1))" 20261202 "$i" inbox | sed -n 's/.*bus-date=\([0-9]*\).*/\1/p')"
+                (cd "$fork" && "$BIN/ledgerbol-batch" "$fdate" >/dev/null)
+            done
+            if ! (cd "$fork" && "$BIN/ledgerbol-verify" >/dev/null); then
+                echo "FAIL: the substitute history should be internally valid"; exit 1
+            fi
+            if (cd "$fork" && "$BIN/ledgerbol-verify" --checkpoint "$chk" >/dev/null); then
+                echo "FAIL: a substituted history passed the held checkpoint"; exit 1
+            fi
+            echo "PASS: a complete substitute history passes plain replay and is refused by the held g$chkgen checkpoint"
+            rm -rf "$fork"
         fi
         if [ "$chkgen" -eq 0 ] && [ "$depth" -gt 1 ]; then
             (cd "$WORK/chain" && "$BIN/ledgerbol-verify" --write-checkpoint "$chk" >/dev/null); chkgen="$depth"
@@ -361,7 +391,7 @@ environment
 case "${1:-}" in
     micro)   bench_micro ;;
     scaling) bench_scaling ;;
-    hot)     bench_hot 250 ;;
+    hot)     bench_hot 200 ;;
     growth)  bench_growth ;;
     smoke)
         # Correctness only: the same code paths, tiny sizes, no timing gate
