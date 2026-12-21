@@ -505,7 +505,7 @@ EOF
             echo "FAIL: ledgerbol-prove VERIFY failed to catch 1-cent tampered proof"
             exit 1
         fi
-        echo "PASS: ledgerbol-prove verified O(log N) inclusion+solvency and caught 1-cent lie (rc=$rc_mst)"
+        echo "PASS: ledgerbol-prove verified O(log N) inclusion and caught 1-cent lie (rc=$rc_mst)"
 
         # Day 3: Rotate PQ key (ROT) using v1 leaf 1 (seq=2) -> resets seq to 0!
         rm -f inbox/*
@@ -1539,7 +1539,7 @@ expect = {
 with ThreadPoolExecutor(4) as pool:
     for (dirs, want), got in zip(expect.items(), pool.map(lambda d: verdict(*d), expect)):
         check(got == want, "snapshot " + "+".join(dirs), f"want {want} got {got}")
-if not bad: print(f"PASS: {len(expect)} snapshot verdicts, including 7 forgeries with every digest recomputed")
+if not bad: print(f"PASS: {len(expect)} snapshot verdicts, including 6 forgeries with every digest recomputed")
 
 # 1b. Generations sealed before the Merkle node change stay valid history, but a
 # ledger that has used format 2 can never fall back to format 1.
@@ -1576,7 +1576,64 @@ rc, out = run("old", "ledgerbol-prove", "VERIFY", rd(g2)[39:103].decode(), "p.tx
 clone("down"); rc, out = run("down", "ledgerbol-batch", "20261203"); check(rc == 0, "second close", out)
 patch(art("down", "merkle").replace("g0001", "g0002"), 0, b"MST-ROOT|")
 rc, out = run("down", "ledgerbol-verify"); check(rc == 1 and "[g0002]: Merkle" in out, "format downgrade refused", out)
+clone("gap"); run("gap", "ledgerbol-batch", "20261203")
+for k in ("merkle", "manifest"): os.remove(art("gap", k).replace("g0001", "g0002"))
+rc, out = run("gap", "ledgerbol-verify"); check(rc == 1 and "Merkle root missing" in out and "Manifest missing" in out, "deleted evidence refused", out)
 if not bad: print("PASS: format 1 history replays, cannot issue inclusion proofs, and cannot follow format 2")
+
+# 1c. The proof tool: full ledgers, sealed files, strict proof files
+def tree(d):
+    return {f: rd(os.path.join(r, f)) for r, _, fs in os.walk(os.path.join(work, d, "master")) for f in fs}
+root = lambda d: rd(art(d, "merkle"))[39:103].decode()
+m = rd(art("acct256", "master"))
+for n in (0, 127, 254, 255):
+    a = m[n * 115:n * 115 + 8].decode()
+    rc, out = run("acct256", "ledgerbol-prove", "PROVE", a, f"p{n}.txt"); check(rc == 0, f"prove account {n + 1} of 256", out)
+    rc, out = run("acct256", "ledgerbol-prove", "VERIFY", root("acct256"), f"p{n}.txt"); check(rc == 0 and a in out, f"verify account {n + 1} of 256", out)
+rc, out = run("acct256", "ledgerbol-prove", "PROVE", "99999999", "none.txt"); check(rc == 1 and "not found" in out, "unknown account of 256", out)
+before = tree("base")
+for args, want in ((["PROVE", "20000001", "master/merkle.g0001"], 1), (["PROVE", "20000001", "./inbox/../master/control.dat"], 1),
+                   (["PROVE", "20000001", "no/such/dir/p.txt"], 1), (["PROVE", "20000001"], 2), (["PROVE", "2000001", "x.txt"], 2),
+                   (["PROVE", "20000001", "x.txt", "12"], 2), (["ROOT", "00012"], 2), (["ROOT"], 0)):
+    rc, out = run("base", "ledgerbol-prove", *args); check(rc == want and "PROVE OK" not in out, "prove " + " ".join(args), f"rc={rc} {out}")
+rc, out = run("base", "ledgerbol", "receipt", "--out", "master/master.g0001"); check(rc == 4, "receipt over a sealed file", f"rc={rc} {out}")
+for _ in range(2):
+    rc, out = run("base", "ledgerbol", "receipt", "--out", "r.json", "--json"); check(rc == 0, "receipt replaces a receipt", out)
+check(tree("base") == before, "proof and receipt tools leave master/ unchanged")
+clone("extra-root"); wr(art("extra-root", "merkle"), rd(art("extra-root", "merkle")) + b"extra\n")
+clone("head-root"); patch(art("head-root", "merkle"), 9, b"0009")
+clone("empty-root"); wr(art("empty-root", "merkle"), b"")
+for d in ("extra-root", "head-root", "empty-root"):
+    was = tree(d)
+    for args in (["ROOT"], ["PROVE", "20000001", "p.txt"]):
+        rc, out = run(d, "ledgerbol-prove", *args); check(rc == 1, f"{d} {args[0]}", f"rc={rc} {out}")
+    check(tree(d) == was, d + " unchanged")
+good = rd(os.path.join(work, "acct256", "p0.txt")).decode().splitlines()
+amount = good[1].split("|")[2]
+hostile = {
+    "extra step": good + [good[-1]], "missing step": good[:-1], "two leaves": good[:1] + [good[1].replace("|A|", "|F|")] + good[1:],
+    "other header root": [good[0][:16] + "de" * 32] + good[1:], "letters in balance": [good[0], good[1].replace(amount, amount[0] + "p" * 15)] + good[2:],
+    "text after leaf": [good[0], good[1].ljust(60) + "paid"] + good[2:], "depth 9": [good[0].replace("|08|", "|09|")] + good[1:], "empty": [], "leaf first": good[1:],
+}
+for name, lines in hostile.items():
+    wr(os.path.join(work, "acct256", "bad.txt"), "".join(l + "\n" for l in lines).encode())
+    rc, out = run("acct256", "ledgerbol-prove", "VERIFY", root("acct256"), "bad.txt"); check(rc == 1, "proof file with " + name, f"rc={rc} {out}")
+if not bad: print(f"PASS: proofs at all depths of a full 256-account ledger, {len(hostile)} malformed proof files refused, sealed files never written")
+
+# 1d. A trial balance that could not be read is null, never 0.00
+clone("m-empty"); wr(art("m-empty", "master"), b"")
+clone("m-short"); wr(art("m-short", "master"), rd(art("m-short", "master"))[:50])
+clone("m-junk"); wr(art("m-junk", "master"), b"x" * 2300)
+clone("m-dir"); os.remove(art("m-dir", "master")); os.mkdir(art("m-dir", "master"))
+for d in ("m-empty", "m-short", "m-junk", "m-dir"):
+    r = subprocess.run([bins + "/ledgerbol", "status", "--json"], cwd=os.path.join(work, d), capture_output=True, text=True, timeout=20)
+    ok = r.returncode == 4 if r.returncode else json.loads(r.stdout)["trialBalance"] is None and json.loads(r.stdout)["evidenceState"] != "VERIFIED-MANIFEST"
+    check(ok, "status with " + d, f"rc={r.returncode} {r.stdout}{r.stderr}")
+    for tool in ("ledgerbol-verify",) + (("ledgerbol-prove",) if d == "m-dir" else ()):
+        r = subprocess.run([bins + "/" + tool] + (["ROOT"] if tool.endswith("prove") else []), cwd=os.path.join(work, d), capture_output=True, text=True, timeout=20)
+        check(r.returncode == 1, f"{tool} with {d}", f"rc={r.returncode} {r.stdout[-200:]}")
+check(json.loads(run("base", "ledgerbol", "status", "--json")[1])["trialBalance"] == "0.00", "status with a real zero")
+if not bad: print("PASS: unreadable masters give a null trial balance and an error, without hanging")
 
 # 2. Hostile MCP input
 META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
@@ -1626,6 +1683,19 @@ check(last.count("\n") == 1 and '"error"' in last and "666" not in last, "oversi
 rc, out = mcp("quoted", 'A"B\\C', [req(1, name="get_reconciliation_receipt")])
 text = out[0].get("result", {}).get("content", [{}])[0].get("text", "") if out else ""
 check(rc == 0 and len(out) == 1 and 'A"B\\C' in text and "20001001" in text, "quoted principal", str(out)[:400])
+rej = rd(art("rej129", "rejects")); at = rej.index(b"E013")
+for code_bytes in (b'E"13', b"E\\13"):
+    d = clone("code" + str(code_bytes[1]), "rej129"); patch(art(d, "rejects"), at, code_bytes); reseal(d)
+    check(verdict(d) == "VERIFIED-MANIFEST/NONE", d + " verifies", verdict(d))
+    rc, out = mcp(d, "RESEARCHER", [req(1, name="get_reconciliation_receipt")])
+    text = out[0].get("result", {}).get("content", [{}])[0].get("text", "") if out else ""
+    check(code_bytes.decode() in text, "hostile reject code escaped", str(out)[:300])
+raw = b"".join(b'{"jsonrpc":"2.0","id":"' + i + b'","method":"nope","params":{}}\n' for i in (b"\xff", b"\xc0\xaf", b"\xed\xa0\x80", b"\xf5\x80\x80\x80", b"\xe2\x82", "\u20ac\u00e9".encode()))
+r = subprocess.run([bins + "/ledgerbol-mcp", "--snapshot", work + "/base", "--principal", "RESEARCHER"], input=raw, capture_output=True)
+try:
+    out = [json.loads(l) for l in r.stdout.decode("utf-8").splitlines()]
+    check([code(o) for o in out[:5]] == [-32700] * 5 and len(out) == 6 and out[5]["id"] == "\u20ac\u00e9", "invalid UTF-8 refused, valid UTF-8 echoed", str(out)[:400])
+except ValueError as e: check(False, "replies are valid UTF-8 JSON", str(e))
 rc, out = mcp("base", "RESEARCHERXYZ", [req(1)])
 check(rc == 2 and not out, "principal longer than 12", f"rc={rc}")
 if not bad: print(f"PASS: {len(cases)} hostile MCP frames, {len(sweep)} oversized split positions, quoted and overlong principals")

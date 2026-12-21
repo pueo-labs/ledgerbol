@@ -30,6 +30,8 @@ All ledgerbol CLI programs are 100% pure ISO COBOL, parse arguments via `ARGUMEN
 | `INCOMPLETE` | A bound artifact is missing, or the master holds more than 256 accounts |
 | `INVALID` | Anything malformed or inconsistent; `evidenceReason` names the check, for example `DIGEST_MISMATCH_SUMMARY` |
 
+These states cover one generation. History, including a fall back to an older Merkle format, is checked only by `ledgerbol-verify`.
+
 A genuine zero is shown as `0`. A value that could not be read is `null` in JSON, `?` or `UNKNOWN` on the cockpit, and is never shown as zero. Lists cut at 128 rejects are labeled `PARTIAL`.
 
 ## Local MCP server (`bin/ledgerbol-mcp`)
@@ -58,7 +60,7 @@ A genuine zero is shown as `0`. A value that could not be read is `null` in JSON
 ./bin/ledgerbol-inbox CHECK inbox/RESEARCHER.txn                    # pre-flight check trailer totals
 ./bin/ledgerbol-batch 20261202 DRY-RUN --out-dir ./preview          # isolated read-only preview (master/ untouched)
 ./bin/ledgerbol-batch 20261202                                      # commit next generation (single-writer locked)
-./bin/ledgerbol-prove PROVE 20000001 proof.txt                      # emit O(log N) Merkle Sum inclusion proof
+./bin/ledgerbol-prove PROVE 20000001 proof.txt                      # new file only: emit O(log N) Merkle Sum inclusion proof
 ./bin/ledgerbol-prove VERIFY <mst-root> proof.txt                   # verify inclusion in a 0.00-sum root
 ./bin/ledgerbol-close 20261230                                      # period-end P&L close + 132-col income statement
 ./bin/ledgerbol-report                                              # generate 132-column greenbar audit report

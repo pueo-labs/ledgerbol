@@ -439,6 +439,10 @@ LOAD-ALL-STATE.
                         MOVE 1 TO WS-CUT WS-ACCT-CUT WS-EOF
                         EXIT PERFORM CYCLE
                     END-IF
+                    IF MAST-BALANCE IS NOT NUMERIC OR MAST-CREDIT-LIMIT IS NOT NUMERIC
+                        MOVE 1 TO WS-CUT WS-ACCT-CUT WS-EOF
+                        EXIT PERFORM CYCLE
+                    END-IF
                     ADD 1 TO WS-ACCT-CNT
                     MOVE MAST-ACCT-ID      TO IA-ACCT-ID(WS-ACCT-CNT)
                     MOVE MAST-AGENT-ID     TO IA-AGENT-ID(WS-ACCT-CNT)

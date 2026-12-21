@@ -84,6 +84,7 @@ WORKING-STORAGE SECTION.
 
 01  WS-MNY-EDIT               PIC -(13)9.99.
 01  WS-TB-STR                 PIC X(20) VALUE SPACES.
+01  WS-TB-JSON                PIC X(24) VALUE SPACES.
 01  WS-POST-D                 PIC Z(5)9.
 01  WS-POST-S                 PIC X(6) VALUE SPACES.
 01  WS-HELD-D                 PIC Z(5)9.
@@ -296,7 +297,8 @@ LOAD-SNAPSHOT.
         CLOSE SUM-FILE
     END-IF
 
-    MOVE 0 TO WS-EOF WS-MNY-TB WS-ACCT-CNT
+    MOVE 0 TO WS-EOF WS-MNY-TB WS-ACCT-CNT WS-SIZE-ERR
+    MOVE SPACES TO MAST-REC WS-TB-JSON
     OPEN INPUT MAST-FILE
     IF WS-FSTAT NOT = "00"
         DISPLAY "SNAPSHOT ERROR: Cannot open " FUNCTION TRIM(WS-MAST-PATH) UPON SYSERR
@@ -308,12 +310,32 @@ LOAD-SNAPSHOT.
             AT END MOVE 1 TO WS-EOF
             NOT AT END
                 ADD 1 TO WS-ACCT-CNT
-                ADD MAST-BALANCE TO WS-MNY-TB
-                    ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
-                END-ADD
+                IF MAST-BALANCE IS NUMERIC
+                    ADD MAST-BALANCE TO WS-MNY-TB
+                        ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                    END-ADD
+                ELSE
+                    MOVE 1 TO WS-SIZE-ERR
+                END-IF
         END-READ
+        IF WS-FSTAT(1:1) > "1" MOVE 1 TO WS-EOF WS-SIZE-ERR END-IF
+        MOVE SPACES TO MAST-REC
     END-PERFORM
     CLOSE MAST-FILE
+    *> A sum over missing or unreadable rows is unknown, never 0.00
+    IF CTRL-ACCT-COUNT IS NOT NUMERIC
+        MOVE 1 TO WS-SIZE-ERR
+    ELSE
+        IF WS-ACCT-CNT NOT = CTRL-ACCT-COUNT MOVE 1 TO WS-SIZE-ERR END-IF
+    END-IF
+    IF WS-SIZE-ERR = 1
+        MOVE "UNKNOWN" TO WS-TB-STR
+        MOVE "null"    TO WS-TB-JSON
+    ELSE
+        MOVE WS-MNY-TB TO WS-MNY-EDIT
+        MOVE FUNCTION TRIM(WS-MNY-EDIT) TO WS-TB-STR
+        STRING '"' FUNCTION TRIM(WS-TB-STR) '"' DELIMITED BY SIZE INTO WS-TB-JSON
+    END-IF
 
     MOVE "NONE" TO WS-MST-ROOT
     OPEN INPUT MERK-FILE
@@ -368,14 +390,12 @@ FORMAT-COUNTS.
     .
 
 BUILD-JSON-PAYLOAD.
-    MOVE WS-MNY-TB         TO WS-MNY-EDIT
-    MOVE FUNCTION TRIM(WS-MNY-EDIT) TO WS-TB-STR
     MOVE SPACES TO WS-JSON-BUF
     STRING '{"schema":"ledgerbol.receipt.v1","syntheticOnly":true,"readOnly":true,'
            '"generation":"g' WS-GEN-STR '","businessDate":"' WS-BUS-DATE '",'
            '"evidenceState":"' FUNCTION TRIM(WS-EVID-STATE) '",'
            '"evidenceReason":"' FUNCTION TRIM(WS-EVID-REASON) '",'
-           '"trialBalance":"' FUNCTION TRIM(WS-TB-STR) '",'
+           '"trialBalance":' FUNCTION TRIM(WS-TB-JSON) ','
            '"counts":{"posted":' FUNCTION TRIM(WS-POST-S)
            ',"held":' FUNCTION TRIM(WS-HELD-S)
            ',"rejected":' FUNCTION TRIM(WS-REJ-S)
@@ -392,13 +412,12 @@ EMIT-STATUS.
         PERFORM BUILD-JSON-PAYLOAD
         DISPLAY FUNCTION TRIM(WS-JSON-BUF)
     ELSE
-        MOVE WS-MNY-TB TO WS-MNY-EDIT
         DISPLAY "LEDGERBOL CLOSE COCKPIT STATUS (SYNTHETIC UNITS ONLY - READ-ONLY)"
         DISPLAY "  Workspace       : " FUNCTION TRIM(WS-WORKSPACE)
         DISPLAY "  Generation      : g" WS-GEN-STR "   Business Date: " WS-BUS-DATE
         DISPLAY "  Evidence State  : " FUNCTION TRIM(WS-EVID-STATE)
                 " (reason: " FUNCTION TRIM(WS-EVID-REASON) ")"
-        DISPLAY "  Trial Balance   : " FUNCTION TRIM(WS-MNY-EDIT)
+        DISPLAY "  Trial Balance   : " FUNCTION TRIM(WS-TB-STR)
         DISPLAY "  Posted/Held/Rej : " FUNCTION TRIM(WS-POST-S) " / " FUNCTION TRIM(WS-HELD-S)
                 " / " FUNCTION TRIM(WS-REJ-S) " (Skipped=" FUNCTION TRIM(WS-SKIP-S) ")"
         DISPLAY "  Chain Seal      : " CTRL-CHAIN-HASH
@@ -412,6 +431,25 @@ EMIT-STATUS.
 EMIT-RECEIPT.
     PERFORM BUILD-JSON-PAYLOAD
     IF WS-OUT-PATH NOT = SPACES
+        *> Replace an earlier receipt or create a file, but nothing else: the
+        *> path could name a sealed ledger file
+        MOVE SPACES TO FD-OUT-REC
+        OPEN INPUT OUT-FILE
+        IF WS-FSTAT NOT = "35"
+            IF WS-FSTAT = "00"
+                READ OUT-FILE
+                    AT END CONTINUE
+                END-READ
+                CLOSE OUT-FILE
+            END-IF
+            IF FD-OUT-REC(1:32) NOT = '{"schema":"ledgerbol.receipt.v1"'
+                AND FD-OUT-REC(1:30) NOT = "LEDGERBOL REPRODUCIBLE SHIFT R"
+                DISPLAY "RECEIPT ERROR: " FUNCTION TRIM(WS-OUT-PATH)
+                        " exists and is not a receipt" UPON SYSERR
+                MOVE 4 TO RETURN-CODE
+                EXIT PARAGRAPH
+            END-IF
+        END-IF
         OPEN OUTPUT OUT-FILE
         IF WS-FSTAT NOT = "00"
             DISPLAY "RECEIPT ERROR: Cannot write " FUNCTION TRIM(WS-OUT-PATH) UPON SYSERR

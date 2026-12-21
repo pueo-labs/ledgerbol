@@ -131,6 +131,13 @@ COPY "rej-rec.cpy".
        10 SL-KIND             PIC X(1).
        10 SL-LEN              PIC 9(4) COMP-5.
        10 SL-VAL              PIC X(64).
+01  WS-ESC-STATUS             PIC X(8) VALUE SPACES.
+01  WS-ESC-CODE               PIC X(48) VALUE SPACES.
+01  WS-U8-I                   PIC 9(4) COMP-5 VALUE 0.
+01  WS-U8-NEED                PIC 9(4) COMP-5 VALUE 0.
+01  WS-U8-LO                  PIC X(1) VALUE X"80".
+01  WS-U8-HI                  PIC X(1) VALUE X"BF".
+01  WS-U8-CH                  PIC X(1) VALUE SPACE.
 01  WS-REQ-ID                 PIC X(66) VALUE "null".
 01  WS-REQ-ACCT               PIC X(64) VALUE SPACES.
 01  WS-REQ-PRINC              PIC X(64) VALUE SPACES.
@@ -444,6 +451,7 @@ HANDLE-JSONRPC-FRAME.
     END-IF
 
     PERFORM SCAN-JSON-FRAME
+    IF JS-ERR = 0 PERFORM CHECK-UTF8 END-IF
     IF JS-ERR = 1
         PERFORM EMIT-ERR-PARSE
         EXIT PARAGRAPH
@@ -516,6 +524,41 @@ HANDLE-JSONRPC-FRAME.
         WHEN OTHER
             PERFORM EMIT-ERR-METHOD
     END-EVALUATE
+    .
+
+CHECK-UTF8.
+    *> RFC 3629: no stray or missing continuation bytes, overlong forms,
+    *> surrogates or values past U+10FFFF. The id is echoed, so this matters.
+    MOVE 0 TO WS-U8-NEED
+    PERFORM VARYING WS-U8-I FROM 1 BY 1 UNTIL WS-U8-I > WS-LINE-LEN OR JS-ERR = 1
+        MOVE WS-LINE(WS-U8-I:1) TO WS-U8-CH
+        IF WS-U8-NEED > 0
+            IF WS-U8-CH < WS-U8-LO OR WS-U8-CH > WS-U8-HI MOVE 1 TO JS-ERR END-IF
+            SUBTRACT 1 FROM WS-U8-NEED
+            MOVE X"80" TO WS-U8-LO
+            MOVE X"BF" TO WS-U8-HI
+        ELSE
+            EVALUATE TRUE
+                WHEN WS-U8-CH < X"80"
+                    CONTINUE
+                WHEN WS-U8-CH >= X"C2" AND WS-U8-CH <= X"DF"
+                    MOVE 1 TO WS-U8-NEED
+                WHEN WS-U8-CH >= X"E0" AND WS-U8-CH <= X"EF"
+                    MOVE 2 TO WS-U8-NEED
+                    IF WS-U8-CH = X"E0" MOVE X"A0" TO WS-U8-LO END-IF
+                    IF WS-U8-CH = X"ED" MOVE X"9F" TO WS-U8-HI END-IF
+                WHEN WS-U8-CH >= X"F0" AND WS-U8-CH <= X"F4"
+                    MOVE 3 TO WS-U8-NEED
+                    IF WS-U8-CH = X"F0" MOVE X"90" TO WS-U8-LO END-IF
+                    IF WS-U8-CH = X"F4" MOVE X"8F" TO WS-U8-HI END-IF
+                WHEN OTHER
+                    MOVE 1 TO JS-ERR
+            END-EVALUATE
+        END-IF
+    END-PERFORM
+    IF WS-U8-NEED > 0 MOVE 1 TO JS-ERR END-IF
+    MOVE X"80" TO WS-U8-LO
+    MOVE X"BF" TO WS-U8-HI
     .
 
 SCAN-JSON-FRAME.
@@ -1008,6 +1051,12 @@ TOOL-RECON-RECEIPT.
     MOVE WS-REJ-DTL-OUT TO WS-ESC-IN
     PERFORM ESCAPE-JSON
     MOVE WS-ESC-OUT TO WS-ESC-DTL
+    MOVE MA-STATUS(WS-SEL-IDX) TO WS-ESC-IN
+    PERFORM ESCAPE-JSON
+    MOVE WS-ESC-OUT TO WS-ESC-STATUS
+    MOVE WS-REJ-CODE-OUT TO WS-ESC-IN
+    PERFORM ESCAPE-JSON
+    MOVE WS-ESC-OUT TO WS-ESC-CODE
 
     MOVE MA-MNY-BAL(WS-SEL-IDX)    TO WS-MNY-EDIT
     MOVE FUNCTION TRIM(WS-MNY-EDIT) TO WS-BAL-STR
@@ -1022,11 +1071,11 @@ TOOL-RECON-RECEIPT.
            ' date=' WS-BUS-DATE
            ' acct=' MA-ACCT-ID(WS-SEL-IDX)
            ' principal=' FUNCTION TRIM(WS-ESC-PRINC)
-           ' status=' MA-STATUS(WS-SEL-IDX)
+           ' status=' FUNCTION TRIM(WS-ESC-STATUS)
            ' closingBalance=' FUNCTION TRIM(WS-BAL-STR)
            ' creditLimit=' FUNCTION TRIM(WS-LIM-STR)
            ' lastSeq=' FUNCTION TRIM(WS-SEQ-DISP)
-           ' noticeCode=' FUNCTION TRIM(WS-REJ-CODE-OUT)
+           ' noticeCode=' FUNCTION TRIM(WS-ESC-CODE)
            ' noticeDetail=' FUNCTION TRIM(WS-ESC-DTL)
            ' chainSeal=' WS-CHAIN-SEAL
            ' merkleSumRoot=' FUNCTION TRIM(WS-MST-ROOT)

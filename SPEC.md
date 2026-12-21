@@ -86,12 +86,12 @@ At every close, the bank constructs a complete binary Merkle Sum Tree over all `
 - Internal node from children `(L_hash, L_sum)` and `(R_hash, R_sum)`:
   - `P_sum = L_sum + R_sum` (exact packed-decimal `ADD ... ON SIZE ERROR`)
   - `P_hash = SHA256("MST-NODE2|" || L_hash || "|" || SIGNED-LSUM-16 || "|" || R_hash || "|" || SIGNED-RSUM-16)`
-- **Zero-sum invariant:** At the root, `ROOT_SUM` MUST equal `0.00`, and `ROOT_HASH` is published as an `MST-RTV2` record in `master/merkle.gNNNN` and `reports/advice/<agent>.gNNNN.txt`.
+- **Zero-sum invariant:** At the root, `ROOT_SUM` MUST equal `0.00`, and `ROOT_HASH` is published as an `MST-RTV2` record in `master/merkle.gNNNN`. Advice files carry the same hash as `MERKLE-SUM-ROOT=`.
 - **Inclusion proof (`O(log N)`):** An agent receives its leaf data plus sibling `(DIR, SIB_HASH, SIB_SUM)` entries from leaf to root. An independent verifier (`ledgerbol-prove`) folds the path upward and proves:
   1. Recomputed root hash equals the published `MST-RTV2` root.
   2. Recomputed root sum equals `0.00`.
 - **Why both child sums are hashed.** Format 1 (`MST-ROOT`, used through v4.0.0) hashed `"MST-NODE|" || L_hash || "|" || R_hash || "|" || SIGNED-PSUM-16`: only the total was bound. With a vault of 400.00 and two depositors owed 400.00 each, one root could prove to each depositor that the other held 0.00. This is the known summation flaw in sum trees ([docs/research.md](docs/research.md)). Format 2 commits to each child's sum, so at most one of the two stories verifies.
-- **Format 1 history.** `ledgerbol-verify` still replays a generation that published an `MST-ROOT` record, because replay rebuilds the whole tree from the master and never relied on the split. Such a generation cannot issue inclusion proofs, and an `MST-ROOT` record after an `MST-RTV2` record is a verification failure. Proof files start with `PRF-HD2`; `PRF-HDR` files are refused.
+- **Format 1 history.** `ledgerbol-verify` still replays a generation that published an `MST-ROOT` record, because replay rebuilds the whole tree from the master and never relied on the split. Such a generation cannot issue inclusion proofs, and an `MST-ROOT` record after an `MST-RTV2` record is a verification failure, as is a missing root or manifest once an earlier generation had one. Proof files start with `PRF-HD2`; `PRF-HDR` files are refused.
 - **What a proof does not show.** Balances are signed, so a `0.00` root says that the books add up. It does not say that assets exist, that every liability was entered, or that payments can be funded. Omitted accounts surface only through replay or when their owners check.
 
 ## 5. Hash Time-Locked Escrows (HTLCs) & Air-Gapped Atomic Swaps
