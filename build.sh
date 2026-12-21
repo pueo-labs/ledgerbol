@@ -1162,7 +1162,7 @@ run_wave21_tests() {
     withheld short-seal INVALID MALFORMED_SEAL '"manifestSeal":"NONE"'
     fault wrong-seal; sed -i 's/^MF-SEAL|.*/MF-SEAL|0000000000000000000000000000000000000000000000000000000000000000/' "$work/wrong-seal/master/manifest.g0001"
     withheld wrong-seal INVALID MANIFEST_SEAL_MISMATCH '"manifestSeal":"NONE"'
-    # The pre-4.1 CLI called this file verified: a lone, well-formed seal line
+    # An earlier CLI called this file verified: a lone, well-formed seal line
     fault seal-only; sed -i '1,16d' "$work/seal-only/master/manifest.g0001"
     withheld seal-only INVALID MALFORMED_MANIFEST '"manifestSeal":"NONE"'
 
@@ -1540,6 +1540,43 @@ with ThreadPoolExecutor(4) as pool:
     for (dirs, want), got in zip(expect.items(), pool.map(lambda d: verdict(*d), expect)):
         check(got == want, "snapshot " + "+".join(dirs), f"want {want} got {got}")
 if not bad: print(f"PASS: {len(expect)} snapshot verdicts, including 7 forgeries with every digest recomputed")
+
+# 1b. Generations sealed before the Merkle node change stay valid history, but a
+# ledger that has used format 2 can never fall back to format 1.
+def old_root(d):
+    sg = lambda n: ("-" if n < 0 else "+") + f"{abs(n):015d}"
+    m, nodes = rd(art(d, "master")), []
+    for i in range(0, len(m), 115):
+        r = m[i:i + 115]
+        h = r[50:58].hex()
+        v = int(h[:-1]) * (-1 if h[-1] == "d" else 1)
+        nodes.append((sha(f"MST-LEAF|{r[:8].decode()}|{sg(v)}|{r[49:50].decode()}|{r[8:20].decode()}".encode()), v))
+    size = 2
+    while size < len(nodes): size *= 2
+    nodes += [(sha(f"MST-PAD|{i:04d}".encode()), 0) for i in range(len(nodes) + 1, size + 1)]
+    while len(nodes) > 1:
+        nodes = [(sha(f"MST-NODE|{a[0]}|{b[0]}|{sg(a[1] + b[1])}".encode()), a[1] + b[1]) for a, b in zip(nodes[::2], nodes[1::2])]
+    patch(art(d, "merkle"), 0, b"MST-ROOT|"); patch(art(d, "merkle"), 39, nodes[0][0].encode())
+def run(d, *cmd):
+    r = subprocess.run([bins + "/" + cmd[0], *cmd[1:]], cwd=os.path.join(work, d), capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+clone("old"); old_root("old"); reseal("old")
+check(verdict("old") == "VERIFIED-MANIFEST/NONE", "format 1 snapshot", verdict("old"))
+rc, out = run("old", "ledgerbol-prove", "PROVE", "20000001", "p.txt")
+check(rc == 1 and "format 1" in out and not os.path.exists(os.path.join(work, "old", "p.txt")), "no proof from a format 1 root", out)
+check(run("old", "ledgerbol-prove", "ROOT")[0] == 1 and rd(art("old", "merkle"))[:9] == b"MST-ROOT|", "a sealed root is never replaced")
+rc, out = run("old", "ledgerbol-batch", "20261203"); check(rc == 0, "close on top of format 1", out)
+g2 = art("old", "merkle").replace("g0001", "g0002")
+check(rd(g2)[:9] == b"MST-RTV2|", "new closes use format 2")
+rc, out = run("old", "ledgerbol-verify"); check(rc == 0, "mixed history replays", out)
+rc, out = run("old", "ledgerbol-prove", "PROVE", "20000001", "p.txt"); check(rc == 0, "format 2 proof", out)
+rc, out = run("old", "ledgerbol-prove", "VERIFY", rd(g2)[39:103].decode(), "p.txt"); check(rc == 0 and "balance" in out, "format 2 proof verifies", out)
+patch(os.path.join(work, "old", "p.txt"), 0, b"PRF-HDR|")
+rc, out = run("old", "ledgerbol-prove", "VERIFY", rd(g2)[39:103].decode(), "p.txt"); check(rc == 1 and "format 1" in out, "format 1 proof refused", out)
+clone("down"); rc, out = run("down", "ledgerbol-batch", "20261203"); check(rc == 0, "second close", out)
+patch(art("down", "merkle").replace("g0001", "g0002"), 0, b"MST-ROOT|")
+rc, out = run("down", "ledgerbol-verify"); check(rc == 1 and "[g0002]: Merkle" in out, "format downgrade refused", out)
+if not bad: print("PASS: format 1 history replays, cannot issue inclusion proofs, and cannot follow format 2")
 
 # 2. Hostile MCP input
 META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}

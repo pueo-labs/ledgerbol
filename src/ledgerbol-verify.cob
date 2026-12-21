@@ -118,6 +118,7 @@ COPY "hold-rec.cpy".
 01  WS-MF-LINES               PIC 9(3) COMP-5 VALUE 0.
 
 01  WS-MST-OP                 PIC X(1) VALUE "B".
+01  WS-MST-V2-SEEN            PIC 9 VALUE 0.
 01  WS-MST-TGT                PIC 9(4) COMP-5 VALUE 1.
 01  WS-MST-CNT                PIC 9(4) COMP-5 VALUE 0.
 01  WS-MST-LEAVES.
@@ -592,14 +593,20 @@ VERIFY-GENERATION.
                 ADD 1 TO WS-FAILS
             NOT AT END
                 MOVE WS-I TO WS-MST-CNT
-                MOVE "B"  TO WS-MST-OP
+                *> Format 1 roots are valid history, but never after format 2
+                IF FD-MERK-REC(1:9) = "MST-ROOT|" AND WS-MST-V2-SEEN = 0
+                    MOVE "L" TO WS-MST-OP
+                ELSE
+                    MOVE "B" TO WS-MST-OP
+                    MOVE 1   TO WS-MST-V2-SEEN
+                END-IF
                 MOVE 1    TO WS-MST-TGT
                 CALL "MERKLE-SUM" USING WS-MST-OP WS-MST-CNT WS-MST-TGT
                                         WS-MST-LEAVES WS-MST-DEPTH WS-MST-ROOT
                                         WS-MST-MNY-SUM WS-MST-PROOF-DUMMY
                                         WS-MST-STAT
                 IF WS-MST-STAT NOT = 0 OR WS-MST-MNY-SUM NOT = 0
-                    OR FD-MERK-REC(1:9) NOT = "MST-ROOT|"
+                    OR (WS-MST-OP = "B" AND FD-MERK-REC(1:9) NOT = "MST-RTV2|")
                     OR FD-MERK-REC(40:64) NOT = WS-MST-ROOT
                     DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Merkle Sum Root mismatch"
                     MOVE 0 TO WS-GEN-OK

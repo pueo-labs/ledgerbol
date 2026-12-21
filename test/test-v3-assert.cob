@@ -191,7 +191,7 @@ READ-STATE.
     IF WS-FSTAT = "00"
         READ MERK-FILE
             NOT AT END
-                IF FD-MERK-REC(1:9) = "MST-ROOT|"
+                IF FD-MERK-REC(1:9) = "MST-RTV2|" OR FD-MERK-REC(1:9) = "MST-ROOT|"
                     AND FD-MERK-REC(23:16) = "+000000000000000"
                     MOVE 1 TO WS-MERK-OK
                 END-IF

@@ -167,7 +167,7 @@ MAIN-PARA.
     STOP RUN.
 
 PRINT-HELP.
-    DISPLAY "ledgerbol 4.1.0 - 100% pure-COBOL post-quantum verifiable research ledger"
+    DISPLAY "ledgerbol 5.0.0 - 100% pure-COBOL post-quantum verifiable research ledger"
     DISPLAY "Synthetic units only. Read-only inspection never mutates authoritative state."
     DISPLAY " "
     DISPLAY "SAFE FRONT-DOOR COMMANDS:"
@@ -193,7 +193,7 @@ PRINT-HELP.
     .
 
 PRINT-VERSION.
-    DISPLAY "ledgerbol 4.1.0 (100% pure COBOL, GnuCOBOL 3.2, synthetic research units only)"
+    DISPLAY "ledgerbol 5.0.0 (100% pure COBOL, GnuCOBOL 3.2, synthetic research units only)"
     .
 
 PARSE-SNAPSHOT-OPTIONS.
@@ -320,7 +320,7 @@ LOAD-SNAPSHOT.
     IF WS-FSTAT = "00"
         READ MERK-FILE
             NOT AT END
-                IF FD-MERK-REC(1:9) = "MST-ROOT|"
+                IF FD-MERK-REC(1:9) = "MST-RTV2|" OR FD-MERK-REC(1:9) = "MST-ROOT|"
                     MOVE FD-MERK-REC(40:64) TO WS-MST-ROOT
                 END-IF
         END-READ

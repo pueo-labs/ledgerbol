@@ -1,4 +1,4 @@
-# ledgerbol Protocol Specification (v3.0)
+# ledgerbol Protocol Specification (v5.0)
 
 This document defines the canonical, implementation-independent protocol rules for **ledgerbol**: an air-gapped, post-quantum verifiable double-entry batch settlement framework. Any conforming implementation (whether in COBOL, Rust, Go or Python) that processes the same genesis state, schedules and signed batch envelopes MUST produce identical state roots, Merkle Sum Roots, chain seals and rejection outcomes.
 
@@ -18,7 +18,7 @@ Where:
   - `holds.gNNNN`: escrow and HTLC hold register (`LINE SEQUENTIAL`).
   - `pending.gNNNN`: HITL suspense approval queue (`LINE SEQUENTIAL`).
   - `control.dat`: atomic commit pointer holding generation number, business date, master SHA-256, and cumulative chain seal (`CHAIN-HASH`).
-  - `merkle.gNNNN`: Maxwell Merkle Sum Root (`MST-ROOT`, depth, leaf count, and `+0.00` global trial-balance proof).
+  - `merkle.gNNNN`: Merkle Sum Root (`MST-RTV2`, depth, leaf count, and `+0.00` global trial-balance proof).
 - `Envelopes_{g+1}` are fixed-width inbox files `inbox/<agent-id>.txn` plus optional post-quantum signature envelopes `inbox/<agent-id>.sig`.
 - `J_{g+1}` is `journal.gNNNN`, sorted ascending by `(JRN-ACCT-ID, JRN-ENTRY-SEQ)`.
 - `R_{g+1}` is `rejects.gNNNN` (structured reason codes `E001`-`E049`, `H001`, `F099`).
@@ -74,7 +74,7 @@ All inputs to `SHA-256` use explicit ASCII domain prefixes:
 - **Verification:** Recompute `d_i`, advance each `sig_i` by `(3 - d_i)` steps to recover `y_i`, fold into `ots_pk[q]`, compute `leaf[q]`, fold up `h` sibling hashes using the parity bits of `q`, and assert `recovered_root == MAST-PQ-PUBKEY`.
 - **State safety:** Because the ledger rejects any batch whose sequence `<= MAST-LAST-SEQ`, one-time leaf reuse is structurally prevented on-ledger. Key rotation (`ROT`) commits a new 64-hex `PQ-PUBKEY` before `q` reaches `2^h - 1`.
 
-## 4. Maxwell Signed-Balance Merkle Sum Tree (`MST-SHA256`)
+## 4. Signed-Balance Merkle Sum Tree (`MST-SHA256`, node format 2)
 
 At every close, the bank constructs a complete binary Merkle Sum Tree over all `N` accounts in `master.gNNNN` (padded to next power of 2 with zero-balance sentinel leaves):
 
@@ -85,11 +85,14 @@ At every close, the bank constructs a complete binary Merkle Sum Tree over all `
   - `L_sum = 0`, `L_hash = SHA256("MST-PAD|" || IDX4)`
 - Internal node from children `(L_hash, L_sum)` and `(R_hash, R_sum)`:
   - `P_sum = L_sum + R_sum` (exact packed-decimal `ADD ... ON SIZE ERROR`)
-  - `P_hash = SHA256("MST-NODE|" || L_hash || "|" || R_hash || "|" || SIGNED-PSUM-16)`
-- **Solvency invariant:** At the root, `ROOT_SUM` MUST equal `0.00`, and `ROOT_HASH` (`MST-ROOT`) is published in `master/merkle.gNNNN` and `reports/advice/<agent>.gNNNN.txt`.
+  - `P_hash = SHA256("MST-NODE2|" || L_hash || "|" || SIGNED-LSUM-16 || "|" || R_hash || "|" || SIGNED-RSUM-16)`
+- **Zero-sum invariant:** At the root, `ROOT_SUM` MUST equal `0.00`, and `ROOT_HASH` is published as an `MST-RTV2` record in `master/merkle.gNNNN` and `reports/advice/<agent>.gNNNN.txt`.
 - **Inclusion proof (`O(log N)`):** An agent receives its leaf data plus sibling `(DIR, SIB_HASH, SIB_SUM)` entries from leaf to root. An independent verifier (`ledgerbol-prove`) folds the path upward and proves:
-  1. Recomputed root hash equals the published `MST-ROOT`.
+  1. Recomputed root hash equals the published `MST-RTV2` root.
   2. Recomputed root sum equals `0.00`.
+- **Why both child sums are hashed.** Format 1 (`MST-ROOT`, used through v4.0.0) hashed `"MST-NODE|" || L_hash || "|" || R_hash || "|" || SIGNED-PSUM-16`: only the total was bound. With a vault of 400.00 and two depositors owed 400.00 each, one root could prove to each depositor that the other held 0.00. This is the known summation flaw in sum trees ([docs/research.md](docs/research.md)). Format 2 commits to each child's sum, so at most one of the two stories verifies.
+- **Format 1 history.** `ledgerbol-verify` still replays a generation that published an `MST-ROOT` record, because replay rebuilds the whole tree from the master and never relied on the split. Such a generation cannot issue inclusion proofs, and an `MST-ROOT` record after an `MST-RTV2` record is a verification failure. Proof files start with `PRF-HD2`; `PRF-HDR` files are refused.
+- **What a proof does not show.** Balances are signed, so a `0.00` root says that the books add up. It does not say that assets exist, that every liability was entered, or that payments can be funded. Omitted accounts surface only through replay or when their owners check.
 
 ## 5. Hash Time-Locked Escrows (HTLCs) & Air-Gapped Atomic Swaps
 

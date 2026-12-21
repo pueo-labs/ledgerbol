@@ -1,15 +1,24 @@
 >>SOURCE FORMAT FREE
 IDENTIFICATION DIVISION.
 PROGRAM-ID. MERKLE-SUM.
-*> Pure-COBOL Maxwell Signed-Balance Merkle Sum Tree (MST-SHA256).
-*> Commits every account balance into a binary SHA-256 sum tree whose root
-*> carries both the cryptographic state root and the exact trial balance sum
-*> (0.00). Generates and verifies O(log N) privacy-preserving solvency proofs.
+*> Pure-COBOL signed-balance Merkle Sum Tree (MST-SHA256, node format 2).
+*> Commits every account balance into a binary SHA-256 sum tree whose root also
+*> carries the exact trial balance sum (0.00).
 *>
 *> Operations (LK-OP):
 *>   "B" : Build tree -> returns LK-ROOT-HASH, LK-MNY-ROOT-SUM, LK-DEPTH
 *>   "P" : Build tree & extract proof for LK-TARGET-IDX (1..LK-LEAF-CNT)
 *>   "V" : Verify single-leaf proof against LK-ROOT-HASH AND root_sum = 0.00
+*>   "L" : Build with the format 1 node rule, only to replay old generations
+*>
+*> Format 1 hashed both child hashes with their total. The split was not bound,
+*> so one root could prove to each of two depositors that the other held 0.
+*> Format 2 hashes each child's own sum. Replay rebuilds the whole tree from the
+*> master and never relied on the split; inclusion proofs did, so "P" and "V"
+*> exist in format 2 only.
+*>
+*> A verified proof shows that one leaf is included in a tree that adds up to
+*> 0.00. It does not show that assets exist or that nobody was left out.
 
 DATA DIVISION.
 WORKING-STORAGE SECTION.
@@ -29,6 +38,9 @@ WORKING-STORAGE SECTION.
 01  WS-R-IDX                  PIC 9(4) COMP-5 VALUE 0.
 01  WS-TRACK                  PIC 9(4) COMP-5 VALUE 0.
 01  WS-PARITY                 PIC 9(1) COMP-5 VALUE 0.
+01  WS-LEGACY                 PIC 9 VALUE 0.
+01  WS-SIDE-L                 PIC X(81) VALUE SPACES.
+01  WS-SIDE-R                 PIC X(81) VALUE SPACES.
 01  WS-SIZE-ERR               PIC 9 VALUE 0.
 
 01  WS-BAL-SIGN-FMT           PIC S9(13)V99 SIGN LEADING SEPARATE.
@@ -71,9 +83,15 @@ PROCEDURE DIVISION USING LK-OP LK-LEAF-CNT LK-TARGET-IDX LK-LEAF-TBL
                          LK-PROOF-TBL LK-STATUS.
 MAIN-PARA.
     MOVE 1 TO LK-STATUS
-    MOVE 0 TO WS-SIZE-ERR
+    MOVE 0 TO WS-SIZE-ERR WS-LEGACY
 
     EVALUATE LK-OP
+        WHEN "L"
+            MOVE 1 TO WS-LEGACY
+            PERFORM BUILD-MST
+            IF WS-SIZE-ERR = 0
+                MOVE 0 TO LK-STATUS
+            END-IF
         WHEN "B"
             PERFORM BUILD-MST
             IF WS-SIZE-ERR = 0
@@ -186,23 +204,43 @@ FOLD-ONE-LEVEL.
             GIVING WNN-MNY-SUM(WS-PAIR)
             ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
         END-ADD
-        MOVE WNN-MNY-SUM(WS-PAIR) TO WS-MNY-NORM
-        IF WS-MNY-NORM = 0
-            MOVE 0 TO WS-MNY-NORM
+        IF WS-LEGACY = 1
+            MOVE WNN-MNY-SUM(WS-PAIR) TO WS-MNY-NORM
+            PERFORM FORMAT-SIGNED
+            MOVE SPACES TO WS-SHA-DATA
+            STRING "MST-NODE|" WCN-HASH(WS-L-IDX) "|" WCN-HASH(WS-R-IDX) "|"
+                   WS-BAL-SIGN-FMT
+                DELIMITED BY SIZE INTO WS-SHA-DATA
+            END-STRING
+            MOVE 155 TO WS-SHA-LEN
+        ELSE
+            MOVE WCN-MNY-SUM(WS-L-IDX) TO WS-MNY-NORM
+            PERFORM FORMAT-SIGNED
+            STRING WCN-HASH(WS-L-IDX) "|" WS-BAL-SIGN-FMT DELIMITED BY SIZE INTO WS-SIDE-L
+            MOVE WCN-MNY-SUM(WS-R-IDX) TO WS-MNY-NORM
+            PERFORM FORMAT-SIGNED
+            STRING WCN-HASH(WS-R-IDX) "|" WS-BAL-SIGN-FMT DELIMITED BY SIZE INTO WS-SIDE-R
+            PERFORM BUILD-NODE-DATA
         END-IF
-        MOVE WS-MNY-NORM TO WS-BAL-SIGN-FMT
-        MOVE SPACES TO WS-SHA-DATA
-        STRING "MST-NODE|" WCN-HASH(WS-L-IDX) "|" WCN-HASH(WS-R-IDX) "|"
-               WS-BAL-SIGN-FMT
-            DELIMITED BY SIZE INTO WS-SHA-DATA
-        END-STRING
-        MOVE 155 TO WS-SHA-LEN
         CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN
                             WNN-HASH(WS-PAIR) WS-SHA-ERR
     END-PERFORM
     PERFORM VARYING WS-PAIR FROM 1 BY 1 UNTIL WS-PAIR > WS-CNT
         MOVE WS-NXT-NODE(WS-PAIR) TO WS-CUR-NODE(WS-PAIR)
     END-PERFORM
+    .
+
+FORMAT-SIGNED.
+    IF WS-MNY-NORM = 0
+        MOVE 0 TO WS-MNY-NORM
+    END-IF
+    MOVE WS-MNY-NORM TO WS-BAL-SIGN-FMT
+    .
+
+BUILD-NODE-DATA.
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "MST-NODE2|" WS-SIDE-L "|" WS-SIDE-R DELIMITED BY SIZE INTO WS-SHA-DATA
+    MOVE 173 TO WS-SHA-LEN
     .
 
 VERIFY-MST-PROOF.
@@ -225,37 +263,32 @@ VERIFY-MST-PROOF.
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-CUR-HASH WS-SHA-ERR
 
     PERFORM VARYING WS-LVL FROM 1 BY 1 UNTIL WS-LVL > LK-DEPTH
-        ADD WS-MNY-CUR-SUM LKP-SIB-MNY-SUM(WS-LVL) GIVING WS-MNY-CUR-SUM
-            ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
-        END-ADD
         MOVE WS-MNY-CUR-SUM TO WS-MNY-NORM
-        IF WS-MNY-NORM = 0
-            MOVE 0 TO WS-MNY-NORM
-        END-IF
-        MOVE WS-MNY-NORM TO WS-BAL-SIGN-FMT
-        MOVE SPACES TO WS-SHA-DATA
-        IF LKP-DIR(WS-LVL) = "R"
-            STRING "MST-NODE|" WS-CUR-HASH "|" LKP-SIB-HASH(WS-LVL) "|"
-                   WS-BAL-SIGN-FMT
-                DELIMITED BY SIZE INTO WS-SHA-DATA
-            END-STRING
-        ELSE
-            IF LKP-DIR(WS-LVL) = "L"
-                STRING "MST-NODE|" LKP-SIB-HASH(WS-LVL) "|" WS-CUR-HASH "|"
-                       WS-BAL-SIGN-FMT
-                    DELIMITED BY SIZE INTO WS-SHA-DATA
-                END-STRING
-            ELSE
+        PERFORM FORMAT-SIGNED
+        STRING WS-CUR-HASH "|" WS-BAL-SIGN-FMT DELIMITED BY SIZE INTO WS-SIDE-L
+        MOVE LKP-SIB-MNY-SUM(WS-LVL) TO WS-MNY-NORM
+        PERFORM FORMAT-SIGNED
+        STRING LKP-SIB-HASH(WS-LVL) "|" WS-BAL-SIGN-FMT DELIMITED BY SIZE INTO WS-SIDE-R
+        EVALUATE LKP-DIR(WS-LVL)
+            WHEN "R"
+                PERFORM BUILD-NODE-DATA
+            WHEN "L"
+                MOVE WS-SIDE-L   TO WS-SHA-DATA
+                MOVE WS-SIDE-R   TO WS-SIDE-L
+                MOVE WS-SHA-DATA TO WS-SIDE-R
+                PERFORM BUILD-NODE-DATA
+            WHEN OTHER
                 MOVE 1 TO WS-SIZE-ERR
                 EXIT PERFORM
-            END-IF
-        END-IF
-        MOVE 155 TO WS-SHA-LEN
+        END-EVALUATE
+        ADD LKP-SIB-MNY-SUM(WS-LVL) TO WS-MNY-CUR-SUM
+            ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+        END-ADD
         CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-CUR-HASH WS-SHA-ERR
     END-PERFORM
 
     MOVE WS-MNY-CUR-SUM TO LK-MNY-ROOT-SUM
-    *> Solvency proof requires BOTH matching root hash AND root sum == 0.00!
+    *> Both the root hash and a root sum of exactly 0.00 are required
     IF WS-SIZE-ERR = 0 AND WS-CUR-HASH = LK-ROOT-HASH AND WS-MNY-CUR-SUM = 0
         MOVE 0 TO LK-STATUS
     ELSE

@@ -13,30 +13,30 @@ ledgerbol is an air-gapped, post-quantum verifiable double-entry batch settlemen
 > mfw the batch window and SHA-256 are the trust model
 ```
 
-> **Independent research software (`v4.0.0`, Waves 0-20 complete on GnuCOBOL 3.2).** ledgerbol models banking and crypto-style settlement with synthetic units only. It does not hold funds, accept real financial data, connect to rails, or provide a financial service. Pure-COBOL cryptography is experimental research software (not FIPS-validated or side-channel hardened). Read [DISCLAIMER.md](DISCLAIMER.md) before use.
+> **Independent research software (`v5.0.0`, Waves 0-25 complete on GnuCOBOL 3.2).** ledgerbol models banking and crypto-style settlement with synthetic units only. It does not hold funds, accept real financial data, connect to rails, or provide a financial service. Pure-COBOL cryptography is experimental research software (not FIPS-validated or side-channel hardened). Read [DISCLAIMER.md](DISCLAIMER.md) before use.
 
 ## Screenshots (live COBOL runs)
 
-| 3270 Workbench: Account Journal (Phosphor Green) | 3270 Workbench: Trial Balance & 7 Invariants (Amber) |
+| 3270 Workbench: Account Journal (Phosphor Green) | 132-Column Tractor-Feed Greenbar Audit Report |
 | :---: | :---: |
-| ![3270-style inquiry terminal in phosphor green showing account 20000001 journal history](docs/img/inquiry-green.svg) | ![3270-style inquiry terminal in phosphor amber showing trial balance and 7 invariants](docs/img/inquiry-amber.svg) |
-| **3270 Workbench: Agent Policy Guardrails Matrix** | **132-Column Tractor-Feed Greenbar Audit Report** |
-| ![3270-style inquiry terminal in phosphor green showing per-account policy guardrails](docs/img/inquiry-guardrails.svg) | ![132-column greenbar audit report showing SHA-256 seals, 7 invariants, and trial balance](docs/img/greenbar-report.svg) |
+| ![3270-style inquiry terminal in phosphor green showing account 20000001 journal history](docs/img/inquiry-green.svg) | ![132-column greenbar audit report showing SHA-256 seals, 7 invariants, and trial balance](docs/img/greenbar-report.svg) |
+
+More screens, including the amber trial balance and the guardrails matrix: [docs/screenshots.md](docs/screenshots.md).
 
 ## What it builds (in 100% pure COBOL)
 
 - **Exact decimal banking & agent guardrails:** Integer cents in `S9(13)V99 COMP-3`, single-step half-even interest and basis-point fees, largest-remainder splits (`SPL`), atomic compounds (`CMP`), two-phase escrows (`HLD`/`CAP`/`REL`), HITL approval suspense (`H001`), dynamic account lifecycle (`OPN`/`LIM`/`CLS`/`REV`), and period-end P&L close ([docs/architecture.md](docs/architecture.md), [docs/math.md](docs/math.md)).
 - **Crash-safe commits, canonical manifests & checkpoints:** Single-writer `master/batch.lock`, fail-closed CLI parsing (`rc=2`), identical replay (`E003`) vs. conflicting retry (`E044`), self-sealing 10-artifact `master/manifest.gNNNN`, isolated `DRY-RUN --out-dir`, and external checkpoint rollback protection ([SPEC.md](SPEC.md), [docs/security.md](docs/security.md)).
-- **Beyond-CNSA post-quantum verification & Merkle solvency:** Pure-COBOL FIPS 180-4 `SHA-256` and `SHA-512` (256-bit quantum preimage margin), stateful `L-LMS-SHA256` signatures with M-of-N operator quorums, durable file-backed leaf custody (`KEYGEN-SAFE`/`SIGN-SAFE`), `POLICY|STRICT` dual-hash v2 envelopes (`E045`-`E047`), and `O(log N)` Maxwell Merkle Sum proofs (`ledgerbol-prove`) ([docs/pq-profile.md](docs/pq-profile.md), [vectors/conformance-v3.dat](vectors/conformance-v3.dat)).
-- **Offline 2-node settlement & local MCP stdio:** Dual-ledger HTLC atomic swap reconciliation (`FINAL`/`REFUNDED`/`UNRESOLVED`) with strict per-asset conservation (`ledgerbol-reconcile`), plus a strictly read-only, principal-scoped local MCP `2026-07-28` stdio server (`ledgerbol-mcp`) and Agent Skill ([skills/ledgerbol-reconcile/SKILL.md](skills/ledgerbol-reconcile/SKILL.md)).
+- **Beyond-CNSA post-quantum verification & Merkle inclusion proofs:** Pure-COBOL FIPS 180-4 `SHA-256` and `SHA-512` (256-bit quantum preimage margin), stateful `L-LMS-SHA256` signatures with M-of-N operator quorums, durable file-backed leaf custody (`KEYGEN-SAFE`/`SIGN-SAFE`), `POLICY|STRICT` dual-hash v2 envelopes (`E045`-`E047`), and `O(log N)` Merkle Sum inclusion proofs that bind both child sums (`ledgerbol-prove`; they show a balance is in a tree that adds up to `0.00`, not that assets exist) ([docs/pq-profile.md](docs/pq-profile.md), [vectors/conformance-v3.dat](vectors/conformance-v3.dat)).
+- **Offline 2-node settlement & local MCP stdio:** Dual-ledger HTLC atomic swap reconciliation (`FINAL`/`REFUNDED`/`UNRESOLVED`) with strict per-asset conservation (`ledgerbol-reconcile`), plus a strictly read-only, principal-scoped local MCP `2026-07-28` stdio server (`ledgerbol-mcp`) that withholds every figure unless the snapshot re-verifies and Agent Skill ([skills/ledgerbol-reconcile/SKILL.md](skills/ledgerbol-reconcile/SKILL.md)).
 - **Operator workbench & safe CLI front-door:** Unified `ledgerbol` front-door (`status`, `receipt`, `explain`, `--json`, space-path support) and 3270 Close Cockpit (`ledgerbol-inquiry`) with evidence state, Exception Triage (`X`), zero-ANSI shift handoff receipts (`Y`), and Green/Amber/Monochrome palettes ([docs/cli-contract.md](docs/cli-contract.md)).
-- **Measured scale & money-mechanics lab:** Pure-COBOL seeded workload generator, phase timing (`master/metrics.gNNNN`), `O(log N)` binary search + 256x256 byte-lookup `SHA-256` (4.34x PQ speedup, byte-identical output), and falsifiable double-entry money-mechanics experiments (`ledgerbol-lab`) ([docs/benchmarks.md](docs/benchmarks.md), [docs/money-lab.md](docs/money-lab.md)).
+- **Measured scale & money-mechanics lab:** Pure-COBOL seeded workload generator, phase timing (`master/metrics.gNNNN`), table-driven `SHA-256` with block file reads (byte-identical output), hot-account, restart and 1 to 365 night ledger benchmarks with raw data, and falsifiable double-entry money-mechanics experiments (`ledgerbol-lab`) ([docs/benchmarks.md](docs/benchmarks.md), [docs/money-lab.md](docs/money-lab.md)).
 
 ## The language rule
 
 > **COBOL only. No C, no libraries beyond the compiler's own runtime, no network.**
 
-All 56 product, library, auditor, generator, and test programs in `src/`, `test/`, and `tools/audit/` are pure ISO COBOL compiled with **GnuCOBOL 3.2** (`-free -Wall`, zero warnings, zero C `CALL`s, zero SQL, zero ISAM) and verified by a 7-rule pure-COBOL static auditor before every build. See [AGENTS.md](AGENTS.md) and [docs/research.md](docs/research.md) for runtime and phosphor SGR verification details.
+Every product, library, auditor, generator, and test program in `src/`, `test/`, and `tools/audit/` is pure ISO COBOL compiled with **GnuCOBOL 3.2** (`-free -Wall`, zero warnings, zero C `CALL`s, zero SQL, zero ISAM) and is verified by a 7-rule pure-COBOL static auditor before every build. See [AGENTS.md](AGENTS.md) and [docs/research.md](docs/research.md) for runtime and phosphor SGR verification details.
 
 ## Quick start
 
@@ -51,7 +51,7 @@ All 56 product, library, auditor, generator, and test programs in `src/`, `test/
 ./bin/ledgerbol-inquiry           # launch 80x24 3270-style green/amber/monochrome workbench
 ```
 
-See [docs/cli-contract.md](docs/cli-contract.md) for the complete command reference (PQ signing, Merkle solvency proofs, dual-node reconciliation, MCP stdio, and money-mechanics lab).
+See [docs/cli-contract.md](docs/cli-contract.md) for the complete command reference (PQ signing, Merkle inclusion proofs, dual-node reconciliation, MCP stdio, and money-mechanics lab).
 
 ## Documentation
 
@@ -59,7 +59,7 @@ See [docs/cli-contract.md](docs/cli-contract.md) for the complete command refere
 |---|---|
 | **Protocol, Safety & Gates** | [SPEC.md](SPEC.md), [DISCLAIMER.md](DISCLAIMER.md), [PRINCIPLES.md](PRINCIPLES.md), [AGENTS.md](AGENTS.md), [ROADMAP.md](ROADMAP.md) |
 | **Core Architecture & Math** | [docs/architecture.md](docs/architecture.md), [docs/math.md](docs/math.md), [docs/security.md](docs/security.md), [docs/pq-profile.md](docs/pq-profile.md) |
-| **Operations, CLI & Scale** | [docs/cli-contract.md](docs/cli-contract.md), [docs/benchmarks.md](docs/benchmarks.md), [docs/scale-architecture.md](docs/scale-architecture.md), [vectors/conformance-v3.dat](vectors/conformance-v3.dat) |
+| **Operations, CLI & Scale** | [docs/cli-contract.md](docs/cli-contract.md), [docs/benchmarks.md](docs/benchmarks.md), [docs/scale-architecture.md](docs/scale-architecture.md), [docs/screenshots.md](docs/screenshots.md), [vectors/conformance-v3.dat](vectors/conformance-v3.dat) |
 | **Agent Interop & Research** | [skills/ledgerbol-reconcile/SKILL.md](skills/ledgerbol-reconcile/SKILL.md), [docs/money-lab.md](docs/money-lab.md), [docs/post-singularity-economics.md](docs/post-singularity-economics.md), [docs/research.md](docs/research.md), [docs/prior-art.md](docs/prior-art.md) |
 
 ## License

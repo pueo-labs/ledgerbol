@@ -2,7 +2,7 @@
 IDENTIFICATION DIVISION.
 PROGRAM-ID. LEDGERBOL-PROVE.
 *> Pure-COBOL Maxwell Merkle Sum Tree publisher, inclusion proof generator,
-*> and standalone light solvency verifier.
+*> and standalone light inclusion verifier.
 *> Usage:
 *>   bin/ledgerbol-prove ROOT [gen4]
 *>   bin/ledgerbol-prove PROVE <acct-id> <out-proof-file> [gen4]
@@ -54,6 +54,8 @@ WORKING-STORAGE SECTION.
 01  WS-PROOF-PATH             PIC X(256) VALUE SPACES.
 
 01  WS-MST-OP                 PIC X(1) VALUE "B".
+01  WS-OLD-PROOF              PIC 9 VALUE 0.
+01  WS-PUB-REC                PIC X(160) VALUE SPACES.
 01  WS-LEAF-CNT               PIC 9(4) COMP-5 VALUE 0.
 01  WS-LEAF-CNT-D             PIC 9(4) VALUE 0.
 01  WS-TARGET-IDX             PIC 9(4) COMP-5 VALUE 0.
@@ -161,15 +163,20 @@ DO-ROOT.
                             WS-DEPTH WS-ROOT-HASH WS-MNY-ROOT-SUM
                             WS-PROOF-TBL WS-STAT
     IF WS-STAT NOT = 0 OR WS-MNY-ROOT-SUM NOT = 0
-        DISPLAY "PROVE ROOT FAIL: Solvency sum nonzero (" WS-MNY-ROOT-SUM ")"
+        DISPLAY "PROVE ROOT FAIL: Trial balance sum nonzero (" WS-MNY-ROOT-SUM ")"
         MOVE 1 TO RETURN-CODE
         EXIT PARAGRAPH
     END-IF
     MOVE WS-DEPTH TO WS-DEPTH-D
     MOVE WS-MNY-ROOT-SUM TO WS-BAL-FMT
+    PERFORM READ-PUBLISHED-ROOT
+    IF WS-PUB-REC NOT = SPACES AND WS-PUB-REC(40:64) NOT = WS-ROOT-HASH
+        PERFORM REFUSE-OTHER-ROOT
+        EXIT PARAGRAPH
+    END-IF
     OPEN OUTPUT MERK-FILE
     MOVE SPACES TO MERK-REC
-    STRING "MST-ROOT|" WS-GEN-STR "|" WS-DEPTH-D "|" WS-LEAF-CNT-D "|"
+    STRING "MST-RTV2|" WS-GEN-STR "|" WS-DEPTH-D "|" WS-LEAF-CNT-D "|"
            WS-BAL-FMT "|" WS-ROOT-HASH
         DELIMITED BY SIZE INTO MERK-REC
     END-STRING
@@ -180,6 +187,29 @@ DO-ROOT.
             " leaves=" WS-LEAF-CNT-D " sum=" WS-BAL-FMT
     DISPLAY "  MST-ROOT: " WS-ROOT-HASH
     MOVE 0 TO RETURN-CODE
+    .
+
+READ-PUBLISHED-ROOT.
+    *> A committed close sealed this file: compare with it, never replace it
+    MOVE SPACES TO WS-PUB-REC
+    OPEN INPUT MERK-FILE
+    IF WS-FSTAT = "00"
+        READ MERK-FILE
+            AT END MOVE "EMPTY" TO WS-PUB-REC
+            NOT AT END MOVE MERK-REC TO WS-PUB-REC
+        END-READ
+        CLOSE MERK-FILE
+    END-IF
+    .
+
+REFUSE-OTHER-ROOT.
+    IF WS-PUB-REC(1:9) = "MST-ROOT|"
+        DISPLAY "PROVE ERROR: g" WS-GEN-STR " published a format 1 root, which cannot"
+                " support inclusion proofs. Close a new generation first."
+    ELSE
+        DISPLAY "PROVE ERROR: master.g" WS-GEN-STR " does not match its published root"
+    END-IF
+    MOVE 1 TO RETURN-CODE
     .
 
 DO-PROVE.
@@ -210,10 +240,16 @@ DO-PROVE.
         EXIT PARAGRAPH
     END-IF
 
+    PERFORM READ-PUBLISHED-ROOT
+    IF WS-PUB-REC NOT = SPACES AND WS-PUB-REC(40:64) NOT = WS-ROOT-HASH
+        PERFORM REFUSE-OTHER-ROOT
+        EXIT PARAGRAPH
+    END-IF
+
     MOVE WS-DEPTH TO WS-DEPTH-D
     OPEN OUTPUT PROOF-FILE
     MOVE SPACES TO PROOF-REC
-    STRING "PRF-HDR|" WS-GEN-STR "|" WS-DEPTH-D "|" WS-ROOT-HASH
+    STRING "PRF-HD2|" WS-GEN-STR "|" WS-DEPTH-D "|" WS-ROOT-HASH
         DELIMITED BY SIZE INTO PROOF-REC
     END-STRING
     WRITE PROOF-REC
@@ -236,7 +272,7 @@ DO-PROVE.
     END-PERFORM
     CLOSE PROOF-FILE
 
-    DISPLAY "PROVE OK: Wrote O(log N) solvency proof for acct " WS-TARGET-ACCT
+    DISPLAY "PROVE OK: Wrote O(log N) inclusion proof for acct " WS-TARGET-ACCT
             " (" WS-DEPTH-D " hashes) -> " FUNCTION TRIM(WS-PROOF-PATH)
     MOVE 0 TO RETURN-CODE
     .
@@ -257,8 +293,10 @@ DO-VERIFY.
             AT END MOVE 1 TO WS-EOF
             NOT AT END
                 EVALUATE PROOF-REC(1:8)
-                    WHEN "PRF-HDR|"
+                    WHEN "PRF-HD2|"
                         MOVE FUNCTION NUMVAL(PROOF-REC(14:2)) TO WS-DEPTH
+                    WHEN "PRF-HDR|"
+                        MOVE 1 TO WS-OLD-PROOF
                     WHEN "PRF-LEAF"
                         MOVE FUNCTION NUMVAL(PROOF-REC(10:8)) TO WL-ACCT-ID(1)
                         MOVE PROOF-REC(19:16) TO WS-BAL-RAW
@@ -278,6 +316,12 @@ DO-VERIFY.
     END-PERFORM
     CLOSE PROOF-FILE
 
+    IF WS-OLD-PROOF = 1
+        DISPLAY "PROOF VERIFY FAIL: format 1 proofs do not bind the sibling sums;"
+                " ask for a new proof"
+        MOVE 1 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
     IF WS-DEPTH < 1 OR WS-DEPTH > 8 OR WS-I NOT = WS-DEPTH
         DISPLAY "PROOF VERIFY FAIL: malformed or truncated proof file"
         MOVE 1 TO RETURN-CODE
@@ -290,11 +334,12 @@ DO-VERIFY.
                             WS-DEPTH WS-ROOT-HASH WS-MNY-ROOT-SUM
                             WS-PROOF-TBL WS-STAT
     IF WS-STAT = 0
-        DISPLAY "PROOF VERIFY PASS: acct " WL-ACCT-ID(1)
-                " included in globally balanced 0.00 root " WS-ROOT-HASH(1:16) "..."
+        MOVE WL-MNY-BAL(1) TO WS-BAL-FMT
+        DISPLAY "PROOF VERIFY PASS: acct " WL-ACCT-ID(1) " balance " WS-BAL-FMT
+                " included in 0.00-sum root " WS-ROOT-HASH(1:16) "..."
         MOVE 0 TO RETURN-CODE
     ELSE
-        DISPLAY "PROOF VERIFY FAIL: root/solvency mismatch (sum=" WS-MNY-ROOT-SUM ")"
+        DISPLAY "PROOF VERIFY FAIL: root or sum mismatch (sum=" WS-MNY-ROOT-SUM ")"
         MOVE 1 TO RETURN-CODE
     END-IF
     .

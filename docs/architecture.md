@@ -245,3 +245,14 @@ Screens:
 | `ledgerbol-export` | `src/ledgerbol-export.cob` | RFC-4180 CSV exporter (`accounts.csv`, `journal.csv`) |
 | `ledgerbol-verify` | `src/ledgerbol-verify.cob` | Genesis-to-tip chain and invariant replay verifier |
 | `ledgerbol-inquiry` | `src/ledgerbol-inquiry.cob` | 3270-style phosphor green/amber inquiry terminal (9 screens) |
+| `ledgerbol` | `src/ledgerbol.cob` | Safe front-door CLI (`status`, `receipt`, `explain`) |
+| `ledgerbol-mcp` | `src/ledgerbol-mcp.cob` | Local read-only MCP stdio server |
+| `ledgerbol-pq` | `src/ledgerbol-pq.cob` | Hash-based key generation, signing and verification |
+| `ledgerbol-prove` | `src/ledgerbol-prove.cob` | Merkle Sum Root and inclusion proofs |
+| `ledgerbol-reconcile` | `src/ledgerbol-reconcile.cob` | Offline two-ledger swap reconciler |
+| `ledgerbol-lab` | `src/ledgerbol-lab.cob` | Money-mechanics experiments |
+| `sha512`, `sha3-512` | `src/lib/sha512.cob`, `src/lib/sha3-512.cob` | FIPS 180-4 SHA-512 and FIPS 202 SHA3-512 subprograms |
+| `file-block` | `src/lib/file-block.cob` | 4,096-byte block reader with a proven final length, used by all three file hashes |
+| `pq-lms` | `src/lib/pq-lms.cob` | `L-LMS-SHA256` signature subprogram |
+| `merkle-sum` | `src/lib/merkle-sum.cob` | Signed-balance Merkle Sum Tree subprogram |
+| `snap-check` | `src/lib/snap-check.cob` | Evidence state of one committed generation, shared by the CLI, MCP server and cockpit |

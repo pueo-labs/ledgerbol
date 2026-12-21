@@ -13,7 +13,7 @@ Checked Dec 7, 2026 (PT) through the GitHub API and READMEs. Stars and dates are
 
 ## What is new here
 
-1. **Agents as the bank's customers, files as the only interface.** No API, no MCP server, no chat layer. Agents submit batches like a branch office in 1979.
+1. **Agents as the bank's customers, files as the only interface.** No posting API and no chat layer; the MCP server only reads. Agents submit batches like a branch office in 1979.
 2. **The nightly batch as the trust boundary.** Balances move only after every invariant is proven, and a failed proof writes nothing.
 3. **Correct rounding, documented and tested.** Integer quotient-and-remainder interest with no double rounding, largest-remainder splits, explicit rounding modes everywhere.
 4. **COBOL all the way down.** Product, auditor and tests in COBOL; no indexed-file library, no Python wrapper.
