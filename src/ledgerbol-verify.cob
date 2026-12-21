@@ -116,6 +116,13 @@ COPY "hold-rec.cpy".
 01  WS-MF-GEN-FILE            PIC X(4) VALUE SPACES.
 01  WS-MF-DATE-FILE           PIC X(8) VALUE SPACES.
 01  WS-MF-LINES               PIC 9(3) COMP-5 VALUE 0.
+01  WS-MF-BYTES               PIC 9(6) COMP-5 VALUE 0.
+01  WS-CTRL-KEEP              PIC X(160) VALUE SPACES.
+01  WS-CTRL-BAD               PIC 9 VALUE 0.
+01  WS-SNAP-DIR               PIC X(192) VALUE ".".
+01  WS-SNAP-STATE             PIC X(24) VALUE SPACES.
+01  WS-SNAP-REASON            PIC X(32) VALUE SPACES.
+01  WS-SNAP-SEAL              PIC X(64) VALUE SPACES.
 
 01  WS-MST-OP                 PIC X(1) VALUE "B".
 01  WS-MST-V2-SEEN            PIC 9 VALUE 0.
@@ -186,7 +193,25 @@ MAIN-PARA.
             MOVE 1 TO RETURN-CODE
             STOP RUN
     END-READ
+    MOVE CTRL-REC TO WS-CTRL-KEEP
+    IF WS-FSTAT NOT = "00"
+        OR CTRL-GEN-NUM IS NOT NUMERIC OR CTRL-BUS-DATE IS NOT NUMERIC
+        OR CTRL-ACCT-COUNT IS NOT NUMERIC OR CTRL-HOLD-COUNT IS NOT NUMERIC
+        OR CTRL-PEND-COUNT IS NOT NUMERIC OR CTRL-STATUS NOT = "OK"
+        MOVE 1 TO WS-CTRL-BAD
+    ELSE
+        READ CTRL-FILE
+            AT END CONTINUE
+            NOT AT END MOVE 1 TO WS-CTRL-BAD
+        END-READ
+    END-IF
     CLOSE CTRL-FILE
+    IF WS-CTRL-BAD = 1
+        DISPLAY "VERIFY FAIL: Malformed master/control.dat"
+        MOVE 1 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    MOVE WS-CTRL-KEEP TO CTRL-REC
 
     MOVE CTRL-GEN-NUM     TO WS-TIP-GEN
     MOVE CTRL-MASTER-HASH TO WS-TIP-MAST-HASH
@@ -220,6 +245,18 @@ MAIN-PARA.
             END-IF
         END-IF
     END-PERFORM
+
+    *> The newest generation must also pass the evidence check used by status,
+    *> which covers the counts and date in control.dat. Ledgers from before
+    *> manifests have nothing to check here.
+    CALL "SNAP-CHECK" USING WS-SNAP-DIR WS-SNAP-STATE WS-SNAP-REASON
+                            WS-SNAP-SEAL WS-CTRL-KEEP
+    IF WS-SNAP-STATE NOT = "VERIFIED-MANIFEST"
+        AND (WS-SNAP-STATE NOT = "UNVERIFIED-NO-MANIFEST" OR WS-MANIF-SEEN = 1)
+        DISPLAY "VERIFY FAIL [tip]: " FUNCTION TRIM(WS-SNAP-STATE)
+                " (" FUNCTION TRIM(WS-SNAP-REASON) ")"
+        ADD 1 TO WS-FAILS
+    END-IF
 
     IF WS-CHK-MODE = "R" AND WS-CHK-MATCHED = 0
         DISPLAY "VERIFY FAIL: External checkpoint g" WS-CHK-GEN " was not anchored"
@@ -677,12 +714,13 @@ VERIFY-GEN-MANIFEST.
                    WS-MF-H-REJ WS-MF-H-HTLC WS-MF-H-MERK WS-MF-H-PQ
                    WS-MF-H-RPL WS-MF-H-SUM WS-MF-PARENT WS-MF-CHAIN
                    WS-MF-SEAL-FILE WS-MF-GEN-FILE WS-MF-DATE-FILE
-    MOVE 0 TO WS-EOF WS-MF-LINES WS-MF-VER-OK WS-MF-LEDGER-OK
+    MOVE 0 TO WS-EOF WS-MF-LINES WS-MF-BYTES WS-MF-VER-OK WS-MF-LEDGER-OK
     PERFORM UNTIL WS-EOF = 1
         READ MANIF-FILE
             AT END MOVE 1 TO WS-EOF
             NOT AT END
                 ADD 1 TO WS-MF-LINES
+                ADD FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-MF-BYTES
                 EVALUATE TRUE
                     WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-VER|1"
                         MOVE 1 TO WS-MF-VER-OK
@@ -729,7 +767,9 @@ VERIFY-GEN-MANIFEST.
     END-PERFORM
     CLOSE MANIF-FILE
 
+    *> Every value has a fixed width, so one stray byte anywhere changes the total
     IF WS-MF-LINES NOT = 17
+        OR WS-MF-BYTES NOT = 1067
         OR WS-MF-VER-OK = 0
         OR WS-MF-LEDGER-OK = 0
         OR WS-MF-GEN-FILE NOT = WS-GEN-STR

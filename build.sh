@@ -1805,6 +1805,70 @@ PYEOF
     rm -rf "$work"
 }
 
+run_recovery_tests() {
+    echo "=== Running interrupted-close recovery decisions (#19) ==="
+    local work rc d
+    work="$(mktemp -d /tmp/ledgerbol-recover.XXXXXX)"
+    mkdir -p "$work/base/inbox" "$work/base/master" "$work/base/schedules" "$work/base/reports/advice"
+    (
+        cd "$work/base"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        printf '%-12s|01|%064d\n' RESEARCHER 1 > schedules/pq-keys.dat
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+        cp master/control.dat ../new.ctl
+        "$ROOT_DIR/bin/ledgerbol-recover" | grep -q "nothing to do"
+        rc=0; "$ROOT_DIR/bin/ledgerbol-recover" --force >/dev/null 2>&1 || rc=$?
+        [ "$rc" -eq 2 ] || { echo "FAIL: unknown option returned $rc, expected 2"; exit 1; }
+    )
+    # Usage: expect_recovery <case> <rc> <text> ; the case directory is prepared first
+    expect_recovery() {
+        rc=0; (cd "$work/$1" && "$ROOT_DIR/bin/ledgerbol-recover" --writer-stopped) > "$work/$1.out" 2>&1 || rc=$?
+        if [ "$rc" -ne "$2" ] || ! grep -q "$3" "$work/$1.out"; then
+            echo "FAIL: recovery of $1 returned $rc, expected $2 and '$3'"; cat "$work/$1.out"; exit 1
+        fi
+        if [ "$2" -eq 0 ]; then
+            (cd "$work/$1" && "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null && grep -q '^FREE|' master/batch.lock && [ ! -e master/control.next ])
+        else
+            grep -q '^LOCKED|' "$work/$1/master/batch.lock" || { echo "FAIL: $1 released the lock after a refusal"; exit 1; }
+        fi
+        echo "PASS: recovery of $1: $3"
+    }
+    for d in torn unchecked damaged gone stale-key no-lock broken; do
+        cp -r "$work/base" "$work/$d"
+        echo "LOCKED|START=2026120300000000|WRITER=LEDGERBOL-BATCH" > "$work/$d/master/batch.lock"
+        cp "$work/new.ctl" "$work/$d/master/control.next"
+    done
+    : > "$work/torn/master/control.dat"
+    : > "$work/unchecked/master/control.dat"
+    printf '0009' | dd of="$work/damaged/master/control.dat" conv=notrunc 2>/dev/null
+    printf 'X' | dd of="$work/damaged/master/control.dat" bs=1 seek=2 conv=notrunc 2>/dev/null
+    rm "$work/gone/master/control.dat"
+    printf '%-12s|01|%064d\n' RESEARCHER 9 > "$work/stale-key/schedules/pq-keys.dat"
+    cp "$work/stale-key/schedules/pq-keys.dat" "$work/no-lock/schedules/pq-keys.dat"
+    rm "$work/no-lock/master/batch.lock"
+    : > "$work/broken/master/control.dat"
+    echo x >> "$work/broken/master/journal.g0002"
+
+    rc=0; (cd "$work/unchecked" && "$ROOT_DIR/bin/ledgerbol-recover" >/dev/null 2>&1) || rc=$?
+    if [ "$rc" -ne 3 ] || [ -s "$work/unchecked/master/control.dat" ]; then
+        echo "FAIL: recovery without --writer-stopped changed the ledger or returned $rc"; exit 1
+    fi
+    echo "PASS: without --writer-stopped recovery only reports"
+    rc=0; (cd "$work/no-lock" && "$ROOT_DIR/bin/ledgerbol-batch" 20261204 >/dev/null 2>&1) || rc=$?
+    [ "$rc" -eq 3 ] || { echo "FAIL: a close started over an unfinished commit (rc=$rc)"; exit 1; }
+
+    expect_recovery torn 0 "ROLL-FORWARD"
+    cmp "$work/torn/master/control.dat" "$work/new.ctl"
+    expect_recovery stale-key 0 "pq-keys.dat restored"
+    expect_recovery no-lock 0 "pq-keys.dat restored"
+    cmp "$work/no-lock/schedules/pq-keys.dat" "$work/base/schedules/pq-keys.dat"
+    expect_recovery damaged 1 "missing or damaged"
+    expect_recovery gone 1 "missing or damaged"
+    expect_recovery broken 1 "DIGEST_MISMATCH_JOURNAL"
+    rm -rf "$work"
+}
+
 run_wave22_tests() {
     if [ ! -x bin/test-bench-oracle ] || [ ! -x bin/ledgerbol-gen ]; then
         return 0
@@ -1842,6 +1906,7 @@ run_tests() {
     run_wave18_tests
     run_wave21_tests
     run_evidence_hardening_tests
+    run_recovery_tests
     run_wave22_tests
     run_wave19_tests
     run_wave20_tests
@@ -1864,6 +1929,11 @@ elif [ "${1:-}" = "bench" ]; then
     shift
     run_benchmarks "$@"
     echo "=== BENCHMARKS COMPLETE ==="
+elif [ "${1:-}" = "faults" ]; then
+    shift
+    run_recovery_tests
+    bash tools/faults.sh "$@"
+    echo "=== FAULT SIMULATION COMPLETE ==="
 elif [ "${1:-}" = "test-v3" ]; then
     run_v3_pq_htlc_tests
     echo "=== V3 CHECKS PASSED ==="

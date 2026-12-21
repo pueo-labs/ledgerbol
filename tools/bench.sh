@@ -67,7 +67,7 @@ seals() { # <dir> <gen4>: digest of everything one close commits
 environment() {
     echo "HOST: $(uname -srm) cpu=$(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -n1) cores=$(nproc)"
     echo "TOOL: $(cobc --version 2>/dev/null | head -n1) rev=$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)$(git -C "$ROOT_DIR" diff --quiet HEAD 2>/dev/null || echo +dirty)"
-    echo "FS:   $(df -T "$WORK" | awk 'NR==2 {print $2}') at $WORK (page cache warm; no fsync or cache drop is performed)"
+    echo "FS:   $(df -T "$WORK" | awk 'NR==2 {print $2}') at $WORK (page cache warm; each close syncs its files; no cache drop is performed)"
     echo "TIME: wall via EPOCHREALTIME (1 ms, not monotonic); phases via COBOL CURRENT-DATE (10 ms steps)"
     local busy; busy="$(busy_pct)"
     echo "LOAD: ${busy}% of host CPU was already busy before the run (2 s sample of /proc/stat)"
@@ -212,7 +212,7 @@ restart_check() { # <template> <reference-seal> <label>
         "$BIN/ledgerbol-verify" >/dev/null   # g0000 is still the good tip
         rc=0; "$BIN/ledgerbol-batch" 20261202 >/dev/null 2>&1 || rc=$?
         if [ "$rc" -ne 3 ]; then echo "FAIL: restart over a held lock returned $rc, expected 3"; exit 1; fi
-        rm master/batch.lock                 # the documented operator step
+        "$BIN/ledgerbol-recover" --writer-stopped >/dev/null
         "$BIN/ledgerbol-batch" 20261202 >/dev/null
         "$BIN/ledgerbol-verify" >/dev/null
     )
