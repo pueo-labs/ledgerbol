@@ -14,7 +14,8 @@ PROGRAM-ID. LEDGERBOL-BATCH.
 ENVIRONMENT DIVISION.
 CONFIGURATION SECTION.
 SPECIAL-NAMES.
-    CLASS TEXT-ONLY IS X"20" THRU X"FF".
+    CLASS TEXT-ONLY IS X"20" THRU X"FF"
+    CLASS PLAIN-ASCII IS X"20" THRU X"7E".
 INPUT-OUTPUT SECTION.
 FILE-CONTROL.
     SELECT CTRL-FILE ASSIGN TO "master/control.dat"
@@ -1392,19 +1393,29 @@ NEXT-CONFIG-LINE.
     END-IF
     .
 
-*> An agent name that differs from a known one only in upper and lower case, or has
-*> a control character, is a mistake. An unknown one may belong to an account that
-*> is opened later, so it is only pointed out.
+*> The name of an agent or of a quorum signer. One that differs from a known one only
+*> in upper and lower case, or has a character that cannot be seen, is a mistake. An
+*> unknown one may belong to an account that is opened later, so it is only pointed out.
 CHECK-CONFIG-AGENT.
-    IF WS-CFG-NAME IS NOT TEXT-ONLY
-        PERFORM REFUSE-CONFIG-ROW
-        EXIT PARAGRAPH
-    END-IF
     MOVE 0 TO WS-CFG-KNOWN
     PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-AGENT-CNT OR WS-CFG-KNOWN = 1
         IF FUNCTION TRIM(WAGT-ID(WS-J)) = FUNCTION TRIM(WS-CFG-NAME) MOVE 1 TO WS-CFG-KNOWN END-IF
     END-PERFORM
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-QRM-CNT OR WS-CFG-KNOWN = 1
+        IF FUNCTION TRIM(WQM-SIGNER(WS-J)) = FUNCTION TRIM(WS-CFG-NAME) MOVE 1 TO WS-CFG-KNOWN END-IF
+    END-PERFORM
     IF WS-CFG-KNOWN = 1 EXIT PARAGRAPH END-IF
+    IF WS-CFG-NAME IS NOT PLAIN-ASCII
+        PERFORM REFUSE-CONFIG-ROW
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-QRM-CNT
+        IF FUNCTION UPPER-CASE(FUNCTION TRIM(WQM-SIGNER(WS-J)))
+            = FUNCTION UPPER-CASE(FUNCTION TRIM(WS-CFG-NAME))
+            PERFORM REFUSE-CONFIG-ROW
+            EXIT PARAGRAPH
+        END-IF
+    END-PERFORM
     PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-AGENT-CNT
         IF FUNCTION UPPER-CASE(FUNCTION TRIM(WAGT-ID(WS-J)))
             = FUNCTION UPPER-CASE(FUNCTION TRIM(WS-CFG-NAME))
@@ -1413,7 +1424,7 @@ CHECK-CONFIG-AGENT.
         END-IF
     END-PERFORM
     DISPLAY "BATCH NOTE: line " WS-CFG-LINES " of " FUNCTION TRIM(WS-OUT-NAME) " names "
-            FUNCTION TRIM(WS-CFG-NAME) ", and no account has this agent" UPON SYSERR
+            FUNCTION TRIM(WS-CFG-NAME) ", which is no agent of an account and no quorum signer" UPON SYSERR
     .
 
 *> Only a file that does not exist may be left out
@@ -4225,7 +4236,7 @@ LOAD-PQ-AND-HTLC.
                                 OR FD-QRM-REC(19:1) NOT = "|" OR FD-QRM-REC(22:1) NOT = "|"
                                 OR FD-QRM-REC(20:2) IS NOT NUMERIC
                                 OR FD-QRM-REC(20:2) < "01" OR FD-QRM-REC(20:2) > "10"
-                                OR FD-QRM-REC(7:12) IS NOT TEXT-ONLY
+                                OR FD-QRM-REC(7:12) IS NOT PLAIN-ASCII
                                 PERFORM REFUSE-CONFIG-ROW
                                 EXIT PERFORM
                             END-IF

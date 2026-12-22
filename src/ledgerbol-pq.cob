@@ -375,16 +375,7 @@ DO-CLI-KEYGEN-SAFE.
         EXIT PARAGRAPH
     END-IF
 
-    IF WS-STD = 1 PERFORM WRITE-LEAVES END-IF
-    MOVE WS-PUB-ROOT TO WS-STATE-ROOT
-    MOVE 0 TO WS-NEXT-LEAF WS-STATE-VER
-    PERFORM STORE-NEXT-LEAF
-    IF WS-STATE-OK = 0
-        DISPLAY "PQ-KEYGEN-SAFE FAIL: Cannot write state file" UPON SYSERR
-        MOVE 4 TO RETURN-CODE
-        EXIT PARAGRAPH
-    END-IF
-
+    *> The state comes last. If both paths name one file, it exists by then.
     OPEN OUTPUT PUB-FILE
     MOVE SPACES TO PUB-REC
     STRING "PQ-PUB|" WS-HEIGHT-D "|" WS-PUB-ROOT DELIMITED BY SIZE INTO PUB-REC
@@ -400,6 +391,16 @@ DO-CLI-KEYGEN-SAFE.
         MOVE 4 TO RETURN-CODE
         EXIT PARAGRAPH
     END-IF
+    IF WS-STD = 1 PERFORM WRITE-LEAVES END-IF
+    MOVE WS-PUB-ROOT TO WS-STATE-ROOT
+    MOVE 0 TO WS-NEXT-LEAF WS-STATE-VER
+    PERFORM STORE-NEXT-LEAF
+    IF WS-STATE-OK = 0
+        DISPLAY "PQ-KEYGEN-SAFE FAIL: cannot write a new state file " FUNCTION TRIM(WS-STATE-PATH) UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+
     DISPLAY "PQ-KEYGEN-SAFE OK: height=" WS-HEIGHT-D " root=" WS-PUB-ROOT
             " algorithm=" FUNCTION TRIM(WS-ALGO)
     MOVE 0 TO RETURN-CODE
@@ -425,14 +426,13 @@ CHECK-PUB-TARGET.
 
 CHECK-SIG-TARGET.
     MOVE 1 TO WS-ENDED
+    *> A device holds nothing to lose, and reading from a pipe would wait forever
+    IF WS-SIG-PATH(1:5) = "/dev/" EXIT PARAGRAPH END-IF
     OPEN INPUT SIG-FILE
     IF WS-FSTAT = "00"
         MOVE SPACES TO SIG-REC
         READ SIG-FILE END-READ
-        *> A device such as /dev/full gives zero bytes, and holds nothing to lose
-        IF WS-FSTAT NOT = "10" AND SIG-REC(1:4) NOT = "SIG-" AND SIG-REC(1:4) NOT = LOW-VALUES
-            MOVE 0 TO WS-ENDED
-        END-IF
+        IF WS-FSTAT NOT = "10" AND SIG-REC(1:4) NOT = "SIG-" MOVE 0 TO WS-ENDED END-IF
         CLOSE SIG-FILE
     END-IF
     IF WS-ENDED = 0
@@ -539,7 +539,9 @@ TAKE-STATE-LINE.
     END-IF
     *> The oldest state files do not name the key. The first signature adds it.
     IF WS-STATE-ROOT = SPACES AND STATE-REC(27:10) = WS-STATE-KEY(1:10)
-        AND STATE-REC(37:6) = "|ROOT|"
+        AND STATE-REC(37:6) = "|ROOT|" AND WS-FSTAT = "00"
+        AND STATE-REC(1:22) = "PQ-STATE-V2|NEXT-LEAF|" AND STATE-REC(23:4) IS NUMERIC
+        AND STATE-REC(108:21) = WS-ALGO AND STATE-REC(129:) = "|END"
         MOVE STATE-REC(27:80) TO WS-STATE-KEY
         MOVE STATE-REC(43:64) TO WS-STATE-ROOT
     END-IF
@@ -568,7 +570,11 @@ STORE-NEXT-LEAF.
         IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
     END-IF
     OPEN EXTEND STATE-FILE
-    IF WS-FSTAT = "05" AND WS-STATE-VER = 0 MOVE "00" TO WS-FSTAT END-IF
+    IF WS-STATE-VER = 0
+        *> A new key needs a new file, also if it appeared a moment ago
+        IF WS-FSTAT = "00" CLOSE STATE-FILE MOVE "99" TO WS-FSTAT END-IF
+        IF WS-FSTAT = "05" MOVE "00" TO WS-FSTAT END-IF
+    END-IF
     IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
     IF WS-STATE-VER > 0
         *> Ends a line that a crash cut off

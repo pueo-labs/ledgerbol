@@ -2411,6 +2411,11 @@ IN
             refused 1 "$PQ" KEYGEN-SAFE s2 knew 05 "$i"; cmp keep "$i"
         done
         [ ! -e knew ] || { echo "FAIL: a key was made without its public file"; exit 1; }
+        # Both paths name one new file
+        refused 4 "$PQ" KEYGEN-SAFE s2 ksame 05 ./ksame
+        rm ksame; "$PQ" KEYGEN-SAFE s2 ksame 05 psame >/dev/null
+        # A pipe is written, not read first
+        timeout 20 "$PQ" SIGN-SAFE s2 ksame 05 AGENT L P 20261231 a.txn /dev/stdout | grep -q '^SIG-END' || { echo "FAIL: no signature through a pipe"; exit 1; }
         d="$(printf 'x%.0s' $(seq 1 235))"
         cp a.txn "$d"
         sign s1 k1 AGENT "$d" long.sig >/dev/null; "$PQ" VERIFY "$root" a.txn long.sig >/dev/null
@@ -2433,6 +2438,13 @@ IN
         done
         ! grep -q 'PQ-STATE-V1' k2 || { echo "FAIL: v5.2.0 could still sign with this state file"; exit 1; }
         refused 3 "$PQ" SIGN-SAFE s2 k2 02 AGENT L P 20261231 a.txn old.sig
+        # The oldest ones have no ROOT. A line that a crash cut off must not name the key.
+        for i in 30 43 60 105 120; do
+            printf 'PQ-STATE-V1|NEXT-LEAF|0000|HEIGHT|02\n' > kr
+            printf 'PQ-STATE-V2|NEXT-LEAF|0001|HEIGHT|02|ROOT|%s|L-LMS-SHA256-RESEARCH|END' "$(cut -d'|' -f3 p2)" | head -c "$i" >> kr
+            for d in 1 2; do "$PQ" SIGN-SAFE s2 kr 02 AGENT L P 20261231 a.txn "old$d.sig" >/dev/null || { echo "FAIL: a line cut at $i disables an old key"; exit 1; }; done
+            [ "$(leaf_of old1.sig)" -lt "$(leaf_of old2.sig)" ] || { echo "FAIL: leaves of a key without ROOT"; exit 1; }
+        done
         echo "PASS: signers at the same time, and a state file of version 1"
 
         # The state is synced before the signature file is opened
@@ -2642,6 +2654,9 @@ quorum Q-HDR|02|02\nQ-KEY|OP1         |01|$z\nQ-KEY|OP2         |01|$z\n
 quorum Q-HDR|01|01\nQ-KEY|OP1\t        |01|$z\n
 revoked REV-AGENT|RESEARCHER\t\n
 revoked REV-AGENT|researcher\n
+revoked REV-AGENT|RESEARCHER\302\240\n
+revoked REV-AGENT|RESEARCHER\177\n
+quorum Q-HDR|01|01\nQ-KEY|OP1\302\240       |01|$z\n
 revoked REV-AGENT|RESEARCHER$(printf '%140s' '')X\n
 pq-keys RESEARCHER\t |01|$z\n
 pq-keys Researcher  |01|$z\n
@@ -2651,10 +2666,15 @@ IN
     printf '# comment\n\nPOLICY|STRICT\nREQUIRE-V2|N\n' > "$work/ok/schedules/pq-policy.dat"
     # The first comment is longer than one record, and its second part looks like a row
     printf '#%126s REV-AGENT|CODER%200s\n# comment\n\nREV-AGENT|SOMEBODY\n' '' x > "$work/ok/schedules/revoked.dat"
+    # A revoked operator is no agent of an account, but a known name
+    printf 'REV-AGENT|OP1\n' >> "$work/ok/schedules/revoked.dat"
     printf '#%300s\nQ-HDR|01|01\nQ-KEY|OP1         |01|%s\n' x "$z" > "$work/ok/schedules/quorum.dat"
     (cd "$work/ok" && "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >../out.log 2>&1) || { echo "FAIL: comments in schedules stop the close"; cat "$work/out.log"; exit 1; }
-    grep -q 'BATCH NOTE: line .*4 of schedules/revoked.dat names SOMEBODY' "$work/out.log" && ! grep -q 'names CODER' "$work/out.log" \
+    grep -q 'BATCH NOTE: line .*4 of schedules/revoked.dat names SOMEBODY' "$work/out.log" && ! grep -q 'names \(CODER\|OP1\)' "$work/out.log" \
         || { echo "FAIL: no note about a revoked agent that nobody knows"; cat "$work/out.log"; exit 1; }
+    printf 'REV-AGENT|op1\n' > "$work/ok/schedules/revoked.dat"
+    rc=0; (cd "$work/ok" && "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >../out.log 2>&1) || rc=$?
+    [ "$rc" -eq 2 ] || { echo "FAIL: a revoked operator in lower case is ignored (rc=$rc)"; cat "$work/out.log"; exit 1; }
     rm -rf "$work/ok"
     echo "PASS: $n mistakes in quorum, policy, revocation and key files stop the close"
 
