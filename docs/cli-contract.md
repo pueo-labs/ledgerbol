@@ -17,7 +17,29 @@ All ledgerbol CLI programs are 100% pure ISO COBOL, parse arguments via `ARGUMEN
 - `bin/ledgerbol status [--workspace <dir>] [--json]`: read-only close cockpit summary (`evidenceState`, `trialBalance`, counts, `chainSeal`, `merkleSumRoot`, `manifestSeal`).
 - `bin/ledgerbol receipt [--workspace <dir>] [--out <file>] [--json]`: writes a reproducible shift handoff receipt (exact decimal strings, schema `ledgerbol.receipt.v1`).
 - `bin/ledgerbol explain <code>`: plain-English explanation and next operator action for every reason code the close can write (`E001`-`E047`, `H001`).
+- `bin/ledgerbol pending [--workspace <dir>]`: every item awaiting approval with all its fields, the payer's balance now and after, the digest, and a line for `ledgerbol-inbox BUILD` that approves exactly that item.
+- `bin/ledgerbol lookup --agent <id> --seq <file-number> --ref <ref> [--workspace <dir>] [--json]`: what became of one payment. See below.
 - `--json` mode emits exactly one valid JSON value on `stdout` with zero banners or color escape codes.
+
+## What became of a payment (`ledgerbol lookup`)
+
+The first line is the answer, the generation it is based on, and the reason code if there is one:
+
+| Answer | Meaning |
+|---|---|
+| `POSTED` | In the journal of that generation |
+| `HELD` | Waiting for a person |
+| `REFUSED` | Not posted: the item or its whole file was refused, or a held item was denied or expired. The note says which |
+| `SKIPPED` | The file number was not above the last processed one, and this file was never processed |
+| `NOT-SEEN` | No trace of it in any generation up to the current one. A file still in the inbox is not seen yet |
+| `UNKNOWN` | The evidence does not allow an answer. Exit `1` |
+
+- The file number is part of the question, because the same reference can be used in two files.
+- The current generation must be `VERIFIED-MANIFEST`. Otherwise there is no answer, only `WITHHELD` and exit `1`. Each older file that is used must match its own manifest, or the answer is `UNKNOWN`. A generation whose manifest was replaced too is found only by `ledgerbol-verify`.
+- `UNKNOWN` is also the answer for a file processed before v5.2.0, and for an operator action without a journal or reject row, such as `FRZ` or `REJ`.
+- A file refused because of its header (`E001`, `E002`) leaves no usable number. It is `NOT-SEEN`, and nothing in it posted.
+- If one file uses a reference more than once and one of them posted, the answer is `POSTED` with a note.
+- `ledgerbol.lookup.v1` has the fields `answer`, `generation`, `checkedUpTo`, `reasonCode` and `note`.
 
 ## Recovery (`bin/ledgerbol-recover`)
 - `bin/ledgerbol-recover`: reports what an interrupted close left behind and changes nothing. Exit `0` when there is nothing to do, `3` when recovery is needed.
@@ -48,6 +70,7 @@ A genuine zero is shown as `0`. A value that could not be read is `null` in JSON
 
 ## Close-and-Reconcile 3270 Workbench (`bin/ledgerbol-inquiry`)
 - **Close Cockpit (`M`) & Exception Cockpit (`X`):** displays generation, business date, evidence state, explicit `SYNTHETIC-ONLY READ-ONLY SNAPSHOT` indicator, and plain-English explanations before raw reject codes.
+- **Review for approval (`V`):** one held item per page with every field its digest covers, the payer's balance now and after, and the digest. Nothing is shown unless the snapshot is `VERIFIED-MANIFEST`. The cockpit only reads: approving is done with a line in the operator file.
 - **Plain Shift Receipt (`Y`):** exports zero-ANSI plain text to `reports/shift-receipt.gNNNN.txt`.
 - **Three Palettes (`C` / `F2`):** cycles Phosphor Green (`G`), Amber (`A`), and Monochrome High-Contrast (`B`) with zero color-only meaning.
 
@@ -60,6 +83,8 @@ A genuine zero is shown as `0`. A value that could not be read is `null` in JSON
 ./bin/ledgerbol status --workspace ./bank --json                    # read-only close cockpit summary in strict JSON
 ./bin/ledgerbol receipt --workspace ./bank --out receipt.json --json
 ./bin/ledgerbol explain E044                                        # plain-English reason code lookup
+./bin/ledgerbol pending --workspace ./bank                          # items awaiting approval, with digests
+./bin/ledgerbol lookup --agent CODER --seq 4 --ref PAY-17           # what became of one payment
 ./bin/ledgerbol-init 20261201                                       # initialize genesis master.g0000 and schedules
 ./bin/ledgerbol-pq KEYGEN-SAFE seed.txt key.state 02 agent.pub      # durable file-backed PQ keygen (no argv secrets)
 ./bin/ledgerbol-inbox BUILD a.pipe inbox/RESEARCHER.txn             # package 128-byte inbox with control totals

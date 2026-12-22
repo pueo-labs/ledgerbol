@@ -120,6 +120,9 @@ COPY "jrn-rec.cpy".
 01  PD-N                      PIC 9(4) COMP-5 VALUE 0.
 01  PD-TBL.
     05 PD-ID                  PIC X(12) OCCURS 500 TIMES.
+    05 PD-ROW                 PIC X(128) OCCURS 500 TIMES.
+01  WS-PEND-HEX               PIC X(64) VALUE SPACES.
+01  WS-PEND-ERR               PIC 9 VALUE 0.
 01  RV-N                      PIC 9(4) COMP-5 VALUE 0.
 01  RV-TBL.
     05 RV-REF                 PIC X(12) OCCURS 500 TIMES.
@@ -375,6 +378,7 @@ LOAD-TARGETS.
             IF PEND-STATUS = "P" AND PEND-ID(1:1) NOT = "E" AND PD-N < 40
                 ADD 1 TO PD-N
                 MOVE PEND-ID TO PD-ID(PD-N)
+                MOVE PEND-REC TO PD-ROW(PD-N)
             END-IF
         END-IF
     END-PERFORM
@@ -751,9 +755,19 @@ OPERATOR-APPROVALS.
             MOVE "APR" TO WS-TXN
             IF WS-R = 1
                 MOVE "REJ" TO WS-TXN
+            ELSE
+                *> First an approval without a digest or with a wrong one: E034
+                PERFORM START-DTL
+                MOVE PD-ID(WS-K) TO DTL-TXN-REF
+                IF FUNCTION MOD(WS-K, 2) = 1 MOVE ALL "0" TO DTL-MEMO(1:64) END-IF
+                PERFORM ADD-DTL
             END-IF
             PERFORM START-DTL
             MOVE PD-ID(WS-K) TO DTL-TXN-REF
+            IF WS-R NOT = 1
+                CALL "PEND-DIGEST" USING PD-ROW(WS-K) WS-PEND-HEX WS-PEND-ERR
+                MOVE WS-PEND-HEX TO DTL-MEMO
+            END-IF
             PERFORM ADD-DTL
             *> A decided item cannot be decided again: E030
             IF WS-K = 1 AND WS-R = 1

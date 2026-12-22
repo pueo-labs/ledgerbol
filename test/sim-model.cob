@@ -1215,6 +1215,12 @@ DO-APR.
         MOVE "E030" TO WS-CODE
         EXIT PARAGRAPH
     END-IF
+    *> The model has no hash. The generator sends a wrong digest only as zeros
+    *> or blanks, and any other must be the right one.
+    IF DTL-MEMO = SPACES OR DTL-MEMO(1:64) = ALL "0"
+        MOVE "E034" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
     MOVE PD-DR(WS-HX) TO WS-FA-ID
     PERFORM FIND-ACCT
     MOVE WS-FA-IX TO WS-DR-IX

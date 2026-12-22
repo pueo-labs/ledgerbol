@@ -12,6 +12,8 @@ PROGRAM-ID. LEDGERBOL.
 *>   ledgerbol status  [--workspace <dir>] [--json]
 *>   ledgerbol receipt [--workspace <dir>] [--out <file>] [--json]
 *>   ledgerbol explain <reason-code>
+*>   ledgerbol pending [--workspace <dir>]
+*>   ledgerbol lookup  --agent <id> --seq <n> --ref <ref> [--workspace <dir>] [--json]
 
 ENVIRONMENT DIVISION.
 INPUT-OUTPUT SECTION.
@@ -26,6 +28,9 @@ FILE-CONTROL.
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
     SELECT MERK-FILE ASSIGN TO WS-MERK-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT PEND-FILE ASSIGN TO WS-PEND-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
     SELECT OUT-FILE ASSIGN TO WS-OUT-PATH
@@ -46,10 +51,38 @@ COPY "summary-rec.cpy".
 FD  MERK-FILE.
 01  FD-MERK-REC               PIC X(160).
 
+FD  PEND-FILE.
+01  FD-PEND-REC               PIC X(128).
+
 FD  OUT-FILE.
 01  FD-OUT-REC                PIC X(1024).
 
 WORKING-STORAGE SECTION.
+COPY "pend-rec.cpy".
+01  WS-PEND-PATH              PIC X(256) VALUE SPACES.
+01  WS-PEND-SHOWN             PIC 9(4) COMP-5 VALUE 0.
+01  WS-PEND-HEX               PIC X(64) VALUE SPACES.
+01  WS-PEND-ERR               PIC 9 VALUE 0.
+01  WS-SAFE-TEXT              PIC X(56) VALUE SPACES.
+01  WS-SAFE-I                 PIC 9(4) COMP-5 VALUE 0.
+01  WS-UNSAFE                 PIC 9 VALUE 0.
+01  WS-BARS                   PIC 9(4) COMP-5 VALUE 0.
+01  WS-MNY-BAL                PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-MNY-ED                 PIC Z,ZZZ,ZZZ,ZZZ,ZZ9.99.
+01  WS-MNY-PLAIN              PIC Z(12)9.99.
+01  WS-BAL-TEXT               PIC X(32) VALUE SPACES.
+01  WS-BAL-NOW                PIC X(32) VALUE SPACES.
+01  WS-BAL-AFTER              PIC X(32) VALUE SPACES.
+01  WS-OVER-LIMIT             PIC 9 VALUE 0.
+01  WS-MAST-EOF               PIC 9 VALUE 0.
+01  WS-LU-AGENT               PIC X(12) VALUE SPACES.
+01  WS-LU-REF                 PIC X(12) VALUE SPACES.
+01  WS-LU-SEQ                 PIC 9(6) VALUE 0.
+01  WS-LU-TIP                 PIC 9(4) VALUE 0.
+01  WS-LU-ANSWER              PIC X(8) VALUE SPACES.
+01  WS-LU-GEN                 PIC 9(4) VALUE 0.
+01  WS-LU-CODE                PIC X(4) VALUE SPACES.
+01  WS-LU-NOTE                PIC X(100) VALUE SPACES.
 01  WS-ARGC                   PIC 9(4) COMP-5 VALUE 0.
 01  WS-ARG-I                  PIC 9(4) COMP-5 VALUE 0.
 01  WS-CMD                    PIC X(32) VALUE SPACES.
@@ -159,6 +192,26 @@ MAIN-PARA.
             PERFORM LOAD-SNAPSHOT
             PERFORM EMIT-RECEIPT
             STOP RUN
+        WHEN "PENDING"
+            PERFORM PARSE-SNAPSHOT-OPTIONS
+            IF WS-JSON-MODE = 1
+                DISPLAY "CLI USAGE ERROR: pending has no --json output" UPON SYSERR
+                MOVE 2 TO RETURN-CODE
+                STOP RUN
+            END-IF
+            PERFORM LOAD-SNAPSHOT
+            PERFORM EMIT-PENDING
+            STOP RUN
+        WHEN "LOOKUP"
+            PERFORM PARSE-SNAPSHOT-OPTIONS
+            IF WS-LU-AGENT = SPACES OR WS-LU-REF = SPACES OR WS-LU-SEQ = 0
+                DISPLAY "USAGE: ledgerbol lookup --agent <id> --seq <file-number> --ref <ref>" UPON SYSERR
+                MOVE 2 TO RETURN-CODE
+                STOP RUN
+            END-IF
+            PERFORM LOAD-SNAPSHOT
+            PERFORM EMIT-LOOKUP
+            STOP RUN
         WHEN OTHER
             DISPLAY "CLI USAGE ERROR: Unknown command '" FUNCTION TRIM(WS-CMD) "'"
                 UPON SYSERR
@@ -169,7 +222,7 @@ MAIN-PARA.
     STOP RUN.
 
 PRINT-HELP.
-    DISPLAY "ledgerbol 5.1.0 - 100% pure-COBOL post-quantum verifiable research ledger"
+    DISPLAY "ledgerbol 5.2.0 - 100% pure-COBOL post-quantum verifiable research ledger"
     DISPLAY "Synthetic units only. Read-only inspection never mutates authoritative state."
     DISPLAY " "
     DISPLAY "SAFE FRONT-DOOR COMMANDS:"
@@ -179,6 +232,9 @@ PRINT-HELP.
     DISPLAY "  ledgerbol receipt [--workspace <dir>] [--out <file>] [--json]"
     DISPLAY "                                               Emit reproducible shift receipt"
     DISPLAY "  ledgerbol explain <code>                     Plain-English reason code lookup"
+    DISPLAY "  ledgerbol pending [--workspace <dir>]        Every detail of each item awaiting approval"
+    DISPLAY "  ledgerbol lookup --agent <id> --seq <file-number> --ref <ref> [--workspace <dir>] [--json]"
+    DISPLAY "                                               What became of one payment"
     DISPLAY " "
     DISPLAY "CORE WORKFLOW BINARIES (explicit state transitions):"
     DISPLAY "  bin/ledgerbol-init [YYYYMMDD]                Initialize genesis g0000"
@@ -195,7 +251,7 @@ PRINT-HELP.
     .
 
 PRINT-VERSION.
-    DISPLAY "ledgerbol 5.1.0 (100% pure COBOL, GnuCOBOL 3.2, synthetic research units only)"
+    DISPLAY "ledgerbol 5.2.0 (100% pure COBOL, GnuCOBOL 3.2, synthetic research units only)"
     .
 
 PARSE-SNAPSHOT-OPTIONS.
@@ -211,6 +267,15 @@ PARSE-SNAPSHOT-OPTIONS.
             WHEN WS-EXPECT = "O"
                 MOVE FUNCTION TRIM(WS-ARG-VAL) TO WS-OUT-PATH
                 MOVE "N" TO WS-EXPECT
+            WHEN WS-EXPECT = "A" OR WS-EXPECT = "R" OR WS-EXPECT = "S"
+                PERFORM TAKE-LOOKUP-VALUE
+                MOVE "N" TO WS-EXPECT
+            WHEN WS-CMD = "LOOKUP" AND WS-ARG-UP = "--AGENT" AND WS-LU-AGENT = SPACES
+                MOVE "A" TO WS-EXPECT
+            WHEN WS-CMD = "LOOKUP" AND WS-ARG-UP = "--REF" AND WS-LU-REF = SPACES
+                MOVE "R" TO WS-EXPECT
+            WHEN WS-CMD = "LOOKUP" AND WS-ARG-UP = "--SEQ" AND WS-LU-SEQ = 0
+                MOVE "S" TO WS-EXPECT
             WHEN WS-ARG-UP = "--WORKSPACE"
                 IF WS-WS-SEEN = 1
                     DISPLAY "CLI USAGE ERROR: Duplicate --workspace option" UPON SYSERR
@@ -243,6 +308,29 @@ PARSE-SNAPSHOT-OPTIONS.
     END-PERFORM
     IF WS-EXPECT NOT = "N"
         DISPLAY "CLI USAGE ERROR: Missing value for option" UPON SYSERR
+        MOVE 2 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    .
+
+TAKE-LOOKUP-VALUE.
+    *> A value that would be cut short must not match something else
+    IF WS-EXPECT = "S"
+        IF FUNCTION TRIM(WS-ARG-VAL) IS NUMERIC AND WS-ARG-VAL(7:) = SPACES
+            MOVE FUNCTION NUMVAL(FUNCTION TRIM(WS-ARG-VAL)) TO WS-LU-SEQ
+        END-IF
+    ELSE
+        IF WS-ARG-VAL(13:) = SPACES
+            IF WS-EXPECT = "A"
+                MOVE WS-ARG-UP TO WS-LU-AGENT
+            ELSE
+                MOVE WS-ARG-VAL TO WS-LU-REF
+            END-IF
+        END-IF
+    END-IF
+    IF (WS-EXPECT = "S" AND WS-LU-SEQ = 0) OR (WS-EXPECT = "A" AND WS-LU-AGENT = SPACES)
+        OR (WS-EXPECT = "R" AND WS-LU-REF = SPACES)
+        DISPLAY "CLI USAGE ERROR: Invalid lookup value: " FUNCTION TRIM(WS-ARG-VAL) UPON SYSERR
         MOVE 2 TO RETURN-CODE
         STOP RUN
     END-IF
@@ -429,6 +517,163 @@ EMIT-STATUS.
     MOVE 0 TO RETURN-CODE
     .
 
+REQUIRE-EVIDENCE.
+    IF FUNCTION TRIM(WS-EVID-STATE) NOT = "VERIFIED-MANIFEST"
+        DISPLAY "WITHHELD: generation g" WS-GEN-STR " is not verified ("
+                FUNCTION TRIM(WS-EVID-STATE) ": " FUNCTION TRIM(WS-EVID-REASON) ")" UPON SYSERR
+        MOVE 1 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    .
+
+EMIT-LOOKUP.
+    PERFORM REQUIRE-EVIDENCE
+    MOVE WS-GEN-STR TO WS-LU-TIP
+    CALL "ITEM-LOOKUP" USING WS-WORKSPACE WS-LU-TIP WS-LU-AGENT WS-LU-SEQ WS-LU-REF
+        WS-LU-ANSWER WS-LU-GEN WS-LU-CODE WS-LU-NOTE
+    IF WS-JSON-MODE = 1
+        MOVE SPACES TO WS-JSON-BUF
+        STRING '{"schema":"ledgerbol.lookup.v1","syntheticOnly":true,"answer":"'
+               FUNCTION TRIM(WS-LU-ANSWER) '","generation":"g' WS-LU-GEN
+               '","checkedUpTo":"g' WS-LU-TIP '","reasonCode":"' FUNCTION TRIM(WS-LU-CODE)
+               '","note":"' FUNCTION TRIM(WS-LU-NOTE) '"}'
+            DELIMITED BY SIZE INTO WS-JSON-BUF
+        END-STRING
+        IF WS-LU-CODE = SPACES
+            MOVE FUNCTION SUBSTITUTE(WS-JSON-BUF, '"reasonCode":" "', '"reasonCode":""') TO WS-JSON-BUF
+        END-IF
+        IF WS-LU-NOTE = SPACES
+            MOVE FUNCTION SUBSTITUTE(WS-JSON-BUF, '"note":" "', '"note":""') TO WS-JSON-BUF
+        END-IF
+        DISPLAY FUNCTION TRIM(WS-JSON-BUF)
+    ELSE
+        DISPLAY FUNCTION TRIM(WS-LU-ANSWER) " g" WS-LU-GEN " " WS-LU-CODE
+        IF WS-LU-NOTE NOT = SPACES DISPLAY "  " FUNCTION TRIM(WS-LU-NOTE) END-IF
+        DISPLAY "  Checked up to g" WS-LU-TIP
+    END-IF
+    MOVE 0 TO RETURN-CODE
+    IF WS-LU-ANSWER = "UNKNOWN" MOVE 1 TO RETURN-CODE END-IF
+    .
+
+*> Everything an approver needs, and the line that approves exactly this
+EMIT-PENDING.
+    PERFORM REQUIRE-EVIDENCE
+    MOVE SPACES TO WS-PEND-PATH
+    STRING FUNCTION TRIM(WS-WORKSPACE) "/master/pending.g" WS-GEN-STR
+        DELIMITED BY SIZE INTO WS-PEND-PATH
+    OPEN INPUT PEND-FILE
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "SNAPSHOT ERROR: Cannot open " FUNCTION TRIM(WS-PEND-PATH) UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    DISPLAY "ITEMS AWAITING APPROVAL in g" WS-GEN-STR " (SYNTHETIC UNITS ONLY)"
+    MOVE 0 TO WS-EOF WS-PEND-SHOWN
+    PERFORM UNTIL WS-EOF = 1
+        READ PEND-FILE INTO PEND-REC
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF PEND-REC NOT = SPACES AND PEND-STATUS = "P"
+                    PERFORM SHOW-ONE-PENDING
+                END-IF
+        END-READ
+    END-PERFORM
+    CLOSE PEND-FILE
+    IF WS-PEND-SHOWN = 0 DISPLAY "  None" END-IF
+    MOVE 0 TO RETURN-CODE
+    .
+
+SHOW-ONE-PENDING.
+    ADD 1 TO WS-PEND-SHOWN
+    CALL "PEND-DIGEST" USING PEND-REC WS-PEND-HEX WS-PEND-ERR
+    IF WS-PEND-ERR NOT = 0
+        DISPLAY "SNAPSHOT ERROR: cannot compute an approval digest" UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    PERFORM FIND-PAYER
+    MOVE PEND-AMOUNT TO WS-MNY-ED
+    DISPLAY " "
+    MOVE 0 TO WS-UNSAFE WS-BARS
+    MOVE PEND-ID TO WS-SAFE-TEXT
+    PERFORM MAKE-SAFE
+    DISPLAY "  Reference : " FUNCTION TRIM(WS-SAFE-TEXT)
+    DISPLAY "  Agent     : " PEND-AGENT-ID
+    DISPLAY "  Pay from  : " PEND-DR-ACCT "   to: " PEND-CR-ACCT
+    DISPLAY "  Amount    : " FUNCTION TRIM(WS-MNY-ED)
+    DISPLAY "  Sent      : " PEND-CREATE-DATE "   expires: " PEND-EXPIRY-DATE
+    MOVE PEND-MEMO TO WS-SAFE-TEXT
+    PERFORM MAKE-SAFE
+    DISPLAY "  Memo      : " FUNCTION TRIM(WS-SAFE-TEXT)
+    IF WS-UNSAFE = 1
+        DISPLAY "  WARNING   : a character that cannot be shown safely appears as ?"
+    END-IF
+    DISPLAY "  Payer has : " FUNCTION TRIM(WS-BAL-NOW) "   after this: " FUNCTION TRIM(WS-BAL-AFTER)
+    IF WS-OVER-LIMIT = 1
+        DISPLAY "  WARNING   : over the credit limit, would be refused with E016 today"
+    END-IF
+    DISPLAY "  Digest    : " WS-PEND-HEX
+    *> A bar in the reference would split the line
+    INSPECT PEND-ID TALLYING WS-BARS FOR ALL "|"
+    IF WS-UNSAFE = 0 AND WS-BARS = 0
+        MOVE PEND-AMOUNT TO WS-MNY-PLAIN
+        DISPLAY "  To approve, add this line to the operator file:"
+        DISPLAY "  D|" FUNCTION TRIM(PEND-ID TRAILING) "|APR|" PEND-DR-ACCT "|" PEND-CR-ACCT "| |"
+                FUNCTION TRIM(WS-MNY-PLAIN) "|0|NONE|" WS-PEND-HEX
+    END-IF
+    .
+
+*> Printable ASCII only. Other bytes can hide or reorder what a terminal shows.
+MAKE-SAFE.
+    PERFORM VARYING WS-SAFE-I FROM 1 BY 1 UNTIL WS-SAFE-I > 56
+        IF WS-SAFE-TEXT(WS-SAFE-I:1) < " " OR WS-SAFE-TEXT(WS-SAFE-I:1) > "~"
+            MOVE "?" TO WS-SAFE-TEXT(WS-SAFE-I:1)
+            MOVE 1 TO WS-UNSAFE
+        END-IF
+    END-PERFORM
+    .
+
+FIND-PAYER.
+    MOVE "UNKNOWN" TO WS-BAL-NOW WS-BAL-AFTER
+    MOVE 0 TO WS-OVER-LIMIT WS-MAST-EOF
+    OPEN INPUT MAST-FILE
+    IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
+    PERFORM UNTIL WS-MAST-EOF = 1
+        READ MAST-FILE
+            AT END MOVE 1 TO WS-MAST-EOF
+            NOT AT END
+                IF MAST-ACCT-ID = PEND-DR-ACCT
+                    MOVE 1 TO WS-MAST-EOF
+                    MOVE MAST-BALANCE TO WS-MNY-BAL
+                    PERFORM FORMAT-BALANCE
+                    MOVE WS-BAL-TEXT TO WS-BAL-NOW
+                    ADD PEND-AMOUNT TO WS-MNY-BAL
+                        ON SIZE ERROR
+                            MOVE 1 TO WS-OVER-LIMIT
+                        NOT ON SIZE ERROR
+                            PERFORM FORMAT-BALANCE
+                            MOVE WS-BAL-TEXT TO WS-BAL-AFTER
+                            IF MAST-CLASS = 2 AND WS-MNY-BAL > MAST-CREDIT-LIMIT
+                                MOVE 1 TO WS-OVER-LIMIT
+                            END-IF
+                    END-ADD
+                END-IF
+        END-READ
+    END-PERFORM
+    CLOSE MAST-FILE
+    .
+
+*> A credit balance is money in the account, a debit balance is overdrawn
+FORMAT-BALANCE.
+    MOVE SPACES TO WS-BAL-TEXT
+    MOVE WS-MNY-BAL TO WS-MNY-ED
+    IF WS-MNY-BAL > 0
+        STRING FUNCTION TRIM(WS-MNY-ED) " OVERDRAWN" DELIMITED BY SIZE INTO WS-BAL-TEXT
+    ELSE
+        MOVE FUNCTION TRIM(WS-MNY-ED) TO WS-BAL-TEXT
+    END-IF
+    .
+
 EMIT-RECEIPT.
     PERFORM BUILD-JSON-PAYLOAD
     IF WS-OUT-PATH NOT = SPACES
@@ -558,6 +803,8 @@ DO-EXPLAIN.
             DISPLAY "E032: Account cannot be closed: system account, balance not 0.00, or open holds."
         WHEN "E033"
             DISPLAY "E033: Entry cannot be reversed: not in the previous generation, an escrow entry, or over 64 legs."
+        WHEN "E034"
+            DISPLAY "E034: Approval digest missing or for other details. Look at the item again (ledgerbol pending)."
         WHEN "E040"
             DISPLAY "E040: Missing or invalid post-quantum L-LMS-SHA256 signature or leaf-index mismatch."
         WHEN "E041"

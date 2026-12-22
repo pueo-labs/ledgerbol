@@ -106,10 +106,15 @@ An escrow hold (`HLD`) may optionally carry a 64-hex `HOLD-HASHLOCK` (`SHA256(pr
 
 When `schedules/quorum.dat` is present and active (`QUORUM-M > 0`), privileged operator actions (`APR`, `REJ`, `FRZ`, `UFR`, `OPN`, `LIM`, `CLS`, `REV`, `ROT`) in `inbox/OPERATOR.txn` MUST be accompanied by at least `M` valid, distinct `L-LMS-SHA256` signatures in `inbox/OPERATOR.sig` matching `N` registered operator public keys in `schedules/quorum.dat`. Fewer than `M` valid distinct signatures rejects the entire operator batch with `E041`.
 
+### 6.1 Approval digest
+
+An `APR` record MUST carry in `DTL-MEMO` the 64-digit hexadecimal SHA-256 of the open row in the previous generation's `pending.gNNNN` with the same `PEND-ID`, taken as raw bytes without trailing spaces and without the line end. For an item held earlier in the same close, the row is the one that close would write with status `P`. A record that names an open item with any other memo is refused with `E034` and changes nothing.
+
 ## 7. Conformance & Security Reason Codes (v3.0 Extensions)
 
 | Code | Scope | Meaning |
 |---|---|---|
+| `E034` | Record | Approval without the digest of the held item, or with the digest of other details |
 | `E040` | File | Missing or invalid post-quantum `L-LMS-SHA256` signature for registered PQ key |
 | `E041` | File | Insufficient valid distinct signatures for M-of-N operator quorum |
 | `E042` | Record | HTLC preimage does not match `HOLD-HASHLOCK` (`SHA256(preimage) != lock`) |

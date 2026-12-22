@@ -33,7 +33,7 @@ Agents never connect to a network service. Each registered agent communicates wi
 ## 2. Modern controls in a retro batch model
 
 1. **Per-account guardrails (policy limits):** Every account carries a single-transaction cap, a daily debit velocity limit, a credit/overdraft limit, and an account status (`A` Active, `F` Frozen, `S` Suspended, `C` Closed).
-2. **Human-in-the-loop (HITL) approval suspense queue:** Any debit exceeding an account's `MAST-HITL-LIMIT` is neither posted nor discarded; it is routed into `pending.gNNNN` with code `H001`. An `OPERATOR` inbox batch later submits `APR` (approve) or `REJ` (deny), or the item expires cleanly after its maturity window.
+2. **Human-in-the-loop (HITL) approval suspense queue:** Any debit exceeding an account's `MAST-HITL-LIMIT` is neither posted nor discarded; it is routed into `pending.gNNNN` with code `H001`. An `OPERATOR` inbox batch later submits `APR` (approve, carrying the digest of the held item) or `REJ` (deny), or the item expires cleanly after its maturity window.
 3. **Double-entry escrow holds (two-phase agent commitments):** Agents lock funds via `HLD` (moving funds on-ledger from the payer to `29000000` Escrow Liability while opening a tracked hold record), settle via `CAP` to the payee, or unwind via `REL` or expiry. Escrow funds are strictly conserved on the balance sheet.
 4. **Atomic compound entries (`CMP`):** Multi-leg transactions sharing one `TXN-REF` (for example, one agent paying three collaborators in a single atomic batch action) must sum to zero across all legs or every leg rejects together.
 5. **Data-driven rate, fee and standing-order schedules:** Interest tiers, flat + basis-point fees with largest-remainder revenue splits, and recurring stipends live in plain sequential data files under `schedules/`.
@@ -130,7 +130,7 @@ Where `ACCT-HASH = SUM(DR-ACCT + CR-ACCT)` over all `D` records in the file.
 | `HLD` | Payer owner or `OPERATOR` | Opens an escrow hold: Debit `DR-ACCT`, Credit `29000000`, creates hold record naming payee `CR-ACCT` and `EXPIRY-DATE`. |
 | `CAP` | Payer owner or `OPERATOR` | Captures an open hold (`TXN-REF` = hold ID): Debit `29000000`, Credit payee `CR-ACCT`. |
 | `REL` | Payer, payee or `OPERATOR` | Releases an open hold (`TXN-REF` = hold ID): Debit `29000000`, Credit original payer `DR-ACCT`. |
-| `APR` | `OPERATOR` only | Approves a pending HITL item (`TXN-REF` = pending ID) and posts it in the current batch. |
+| `APR` | `OPERATOR` only | Approves a pending HITL item (`TXN-REF` = pending ID) and posts it in the current batch. `MEMO` must hold the digest of the item (`E034` otherwise). The other fields are not used. |
 | `REJ` | `OPERATOR` only | Denies a pending HITL item (`TXN-REF` = pending ID). |
 | `FRZ` | `OPERATOR` only | Freezes `DR-ACCT` (`MAST-STATUS = F`; rejects future debits, still receives credits and interest). |
 | `UFR` | `OPERATOR` only | Unfreezes `DR-ACCT` (`MAST-STATUS = A`; blocked on closed accounts). |
@@ -149,6 +149,8 @@ Rules that hold for every code:
 - **Control characters are refused.** A byte below `x'20'` anywhere in a record, or a file with 1,000 lines or more, refuses the file (`E008`).
 - **Business dates never go back.** A nightly or period close for a date before the committed one is refused (exit `2`) and changes nothing.
 - **Registers keep the newest 256 holds and the newest 256 approvals.** When a register is full, the oldest item that is no longer open makes room. `E021` is given only when all 256 are open. The ID of a dropped item can be used again.
+- **An approval is bound to the item.** The digest is the SHA-256 of the open row in `master/pending.gNNNN`, without trailing spaces or line end. It covers the reference, agent, both accounts, amount, both dates and memo. `ledgerbol pending` and the cockpit show it with those fields. An item keeps the first 56 of the 68 memo characters, so nothing after them is approved or posted.
+- **A payment reference is not checked across files.** Two files with the same reference in an `XFR` post twice. An agent that is not sure should ask with `ledgerbol lookup` before it sends again. A rule for this is open work ([#24](https://github.com/pueo-labs/ledgerbol/issues/24)).
 - **Schedules are read whole or not at all.** More rows than fit (64 keys, 64 standing orders, 32 rates, 32 revoked agents, 32 revoked roots, 16 fees, 16 quorum keys) stop the close with exit `2`. A key or revocation that was ignored would let the wrong file through.
 
 ### 4.5 Auxiliary generation files
@@ -156,7 +158,8 @@ Rules that hold for every code:
 - `master/journal.gNNNN` (160 bytes, LINE SEQUENTIAL): Every posted journal leg, sorted by `(JRN-ACCT-ID, JRN-ENTRY-SEQ)`, carrying generation, date, entry sequence, txn ref, code, agent, account, counterparty, sign, amount, source tag (`INBX`/`INTR`/`FEE `/`STND`/`ESCR`/`HITL`/`RNDG`) and memo.
 - `master/holds.gNNNN` (128 bytes, LINE SEQUENTIAL): Open and closed escrow holds carried forward each night.
 - `master/pending.gNNNN` (128 bytes, LINE SEQUENTIAL): HITL pending approvals awaiting operator action or expiry.
-- `master/rejects.gNNNN` (160 bytes, LINE SEQUENTIAL): Every file-level and record-level rejection with reason code and details.
+- `master/rejects.gNNNN` (160 bytes, LINE SEQUENTIAL): Every file-level and record-level rejection with reason code and details. If the file had a usable number, the details end with `SEQ=nnnnnn` in columns 105 to 114, row columns 151 to 160.
+- `master/replay.gNNNN` (LINE SEQUENTIAL): `AGENT(12)|FILE-NUMBER(6)|SHA-256(64)|GENERATION(4)` for the newest 256 accepted files. The generation is the one that processed the file. It is missing in rows from before v5.2.0.
 
 ### 4.6 Data-driven schedules (`schedules/`)
 
@@ -192,6 +195,7 @@ Rules that hold for every code:
 | `E031` | Record | Operator-only code submitted by non-operator |
 | `E032` | Record | Account cannot be closed (system account, non-zero balance, or active escrow holds) |
 | `E033` | Record | Reversal target `TXN-REF` not found in previous generation journal, or it is an escrow entry or has more than 64 legs |
+| `E034` | Record | Approval without the digest of the held item, or with the digest of other details |
 | `H001` | Record | Exceeds `MAST-HITL-LIMIT`; routed to pending approval queue |
 | `F099` | Batch | `ON SIZE ERROR` or invariant failure; batch aborted |
 
