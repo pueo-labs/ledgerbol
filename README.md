@@ -74,7 +74,7 @@ See [docs/cli-contract.md](docs/cli-contract.md) for the complete command refere
 | **Protocol, Safety & Gates** | [SPEC.md](SPEC.md), [DISCLAIMER.md](DISCLAIMER.md), [PRINCIPLES.md](PRINCIPLES.md), [AGENTS.md](AGENTS.md), [ROADMAP.md](ROADMAP.md) |
 | **Core Architecture & Math** | [docs/architecture.md](docs/architecture.md), [docs/math.md](docs/math.md), [docs/security.md](docs/security.md), [docs/pq-profile.md](docs/pq-profile.md), [docs/witness.md](docs/witness.md) |
 | **Operations, CLI & Scale** | [docs/cli-contract.md](docs/cli-contract.md), [docs/recovery.md](docs/recovery.md), [docs/benchmarks.md](docs/benchmarks.md), [docs/scale-architecture.md](docs/scale-architecture.md), [docs/screenshots.md](docs/screenshots.md), [vectors/conformance-v3.dat](vectors/conformance-v3.dat) |
-| **The story** | [The Night Shift](docs/night-shift/README.md): three episodes, played on a real ledger |
+| **The story** | [The Night Shift](docs/night-shift/README.md): four episodes, played on a real ledger |
 | **Agent Interop & Research** | [skills/ledgerbol-reconcile/SKILL.md](skills/ledgerbol-reconcile/SKILL.md), [docs/window-experiment.md](docs/window-experiment.md), [docs/money-lab.md](docs/money-lab.md), [docs/post-singularity-economics.md](docs/post-singularity-economics.md), [docs/research.md](docs/research.md), [docs/prior-art.md](docs/prior-art.md) |
 
 ## License

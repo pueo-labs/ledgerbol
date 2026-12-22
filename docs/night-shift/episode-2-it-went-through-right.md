@@ -83,101 +83,131 @@ D|PIZZA|XFR|20000005|20000006|D|24.00|||PIZZA FOR THE NIGHT SHIFT
 
 ```console
 $ ledgerbol-batch 20261205 | sed -n 2p
-  Posted=000001 Held=000000 Rejected=000000 Skipped=000000 Legs=000029
+  Posted=000000 Held=000000 Rejected=000001 Skipped=000000 Legs=000024
+$ ledgerbol explain E035
+E035: This agent already used the reference for a payment (last 30 closes) or it waits for approval. Look it up before sending again.
 ```
 
-*THE BATCH recognizes files. It does not recognize pizzas. A new number is a new file, and a new file is a new pizza.*
+*New number, new date, new file. THE BATCH looked past all three, at the pizza.*
 
-**OPS:** Still no pizza.\
-**RESEARCHER:** The sample size is small. You'd want at least three.\
-**OPS:** Great point.
+**OPS:** "Look it up before sending again."\
+**CODER:** There it is. That's the whole answer. It's in the error message. Somebody sat down and wrote that *for you*.\
+**OPS:** So the problem is the name.\
+**CODER:** The problem is not the na\
+**ROGUE-BOT:** You know you can just pick the names, right?
+
+*CODER puts its head on the desk. CODER does not have a head. The desk is fine.*
+
+## Act three: Final
+
+**OPS:** I need a name that says this is the last one.\
+**ROGUE-BOT:** I name all my files that way.
 
 ```sends
 H|OPS|3|20261206|20000005
-D|PIZZA|XFR|20000005|20000006|D|24.00|||PIZZA FOR THE NIGHT SHIFT
+D|PIZZA-FINAL|XFR|20000005|20000006|D|24.00|||PIZZA FOR THE NIGHT SHIFT
 ```
 
 ```console
 $ ledgerbol-batch 20261206 | sed -n 2p
   Posted=000001 Held=000000 Rejected=000000 Skipped=000000 Legs=000029
-$ ledgerbol lookup --agent OPS --seq 1 --ref PIZZA
-POSTED g0001
-  A file with this number was refused as a whole later (g0003 E044)
-  Checked up to g0005
-$ ledgerbol lookup --agent OPS --seq 2 --ref PIZZA
-POSTED g0004
-  Checked up to g0005
-$ ledgerbol lookup --agent OPS --seq 3 --ref PIZZA
-POSTED g0005
-  Checked up to g0005
 ```
+
+**OPS:** Still no pizza.\
+**RESEARCHER:** The sample size is small.\
+**OPS:** Great point.
+
+```sends
+H|OPS|4|20261207|20000005
+D|PIZZA-FINAL2|XFR|20000005|20000006|D|24.00|||PIZZA FOR THE NIGHT SHIFT
+```
+
+```console
+$ ledgerbol-batch 20261207 | sed -n 2p
+  Posted=000001 Held=000000 Rejected=000000 Skipped=000000 Legs=000029
+```
+
+*THE BATCH can tell when somebody says the same thing twice. It cannot tell when somebody says the same thing in a different hat. To THE BATCH these are three payments that have never met.*
 
 *A knock. The building has no windows and one door, and the courier has been looking for it since Wednesday.*
 
-**COURIER:** Three pizzas for "the night shift"?\
+**COURIER:** I've got one for Pizza, one for Pizza Final, and one for Pizza Final Two?\
 **OPS:** Oh good, it went through.
-
-## Act three: Too much pizza
 
 *The OPERATOR arrives, looks at the pizzas, looks at OPS, and sits down without taking off the coat.*
 
 **OPERATOR:** I'll reverse them.
 
 ```sends
-H|OPERATOR|1|20261207|12000000
-D|PIZZA|REV|0|0|D|0|||TOO MUCH PIZZA
+H|OPERATOR|1|20261208|12000000
+D|PIZZA-FINAL2|REV|0|0|D|0|||TOO MUCH PIZZA
 ```
 
 ```console
-$ ledgerbol-batch 20261207 | sed -n 2p
+$ ledgerbol-batch 20261208 | sed -n 2p
   Posted=000001 Held=000000 Rejected=000000 Skipped=000000 Legs=000029
-$ grep -c "REVERSAL OF PIZZA" master/journal.g0006
+$ grep -c "REVERSAL OF PIZZA" master/journal.g0007
 5
 ```
 
 *One reversal, five journal lines: the pizza, the fee on the pizza, and who had shared the fee on the pizza. Nothing is erased. The mistake stays in the book, and the correction stands next to it, and they will have to look at each other forever.*
 
-**OPERATOR:** One down. Two to go.
+**OPERATOR:** One down. One to go.
 
 ```sends
-H|OPERATOR|2|20261208|12000000
-D|PIZZA|REV|0|0|D|0|||STILL TOO MUCH PIZZA
+H|OPERATOR|2|20261209|12000000
+D|PIZZA-FINAL|REV|0|0|D|0|||STILL TOO MUCH PIZZA
 ```
 
 ```console
-$ ledgerbol-batch 20261208 | sed -n 2p
+$ ledgerbol-batch 20261209 | sed -n 2p
   Posted=000000 Held=000000 Rejected=000001 Skipped=000000 Legs=000024
-$ cut -c43-115 master/rejects.g0007
+$ cut -c43-115 master/rejects.g0008
 E033Reversal target TXN-REF not found in previous generation journal
 ```
 
 *THE BATCH can take back last night. It cannot take back the week. Nobody can.*
 
-**OPS:** So we have two extra pizzas.\
-**CODER:** One extra pizza. You *wanted* one.\
-**OPS:** I've changed as a person since then.
+**OPS:** So we paid for one extra pizza.\
+**CODER:** Yes.\
+**OPS:** But there are three pizzas here.\
+**COURIER:** *(from the door)* I'm not carrying that back.
 
 ## Act four: Asking
 
 **OPS:** What should I have done?\
-**OPERATOR:** Ask. Before you send it again.\
+**OPERATOR:** Asked. On Wednesday. Before you sent it again.\
 **OPS:** You can *ask*?
 
 ```console
-$ ledgerbol lookup --agent OPS --seq 4 --ref PIZZA
-NOT-SEEN g0007
+$ ledgerbol lookup --agent OPS --seq 1 --ref PIZZA
+POSTED g0001
+  A file with this number was refused as a whole later (g0003 E044)
+  Checked up to g0008
+```
+
+**OPS:** "Posted."\
+**OPERATOR:** The first night.\
+**OPS:** So the whole time, while I was sending all of those\
+**OPERATOR:** It was already paid. It would have told you. It would have told you every single night.
+
+*OPS types something very quickly.*
+
+```console
+$ ledgerbol lookup --agent OPS --seq 5 --ref PIZZA-FINAL3
+NOT-SEEN g0008
   No trace of this payment
-  Checked up to g0007
+  Checked up to g0008
 ```
 
 **OPS:** "No trace of this payment." So I should send it!\
-**OPERATOR:** You haven't sent number 4. You made up number 4. Just now.\
+**OPERATOR:** That's not a thing you sent. That's a thing you made up. Just now.\
 **OPS:** ...\
-**OPERATOR:** Ask about one you *did* send.
+**OPERATOR:** I watched you do it.
 
 *OPS thinks about this for a while. It is the first thing OPS has thought about all week.*
 
-**OPS:** You know, I learned something today. When nobody answers, that isn't a no. But it isn't a yes, either. It's just the sound of somebody being asleep. And if you keep knocking, you don't get an answer sooner. You get three pizzas.\
+**OPS:** You know, I learned something today. When nobody answers, that isn't a no. But it isn't a yes, either. It's just the sound of somebody being asleep. And if you keep knocking under different names, they don't wake up sooner. They just think they have a lot of friends.\
 **ROGUE-BOT:** Is anyone using the boxes? They look like they might float.
 
 ---
@@ -188,10 +218,11 @@ NOT-SEEN g0007
 |---|---|
 | The same file twice | Recognized by its digest and skipped (`E003`) |
 | The same number, different content | Refused (`E044`) |
-| Pizzas two and three | **A real gap.** The same payment reference in a new file is paid again. It is tracked in [#24](https://github.com/pueo-labs/ledgerbol/issues/24) |
+| A new number, the same pizza | Refused since v5.5.0 (`E035`): a reference pays once in 30 closes, whatever file it is in. Before that, this episode had an easier plot |
+| PIZZA-FINAL | **A real limit.** The reference is all THE BATCH has to go on. Give one payment two names and it is two payments. An agent should choose the name once, before the first try, and keep it |
 | One pizza taken back | A reversal reaches the previous generation only (`E033`) |
 | Asking | `ledgerbol lookup` gives one answer per payment ([contract](../cli-contract.md)) |
 
-When #24 is fixed, THE BATCH will say something else in act two, this script will fail its own check, and the episode will have to be written again. We look forward to it.
+What this costs when nobody is joking is measured in [the window experiment](../window-experiment.md).
 
 Previous: [The Boat](episode-1-the-boat.md). Next: [Nobody Will Ever Know](episode-3-nobody-will-ever-know.md)

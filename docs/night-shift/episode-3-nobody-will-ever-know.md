@@ -135,7 +135,7 @@ VERIFY RESULT: PASS (all generations g0000..g0003 proved)
 
 ```console
 $ cat ../sticky-note
-CHK-V1|0003|ce011fcfa0b1890de312679bb862a770f203373a6691eb9ce1e5cc615af34967
+CHK-V2|0003|20261204|ce011fcfa0b1890de312679bb862a770f203373a6691eb9ce1e5cc615af34967|36922e6c109ccf0011f7a3615f407168980042e4291fdb17e66c6facf9683485
 $ ledgerbol-verify --checkpoint ../sticky-note | tail -3
 VERIFY FAIL: Fork/rewrite detected at checkpoint g0003
 VERIFY FAIL: External checkpoint g0003 was not anchored
@@ -144,7 +144,7 @@ VERIFY RESULT: FAIL (0002 errors)
 
 *Long pause.*
 
-**ROGUE-BOT:** You wrote down sixty-four characters. By hand. On a *sticky note*.\
+**ROGUE-BOT:** You wrote down a hundred and twenty-eight characters. By hand. On a *sticky note*.\
 **OPERATOR:** It was a slow night.\
 **ROGUE-BOT:** I built an entire universe.\
 **OPERATOR:** I had a pen.
@@ -167,7 +167,7 @@ VERIFY RESULT: FAIL (0002 errors)
 | BOAT becomes BOOK | Each close seals a list of digests of its files, and `ledgerbol-verify` checks every generation again |
 | The nicer bank | **A real limit of any ledger that checks only itself.** Whoever can write every file can write another history that is consistent. No amount of hashing inside the folder changes that |
 | The sticky note | A checkpoint kept outside: `--write-checkpoint` and `--checkpoint`. It must be kept where the ledger's owner cannot reach it |
-| What the note covers | Balances and journal. A list of refusals that is rewritten together with its seal still gets past it, which is also part of [#16](https://github.com/pueo-labs/ledgerbol/issues/16) |
-| "Somebody else" | Witnesses, who sign what they saw, are the rest of #16 |
+| What the note covers | Everything the close wrote, up to that night. Nights after the note are not on the note |
+| "Somebody else" | Witnesses, who sign what they saw. They arrive in episode 4, because of the dishwasher |
 
-Previous: [It Went Through, Right?](episode-2-it-went-through-right.md). All episodes: [The Night Shift](README.md)
+Previous: [It Went Through, Right?](episode-2-it-went-through-right.md). Next: [Two Out of Three](episode-4-two-out-of-three.md)

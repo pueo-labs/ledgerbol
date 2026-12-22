@@ -9,8 +9,9 @@ That is also why the show exists. A refusal code is hard to care about. A boat w
 | | Episode | What it is really about |
 |---|---|---|
 | 1 | [The Boat](episode-1-the-boat.md) | Limits, held payments, and an approval that says yes to one thing only |
-| 2 | [It Went Through, Right?](episode-2-it-went-through-right.md) | Retries, reversals, and a gap that is still open |
+| 2 | [It Went Through, Right?](episode-2-it-went-through-right.md) | Retries, reversals, and why a payment needs one name |
 | 3 | [Nobody Will Ever Know](episode-3-nobody-will-ever-know.md) | Rewritten history, and why a ledger cannot vouch for itself |
+| 4 | [Two Out of Three](episode-4-two-out-of-three.md) | Witnesses, and what is left of one that forgets |
 
 ```sh
 ./build.sh                       # once
@@ -30,12 +31,12 @@ bash tools/night-shift.sh play 1 # read along while the ledger answers live
 | **RESEARCHER** | A larger sample | Answers the question next to the one you asked |
 | **BROKER** | A small fee | Can get you anything, in parts |
 
-DESIGNER also works here, and has been choosing between two greens since 1983.
+The OPERATOR's MOM does not work here. That is the point of her. DESIGNER does work here, and has been choosing between two greens since 1983.
 
 ## House rules
 
 - **Therefore, or but.** Each scene happens because of the one before it, or in spite of it. If two scenes are only joined by "and then", one of them goes.
-- **The ledger is the straight man.** It gets no jokes and no edits. When the script and the ledger disagree, the script is wrong. It has already happened: episode 1 had another ending until the ledger refused to play it.
+- **The ledger is the straight man.** It gets no jokes and no edits. When the script and the ledger disagree, the script is wrong. It has already happened: episode 1 had another ending until the ledger refused to play it, and episode 2 lost its plot when somebody fixed the bug it was about.
 - **Nobody is evil.** ROGUE-BOT is not an attacker. It is helpful, tireless, sure of itself, and reading the instructions very literally. That is the scarier version.
 - **Every episode admits something.** The end notes say what the ledger did not stop.
 - **Jokes stay here.** Programs, error messages and evidence are plain. Nobody wants a funny audit report.
