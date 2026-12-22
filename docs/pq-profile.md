@@ -59,8 +59,9 @@ An agent name that no account has gives a `BATCH NOTE` and the close goes on, be
 
 ### Key and state files
 
-- **Seed file:** one line of random text that nobody can guess, for example from `head -c 32 /dev/urandom | base64`. Use a new one for every key.
-- **State file:** one line for each signature. A line cut off by a crash costs one leaf. Never copy it back from a backup, and never use the same seed with a second state file: both would use a leaf twice, and that can let others forge signatures.
+- **Seed file:** one line of random text that nobody can guess, for example from `head -c 32 /dev/urandom | base64`. Use a new one for every key. `KEYGEN-SAFE` wants 32 to 256 characters without control characters and no other text in the file. The length is no proof of a good seed: a long sentence can be guessed too.
+- **Weak seeds of older keys:** `SIGN-SAFE` and `ledgerbol-witness COSIGN` still use them and print a `PQ-SAFE NOTE`. Change to a key with a better seed, with `ROT` while the old key still signs. A seed file whose first line is blank is always refused, because everybody can make that key. It cannot sign its own `ROT`, so the operator must replace it in `pq-keys.dat`, `quorum.dat` or the witness policy.
+- **State file:** one line for each signature. A line cut off by a crash costs one leaf, and so does each empty line at the end, because the number that followed it is lost. Never copy it back from a backup, and never use the same seed with a second state file: both would use a leaf twice, and that can let others forge signatures.
 - **`<state>.leaves`:** public values that make signing fast. It can be deleted, and the next signature makes it again.
 - **`<state>.lock`:** held while a process signs, so that a second one is refused at once. It has the name of the state file, so a link gets past it. Then the state file itself decides: if two signers wrote the same number, at least the later one releases nothing. An empty lock file that stays behind is harmless.
 - **Disk errors:** GnuCOBOL does not report a failed sync ([SPEC.md](../SPEC.md) section 3.4). Replace the key after a disk error on this machine.

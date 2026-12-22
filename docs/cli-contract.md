@@ -71,7 +71,27 @@ A genuine zero is shown as `0`. A value that could not be read is `null` in JSON
 
 - Speaks MCP `2026-07-28` over stdio: stateless, no handshake, every request carries `_meta` with `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`. Clients of the `2025-11-25` revision may still open with `initialize`.
 - Two read-only tools: `get_close_summary` and `get_reconciliation_receipt`. Unless the snapshot is `VERIFIED-MANIFEST`, both return `isError: true` with the state and reason and no ledger value.
-- One JSON object per line, at most 1,800 bytes. A longer line gets one error. Principals are at most 12 characters.
+- One JSON object per line, at most 1,800 bytes. A longer line gets one error. Principals are at most 12 characters, and the snapshot path at most 192: a longer argument is a usage error (exit 2).
+
+## Swap receipts (`bin/ledgerbol-reconcile`)
+
+`ledgerbol-reconcile <node-a> <unit-a> <node-b> <unit-b> <swap-id> [--json]` judges one swap from two ledgers. It only reads.
+
+| Exit | Verdict | Meaning |
+|---|---|---|
+| `0` | `FINAL` | Both holds are captured, under the same hashlock |
+| `0` | `REFUNDED` | Both holds are expired or released, under the same hashlock |
+| `3` | `UNRESOLVED` | Everything else, with the reason. The figures of a node that is not verified are not evidence |
+| `2` | none | Wrong usage |
+
+`FINAL` and `REFUNDED` also need all of this:
+
+- The newest generation of each node is `VERIFIED-MANIFEST`.
+- The nodes are two ledgers. A ledger and its copy, also an older copy, have the same chain seal at the newest generation that both have.
+- Each node has exactly one hold and one hashlock of 64 lowercase hex digits with this swap ID.
+- Paths have 1 to 192 characters, units 1 to 16 and the swap ID 1 to 12. Units and swap IDs are plain ASCII without quotes and backslashes. Nothing is cut.
+
+Only the newest generation is checked. Run `ledgerbol-verify` on both nodes before you rely on a receipt. Digests have no key, so somebody who can write all files of a ledger can make evidence that fits.
 
 ## Close-and-Reconcile 3270 Workbench (`bin/ledgerbol-inquiry`)
 - **Close Cockpit (`M`) & Exception Cockpit (`X`):** displays generation, business date, evidence state, explicit `SYNTHETIC-ONLY READ-ONLY SNAPSHOT` indicator, and plain-English explanations before raw reject codes.

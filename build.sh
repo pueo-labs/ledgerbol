@@ -960,8 +960,8 @@ EOF
 
         # Attack 9: Revoked operator quorum member cannot satisfy M-of-N quorum!
         rm -f inbox/*
-        printf 'op-alice-seed-2026\n' > ../custody/opa.seed
-        printf 'op-bob-seed-2026\n' > ../custody/opb.seed
+        printf 'op-alice-seed-2026, for this test only\n' > ../custody/opa.seed
+        printf 'op-bob-seed-2026, for this test only\n' > ../custody/opb.seed
         "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN-SAFE ../custody/opa.seed ../custody/opa.state 01 ../custody/opa.pub L-LMS >/dev/null
         "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN-SAFE ../custody/opb.seed ../custody/opb.state 01 ../custody/opb.pub L-LMS >/dev/null
         local opa_root opb_root
@@ -2715,7 +2715,7 @@ assert node == root, "signature"
 PYEOF
     (
         cd "$work"
-        echo "seed of agent one, test only" > s1; echo "seed two, test only" > s2
+        echo "the seed of agent one, for this test only" > s1; echo "the seed of agent two, for this test only" > s2
         echo "first file" > a.txn; echo "second file" > b.txn
         "$PQ" KEYGEN-SAFE s1 k1 05 p1 > out.txt
         grep -q 'algorithm=LMS-SHA256-M32-H5-W4' out.txt || { echo "FAIL: new keys are not standard LMS"; exit 1; }
@@ -2905,7 +2905,7 @@ IN
             "$ROOT_DIR/bin/ledgerbol-inbox" BUILD drop.pipe "inbox/$1.txn" >/dev/null
         }
         "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
-        echo old > so; echo new > sn; echo alice > sa; echo bob > sb
+        for i in o n a b; do echo "the seed of key $i, for this test only" > s$i; done
         "$PQ" KEYGEN-SAFE so ko 01 po L-LMS >/dev/null
         "$PQ" KEYGEN-SAFE sn kn 05 pn >/dev/null
         "$PQ" KEYGEN-SAFE sa ka 05 pa >/dev/null
@@ -3170,6 +3170,195 @@ run_wave22_tests() {
 
 # Usage: ./build.sh bench [micro|scaling|hot|growth ...]   (default: all four)
 # Suites run one after another: running them together would distort the timings.
+# What the evidence tools must refuse: weak seeds, lost leaf numbers, masters that
+# readers understand in two ways, and swaps judged from files that nobody checked
+run_evidence_review_tests() {
+    echo "=== Running evidence review: seeds, leaf numbers, master rules, reconcile evidence ==="
+    local work
+    work="$(mktemp -d /tmp/ledgerbol-evidence.XXXXXX)"
+    python3 - "$work" "$ROOT_DIR/bin" <<'PYEOF' || exit 1
+import hashlib, json, os, shutil, subprocess, sys
+os.chdir(sys.argv[1])
+bins, bad = sys.argv[2], []
+rd = lambda p: open(p, "rb").read()
+def wr(p, b): open(p, "wb").write(b)
+def run(cmd, *args, cwd="."):
+    r = subprocess.run([f"{bins}/{cmd}", *args], cwd=cwd, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL)
+    return r.returncode, r.stdout + r.stderr
+def must(cmd, *args, cwd="."):
+    rc, out = run(cmd, *args, cwd=cwd)
+    if rc: sys.exit(f"FAIL: setup: {cmd} {args}: exit {rc}: {out}")
+    return out
+def check(ok, name, got=""):
+    if not ok: bad.append(name); print("FAIL:", name, got)
+def group(text):
+    if not bad: print("PASS:", text)
+
+# 1. Seeds. A new key needs a good one
+GOOD = b"a seed of forty characters for this test"
+wr("good", GOOD + b"\n"); wr("a.txn", b"a file\n")
+for n, (name, seed) in enumerate({
+        "empty": b"", "blank first line": b"\n" + GOOD + b"\n", "spaces": b"   \n", "no characters but CR": b"\r\n",
+        "17 characters": b"the secret of MOM\n", "31 characters": b"x" * 31 + b"\n", "31 and spaces": b"  " + b"x" * 31 + b"  \n",
+        "257 characters": b"x" * 257 + b"\n", "two lines": GOOD + b"\n" + GOOD + b"\n", "a line after empty ones": GOOD + b"\n\n\nmore\n",
+        "a tab": GOOD + b"\tx\n", "a zero byte": GOOD + b"\0\n", "a DEL": GOOD + b"\x7f\n"}.items()):
+    wr("seed", seed)
+    rc, out = run("ledgerbol-pq", "KEYGEN-SAFE", "seed", f"bad{n}.key", "05", f"bad{n}.pub")
+    check(rc == 1 and not os.path.exists(f"bad{n}.key") and not os.path.exists(f"bad{n}.pub"), "KEYGEN-SAFE with seed: " + name, f"rc={rc} {out}")
+for n, seed in enumerate((b"x" * 32, b"x" * 256 + b"\n", GOOD + b"\r\n\n  \n")):
+    wr("seed", seed)
+    rc, out = run("ledgerbol-pq", "KEYGEN-SAFE", "seed", f"ok{n}.key", "05", f"ok{n}.pub"); check(rc == 0, f"good seed {n}", out)
+
+# Keys made by v5.7.0 from weak seeds still sign, with a note. From a blank seed they do not
+state = lambda root: f"PQ-STATE-V2|NEXT-LEAF|0000|HEIGHT|05|ROOT|{root}|LMS-SHA256-M32-H5-W4 |END\n".encode()
+BLANK = "1927a381af03cdce4028e88e1b4dfdb7e8c122024ee51b26bae3225d10b24036"
+wr("short", b"the secret of MOM\n"); wr("short.key", state("fe448ef9a2e3bb182084958a4d87bd2bd6ad32debd498207d85555ff1431bd6f"))
+wr("tab", b"a\tcontrol character inside a seed line\n"); wr("tab.key", state("bd671c56547c1bd042a7056812ea964dd736b7660cadd91fd69f78c7d65c0575"))
+wr("blank", b"\n"); wr("blank.key", state(BLANK))
+def sign(seed, key, out="a.sig", purpose="INBOX-BATCH", signer="AGENT", file="a.txn", ledger="L"):
+    return run("ledgerbol-pq", "SIGN-SAFE", seed, key, "05", signer, ledger, purpose, "20261231", file, out)
+for k in ("short", "tab"):
+    rc, out = sign(k, k + ".key"); check(rc == 0 and "PQ-SAFE NOTE" in out, f"a key with a weak seed ({k}) signs with a note", f"rc={rc} {out}")
+was = rd("blank.key"); rc, out = sign("blank", "blank.key", "blank.sig")
+check(rc == 1 and rd("blank.key") == was and not os.path.exists("blank.sig"), "SIGN-SAFE with a blank seed", f"rc={rc} {out}")
+
+os.makedirs("bank/inbox"); [os.makedirs("bank/" + d) for d in ("master", "schedules", "reports/advice")]
+must("ledgerbol-init", "20261201", cwd="bank"); must("ledgerbol-batch", "20261202", cwd="bank")
+must("ledgerbol-verify", "--write-checkpoint", "../c.chk", "--write-history", "../c.hist", cwd="bank")
+must("ledgerbol-pq", "KEYGEN-SAFE", "good", "op.key", "05", "op.pub")
+rc, out = sign("good", "op.key", "c.sig", "CHECKPOINT", "OPERATOR", "c.chk", "BANK-A"); check(rc == 0 and "NOTE" not in out, "a good seed gives no note", out)
+must("ledgerbol-witness", "INIT", "w.state", "BANK-A", rd("op.pub").decode().split("\n")[0].split("|")[2], "05")
+def cosign(seed):
+    os.makedirs("sigs", exist_ok=True)
+    return run("ledgerbol-witness", "COSIGN", "w.state", "c.hist", "c.chk", "c.sig", seed, seed + ".key", "05", "W1", "20261231", "sigs")
+rc, out = cosign("blank"); check(rc != 0 and not os.path.exists("sigs/W1.sig") and rd("blank.key") == was, "COSIGN with a blank seed", f"rc={rc} {out}")
+rc, out = cosign("short"); check(rc == 0 and "PQ-SAFE NOTE" in out and os.path.exists("sigs/W1.sig"), "COSIGN with a weak seed", f"rc={rc} {out}")
+group("a new key needs one line of 32 to 256 characters, old keys still sign, and a blank seed never does")
+
+# 2. A state that lost its last number, but not the empty line before it, skips that leaf.
+# A line of spaces is one more empty line, and costs one more leaf
+leaf = lambda p: int([l for l in rd(p).decode().split("\n") if l.startswith("SIG-HDR|")][0].split("|")[3])
+must("ledgerbol-pq", "KEYGEN-SAFE", "good", "two.key", "05", "two.pub")
+for want in (0, 1):
+    sign("good", "two.key"); check(leaf("a.sig") == want, f"leaf {want}", leaf("a.sig"))
+whole = rd("two.key"); at = whole.rstrip(b"\n").rfind(b"\n") + 1
+for name, text, want in (("whole", whole, 2), ("last line gone", whole[:at], 2), ("last line cut", whole[:at + 25], 2),
+                         ("last line overwritten with spaces", whole[:at] + b" " * (len(whole) - at - 1) + b"\n", 3),
+                         ("two empty lines at the end", whole + b"\n\n", 4)):
+    wr("cut.key", text); rc, out = sign("good", "cut.key", "cut.sig")
+    check(rc == 0 and leaf("cut.sig") == want, "state with " + name, f"rc={rc} {out}")
+    rc, out = sign("good", "cut.key", "cut.sig"); check(rc == 0 and leaf("cut.sig") == want + 1, "the next leaf after a state with " + name, f"rc={rc} {out}")
+group("a leaf number that was lost from the state is skipped, not used again")
+
+# 3. Masters whose digests, seals and Merkle root all agree
+KEYS = ["master", "journal", "holds", "pending", "rejects", "htlc", "merkle", "pq-keys", "replay", "summary"]
+sha = lambda b: hashlib.sha256(b).hexdigest()
+def newest(d): return int(rd(f"{d}/master/control.dat")[:4])
+def art(d, k): return f"{d}/master/{k}.g{newest(d):04d}"
+def patch(p, at, new):
+    b = bytearray(rd(p)); b[at:at + len(new)] = new; wr(p, b)
+def clone(src, name):
+    shutil.copytree(src, name); return name
+def reseal(d):
+    """Recompute every unkeyed digest, as anyone able to write the files could."""
+    lines = rd(art(d, "manifest")).decode().splitlines(); val = [l.rsplit("|", 1)[1] for l in lines]
+    val[5], val[6] = sha(rd(art(d, "master"))), sha(rd(art(d, "journal")))
+    val[15] = sha("|".join([val[4], val[2], val[3], val[5], val[6]]).encode())
+    patch(f"{d}/master/control.dat", 12, (val[5] + val[15]).encode())
+    patch(art(d, "summary"), 208, (val[5] + val[6] + val[15]).encode())
+    for i, k in enumerate(KEYS): val[5 + i] = sha(rd(art(d, k)))
+    val[16] = sha("|".join(["MF-V1", val[1]] + val[2:16]).encode())
+    wr(art(d, "manifest"), "".join(l.rsplit("|", 1)[0] + "|" + v + "\n" for l, v in zip(lines, val)).encode())
+def master(name, rows, tail=b"", cut=0, src="bank"):
+    """A ledger with these rows, its account count and Merkle root made to fit."""
+    d, sg = clone(src, name), lambda n: ("-" if n < 0 else "+") + f"{abs(n):015d}"
+    body = b"".join(rows) + tail; wr(art(d, "master"), body[:len(body) - cut])
+    patch(f"{d}/master/control.dat", 140, f"{len(rows):06d}".encode())
+    nodes = []
+    for r in rows:
+        h = r[50:58].hex(); v = int(h[:-1]) * (-1 if h[-1] == "d" else 1)
+        nodes.append((sha(f"MST-LEAF|{r[:8].decode()}|{sg(v)}|{r[49:50].decode()}|{r[8:20].decode()}".encode()), v))
+    size = 2
+    while size < len(nodes): size *= 2
+    nodes += [(sha(f"MST-PAD|{i:04d}".encode()), 0) for i in range(len(nodes) + 1, size + 1)]
+    while len(nodes) > 1:
+        nodes = [(sha(f"MST-NODE2|{a[0]}|{sg(a[1])}|{b[0]}|{sg(b[1])}".encode()), a[1] + b[1]) for a, b in zip(nodes[::2], nodes[1::2])]
+    patch(art(d, "merkle"), 39, nodes[0][0].encode()); reseal(d)
+    return d
+def verdict(d): return run("test-snap-check", d)[1].strip()
+m = rd(art("bank", "master")); rows = [m[i:i + 115] for i in range(0, len(m), 115)]
+nibble = lambda r, s: r[:57] + bytes([r[57] & 0xF0 | s]) + r[58:]
+zero = next(i for i, r in enumerate(rows) if r[50:58] == b"\0" * 7 + b"\x0c")
+plus = next(i for i, r in enumerate(rows) if r[57] & 15 == 12 and i != zero)
+swap = lambda i, r: rows[:i] + [r] + rows[i + 1:]
+double = nibble(rows[0][:50] + b"\0" * 8 + rows[0][58:], 12)
+OK, FORM, ORDER = "VERIFIED-MANIFEST/NONE", "INVALID/MALFORMED_MASTER", "INVALID/ACCOUNTS_NOT_IN_ORDER"
+for name, d, want in (("unchanged", master("m-same", rows), OK),
+        ("last record cut", master("m-cut", rows, cut=55), FORM), ("one byte short", master("m-one", rows, cut=1), FORM),
+        ("bytes after the last record", master("m-tail", rows, tail=b"\n"), FORM), ("no records", master("m-none", []), FORM),
+        ("zero with a minus sign", master("m-zero", swap(zero, nibble(rows[zero], 13))), FORM),
+        ("one account twice", master("m-twice", [double] + rows), ORDER), ("other order", master("m-order", [rows[1], rows[0]] + rows[2:]), ORDER),
+        *((f"sign {s:X}", master(f"m-{s}", swap(plus, nibble(rows[plus], s))), FORM) for s in (0, 9, 10, 11, 14, 15))):
+    got = verdict(d); check(got == want, "master with " + name, f"want {want} got {got}")
+group("a master needs whole records, one per account in ascending order, with a sign of C or D")
+
+# 4. A verdict on a swap needs two ledgers with verified evidence
+LOCK, SWAP = sha(b"a secret"), "SWAP-SPACE-1"
+def night(d, date, agent="", *lines):
+    for f in os.listdir(d + "/inbox"): os.remove(f"{d}/inbox/{f}")
+    if agent:
+        wr(d + "/in.pipe", "".join(l + "\n" for l in lines).encode()); must("ledgerbol-inbox", "BUILD", "in.pipe", f"inbox/{agent}.txn", cwd=d)
+    must("ledgerbol-batch", date, cwd=d)
+for d, payer, pa, payee, pb in (("a", "RESEARCHER", 20000001, "CODER", 20000002), ("b", "CODER", 20000002, "RESEARCHER", 20000001)):
+    [os.makedirs(f"{d}/{x}") for x in ("inbox", "master", "schedules", "reports/advice")]
+    must("ledgerbol-init", "20261201", cwd=d)
+    night(d, "20261202", payer, f"H|{payer}|1|20261202|{pa}", f"D|{SWAP}|HLD|{pa}|{pb}| |75.00|20261207|HTLC|{LOCK}")
+    clone(d, d + "1")
+    night(d, "20261203", payee, f"H|{payee}|1|20261203|{pb}", f"D|{SWAP}|CAP|{pa}|{pb}| |75.00|0|NONE|a secret")
+    clone(d, d + "2"); night(d, "20261204")
+def judge(a, b, *opt, ua="SYN-USD", ub="SYN-JOULE", swap=SWAP): return run("ledgerbol-reconcile", a, ua, b, ub, swap, *(opt or ("--json",)))
+def receipt(name, a, b, want, why=""):
+    rc, out = judge(a, b)
+    try: d = json.loads(out)
+    except ValueError: d = {"verdict": "no JSON", "reason": ""}
+    check(d["verdict"] == want and rc == (3 if want == "UNRESOLVED" else 0) and why in d["reason"], "reconcile " + name, f"rc={rc} {out}")
+receipt("two ledgers", "a", "b", "FINAL"); receipt("ledgers at other generations", "a2", "b", "FINAL"); receipt("the other way", "a", "b2", "FINAL")
+receipt("before the capture", "a1", "b", "UNRESOLVED", "in-flight")
+check(judge("a", "b", "--JSON")[0] == 0, "reconcile option in capitals")
+receipt("one ledger twice", "a", "a", "UNRESOLVED", "same ledger"); receipt("a ledger and a copy", "a", clone("a", "a-copy"), "UNRESOLVED", "same ledger")
+receipt("a ledger and an older copy", "a", "a2", "UNRESOLVED", "same ledger"); receipt("an older copy and its ledger", "b2", "b", "UNRESOLVED", "same ledger")
+os.remove(clone("b", "b-gap") + "/master/summary.g0002"); receipt("no older summary to compare", "a2", "b-gap", "UNRESOLVED", "Node B: an older summary")
+def row(d, k):
+    t = rd(art(d, k)); return t, t.find(SWAP.encode())
+d = clone("b1", "b-edit"); t, at = row(d, "holds"); patch(art(d, "holds"), at + 59, b"C"); receipt("edited hold", "a2", d, "UNRESOLVED", "Node B: INVALID (DIGEST_MISMATCH_HOLDS)")
+d = clone("a", "a-open"); patch(d + "/master/control.dat", 158, b"  "); receipt("control record not committed", d, "b", "UNRESOLVED", "Node A: INVALID")
+d = clone("a", "a-bare"); os.remove(art(d, "manifest")); receipt("no manifest", d, "b", "UNRESOLVED", "Node A: UNVERIFIED-NO-MANIFEST")
+d = clone("a", "a-none"); wr(art(d, "master"), b""); receipt("empty master", d, "b", "UNRESOLVED", "Node A: ")
+receipt("no ledger", "nowhere", "b", "UNRESOLVED", "Node A: the control file")
+d = clone("a", "a-two"); t, at = row(d, "holds"); wr(art(d, "holds"), t + t[at:t.find(b"\n", at) + 1]); reseal(d); receipt("two holds", d, "b", "UNRESOLVED", "Node A: it needs exactly one well-formed hold")
+d = clone("a", "a-lock"); t, at = row(d, "htlc"); wr(art(d, "htlc"), t + t[at:t.find(b"\n", at) + 1]); reseal(d); receipt("two hashlocks", d, "b", "UNRESOLVED", "Node A: it needs exactly one well-formed hashlock")
+for s in "ab": t, at = row(clone(s, s + "-hex"), "htlc"); patch(art(s + "-hex", "htlc"), at + 12, b"no hash "); reseal(s + "-hex")
+receipt("a hashlock that is no hash", "a-hex", "b-hex", "UNRESOLVED", "well-formed hashlock")
+check('"hashlockMatch":false' in judge("a-hex", "b-hex")[1], "no match of hashlocks that are no hash")
+long = "./" * 95 + "/a"
+receipt("a path of 192 characters", long, "b", "FINAL")
+for name, a, b, kw in (("path of 193 characters", long + "x", "b", {}), ("cut path for node B", "b", long + "/nowhere", {}), ("empty path", "", "b", {}),
+        ("unit of 17 characters", "a", "b", {"ua": "U" * 17}), ("quote in a unit", "a", "b", {"ub": 'SYN"X'}), ("backslash in a unit", "a", "b", {"ua": "SYN\\"}),
+        ("line feed in a unit", "a", "b", {"ua": "SYN\nX"}), ("empty unit", "a", "b", {"ub": ""}), ("a letter that is not ASCII", "a", "b", {"ub": "\u00c9CU"}),
+        ("swap ID of 13 characters", "a", "b", {"swap": SWAP + "X"}), ("empty swap ID", "a", "b", {"swap": ""})):
+    rc, out = judge(a, b, **kw); check(rc == 2 and "verdict" not in out, "reconcile usage: " + name, f"rc={rc} {out}")
+rc, out = judge("a", "b", "--json" + " " * 10 + "x"); check(rc == 2, "reconcile usage: cut option", f"rc={rc} {out}")
+group("FINAL needs two ledgers, verified evidence, one hold and one hashlock, and arguments that are not cut")
+
+# 5. The MCP server never serves the ledger that a cut path names
+rc, out = run("ledgerbol-mcp", "--snapshot", long, "--principal", "AUDITOR"); check(rc == 0, "MCP path of 192 characters", f"rc={rc} {out}")
+rc, out = run("ledgerbol-mcp", "--snapshot", long + "/nowhere", "--principal", "AUDITOR"); check(rc == 2, "MCP path of 200 characters", f"rc={rc} {out}")
+group("the MCP server refuses a path that it would cut")
+sys.exit(1 if bad else 0)
+PYEOF
+    rm -rf "$work"
+}
+
 # Issue #16: witnesses that sign checkpoints and refuse forks and rollbacks
 run_witness_tests() {
     echo "=== Running witness checkpoints: forks, rollbacks, stale signatures and lost state (#16) ==="
@@ -3207,7 +3396,7 @@ run_witness_tests() {
         mkdir -p bank/inbox bank/master bank/reports bank/schedules sigs
         ( cd bank; "$B/ledgerbol-init" >/dev/null )
         for i in op W1 W2 W3 STRANGER; do
-            echo "test seed of $i" > $i.seed; "$B/ledgerbol-pq" KEYGEN-SAFE $i.seed $i.key 05 $i.pub >/dev/null
+            echo "the seed of $i, for this test only" > $i.seed; "$B/ledgerbol-pq" KEYGEN-SAFE $i.seed $i.key 05 $i.pub >/dev/null
         done
         night bank 20261202 "ONE BOAT"; night bank 20261203
         for i in W1 W2 W3; do "$B/ledgerbol-witness" INIT $i.state BANK-A "$(value op)" 05 >/dev/null; done
@@ -3382,7 +3571,7 @@ PYEOF
         # Nothing happens with a key or an argument that cannot be right, and the earlier
         # answer stays as it was
         cp sigs/W1.chk keep/W1.chk; cp sigs/W1.sig keep/W1.sig
-        echo "another seed" > wrong.seed
+        echo "another seed than the one of W1, for this test" > wrong.seed
         refused 3 "$B/ledgerbol-witness" COSIGN W1.state c4.hist c4.chk c4.sig wrong.seed W1.key 05 W1 20261231 sigs
         "$B/ledgerbol-pq" KEYGEN-SAFE wrong.seed old.key 05 old.pub L-LMS >/dev/null
         refused 3 "$B/ledgerbol-witness" COSIGN W1.state c4.hist c4.chk c4.sig wrong.seed old.key 05 W1 20261231 sigs; says 'standard LMS key'
@@ -3504,6 +3693,7 @@ run_tests() {
     done
     run_file_block_tests
     run_ledger_corpus
+    run_evidence_review_tests
     run_batch_tests
     run_security_tests
     run_v2_tests

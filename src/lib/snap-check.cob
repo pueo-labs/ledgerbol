@@ -13,8 +13,9 @@ PROGRAM-ID. SNAP-CHECK.
 *>   - all 10 bound artifacts exist and re-hash to their manifest digests
 *>   - the chain seal and the manifest self-seal recompute
 *>   - the summary is well formed, committed, and reports all 7 invariants
-*>   - the master is within the account cap, balances to 0.00, matches the
-*>     control account count, and rebuilds the published Merkle Sum Root
+*>   - the master has 1 to 256 whole records in ascending order of account, each
+*>     with a valid balance, balances to 0.00, matches the control account count,
+*>     and rebuilds the published Merkle Sum Root
 *>   - open holds and pending approvals on file match the control counts
 *> Other states: UNVERIFIED-NO-MANIFEST, INCOMPLETE, INVALID.
 *>
@@ -70,6 +71,14 @@ WORKING-STORAGE SECTION.
 01  WS-KLEN                   PIC 9(4) COMP-5 VALUE 0.
 01  WS-BAD-HEX                PIC 9(4) COMP-5 VALUE 0.
 01  WS-ACCTS                  PIC 9(6) COMP-5 VALUE 0.
+01  WS-PREV-ACCT              PIC X(8) VALUE SPACES.
+01  WS-BLK-OP                 PIC X(1) VALUE "O".
+01  WS-BLK-PATH               PIC X(512) VALUE SPACES.
+01  WS-BLK-BUF                PIC X(4096) VALUE SPACES.
+01  WS-BLK-LEN                USAGE BINARY-LONG UNSIGNED VALUE 0.
+01  WS-BLK-ERR                PIC 9 VALUE 0.
+01  WS-BYTES                  PIC 9(6) COMP-5 VALUE 0.
+01  WS-REST                   PIC 9(6) COMP-5 VALUE 0.
 01  WS-MNY-TB                 PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-GEN-X                  PIC X(4) VALUE SPACES.
 01  WS-CTRL-SAVE              PIC X(160) VALUE SPACES.
@@ -308,6 +317,12 @@ CHECK-MASTER-CAP.
         MOVE "MISSING_MASTER" TO LK-REASON
         EXIT PARAGRAPH
     END-IF
+    PERFORM CHECK-MASTER-SIZE
+    IF LK-REASON NOT = SPACES
+        CLOSE MAST-FILE
+        EXIT PARAGRAPH
+    END-IF
+    MOVE SPACES TO WS-PREV-ACCT
     MOVE 0 TO WS-EOF WS-ACCTS WS-MNY-TB
     PERFORM UNTIL WS-EOF = 1
         READ MAST-FILE
@@ -321,9 +336,16 @@ CHECK-MASTER-CAP.
                 ELSE
                     IF WS-FSTAT NOT = "00" OR MAST-ACCT-ID IS NOT NUMERIC
                         OR MAST-BALANCE IS NOT NUMERIC
+                        OR (MAST-BALANCE = 0 AND MAST-REC(58:1) = X"0D")
                         MOVE "MALFORMED_MASTER" TO LK-REASON
                         MOVE 1 TO WS-EOF
                     ELSE
+                        *> Two rows of one account could show two balances
+                        IF MAST-ACCT-ID <= WS-PREV-ACCT
+                            MOVE "ACCOUNTS_NOT_IN_ORDER" TO LK-REASON
+                            MOVE 1 TO WS-EOF
+                        END-IF
+                        MOVE MAST-ACCT-ID  TO WS-PREV-ACCT
                         MOVE MAST-ACCT-ID  TO WML-ACCT-ID(WS-ACCTS)
                         MOVE MAST-AGENT-ID TO WML-AGENT-ID(WS-ACCTS)
                         MOVE MAST-STATUS   TO WML-STATUS(WS-ACCTS)
@@ -340,6 +362,25 @@ CHECK-MASTER-CAP.
         END-IF
     END-PERFORM
     CLOSE MAST-FILE
+    .
+
+CHECK-MASTER-SIZE.
+    *> COBOL does not report a last record that is cut off, and reads the next file in
+    *> pieces of that size. So the bytes are counted first, up to one record over the cap.
+    MOVE WS-PATH TO WS-BLK-PATH
+    MOVE 0 TO WS-BYTES
+    MOVE "O" TO WS-BLK-OP
+    CALL "FILE-BLOCK" USING WS-BLK-OP WS-BLK-PATH WS-BLK-BUF WS-BLK-LEN WS-BLK-ERR
+    MOVE "N" TO WS-BLK-OP
+    PERFORM UNTIL WS-BLK-ERR NOT = 0 OR WS-BYTES >= 257 * 115
+        CALL "FILE-BLOCK" USING WS-BLK-OP WS-BLK-PATH WS-BLK-BUF WS-BLK-LEN WS-BLK-ERR
+        IF WS-BLK-LEN = 0 EXIT PERFORM END-IF
+        ADD WS-BLK-LEN TO WS-BYTES
+    END-PERFORM
+    DIVIDE WS-BYTES BY 115 GIVING WS-I REMAINDER WS-REST
+    IF WS-BLK-ERR NOT = 0 OR WS-BYTES = 0 OR (WS-REST NOT = 0 AND WS-BYTES < 257 * 115)
+        MOVE "MALFORMED_MASTER" TO LK-REASON
+    END-IF
     .
 
 CHECK-ARTIFACTS.

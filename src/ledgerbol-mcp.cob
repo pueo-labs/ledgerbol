@@ -61,6 +61,7 @@ COPY "rej-rec.cpy".
 01  WS-ARGC                   PIC 9(4) COMP-5 VALUE 0.
 01  WS-ARG-I                  PIC 9(4) COMP-5 VALUE 0.
 01  WS-ARG-VAL                PIC X(256) VALUE SPACES.
+01  WS-LONG-ARG               PIC X(4096) VALUE SPACES.
 01  WS-ARG-UP                 PIC X(256) VALUE SPACES.
 01  WS-EXPECT                 PIC X(1) VALUE "N".
 01  WS-SNAP-DIR               PIC X(192) VALUE SPACES.
@@ -234,8 +235,15 @@ PARSE-ARGS.
     ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
     MOVE "N" TO WS-EXPECT
     PERFORM VARYING WS-ARG-I FROM 1 BY 1 UNTIL WS-ARG-I > WS-ARGC
-        MOVE SPACES TO WS-ARG-VAL WS-ARG-UP
-        ACCEPT WS-ARG-VAL FROM ARGUMENT-VALUE
+        MOVE SPACES TO WS-LONG-ARG WS-ARG-UP
+        ACCEPT WS-LONG-ARG FROM ARGUMENT-VALUE
+        *> A path that is cut names another ledger
+        IF WS-LONG-ARG(193:) NOT = SPACES
+            DISPLAY "MCP USAGE ERROR: argument " WS-ARG-I " is longer than 192 characters" UPON SYSERR
+            MOVE 2 TO RETURN-CODE
+            STOP RUN
+        END-IF
+        MOVE WS-LONG-ARG TO WS-ARG-VAL
         MOVE FUNCTION UPPER-CASE(FUNCTION TRIM(WS-ARG-VAL)) TO WS-ARG-UP
         EVALUATE TRUE
             WHEN WS-EXPECT = "S"
