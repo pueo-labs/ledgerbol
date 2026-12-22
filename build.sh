@@ -2814,6 +2814,9 @@ run_witness_tests() {
         refused 1 check bank; says '01 of 03'; cp keep/* sigs
         # Other ledger, other purpose: the operator's own signature is no witness
         cp c2.chk sigs/W3.chk; cp c2.sig sigs/W3.sig; refused 0 check bank; says '02 of 03'; rm sigs/W3.*
+        # The key of a witness, used for something else than a checkpoint of a witness
+        "$B/ledgerbol-pq" SIGN-SAFE W3.seed W3.key 05 W3 BANK-A CHECKPOINT 20261231 c2.chk sigs/W3.sig >/dev/null
+        cp c2.chk sigs/W3.chk; refused 0 check bank; says '02 of 03'; rm sigs/W3.*
         echo "PASS: two of three witnesses are needed, and each counts once"
 
         # A second history from the same operator, with the same balances
@@ -2940,13 +2943,16 @@ PYEOF
         for i in "INIT" "COSIGN W1.state" "NOTHING" ""; do refused 2 "$B/ledgerbol-witness" $i; done
         echo "PASS: lost, damaged and doubled witness state is refused"
 
-        # Policies that would weaken the check
+        # Policies that would weaken the check. The signatures are all good, so only the policy
+        # can be the reason to refuse.
+        publish bank c5; for i in W1 W2 W3; do cosign $i c5 >/dev/null; done
+        refused 0 check bank; says '03 of 03'
         cp policy policy.ok
         for i in 's/^W-HDR|02/W-HDR|00/' 's/^W-HDR|02|03/W-HDR|04|03/' 's/^W-HDR|02|03/W-HDR|02|02/' 's/|W2 /|W1 /' '1d' \
             "s/$(value W2)/$(value W1)/" 's/^W-KEY|W3/W-KEI|W3/' '/|W3/d'; do
             sed "$i" policy.ok > policy; ! cmp -s policy policy.ok || { echo "FAIL: '$i' changes nothing"; exit 1; }
             got=0; check bank >out.log 2>&1 || got=$?
-            [ "$got" -ne 0 ] && ! grep -q 'VERIFY RESULT: PASS' out.log || { echo "FAIL: policy change '$i' accepted"; cat out.log; exit 1; }
+            [ "$got" -ne 0 ] && grep -q 'VERIFY FAIL: witness policy' out.log && ! grep -q 'VERIFY RESULT: PASS' out.log || { echo "FAIL: policy change '$i' accepted"; cat out.log; exit 1; }
         done
         cp policy.ok policy
         echo "PASS: a policy with a mistake never passes"
