@@ -10,7 +10,17 @@ All ledgerbol CLI programs are 100% pure ISO COBOL, parse arguments via `ARGUMEN
 | `1` | Verification failure, invariant failure, or test assertion failure |
 | `2` | Usage error (unknown command/flag, misspelled `DRY-RUN`, invalid calendar date, duplicate flag) |
 | `3` | Policy refusal, active writer lock, exhausted durable leaf budget, or `UNRESOLVED` dual-ledger state |
-| `4` | Execution or I/O failure (missing snapshot, unreadable control file, commit I/O error) |
+| `4` | Execution or I/O failure (missing snapshot, unreadable control file, a file that could not be written completely) |
+
+Where a tool needs more than the table says:
+
+| Tool | Exit codes |
+|---|---|
+| `ledgerbol-init` | `3` when the directory already holds a ledger, which stays as it is. `2` for an invalid date or an extra argument |
+| `ledgerbol-inbox` | `1` when the content is refused, by `BUILD` or `CHECK`. `4` when a file cannot be read or written, or when the output is an existing file that is not an inbox file |
+| `ledgerbol status`, `ledgerbol receipt` | Exit `0` whatever the evidence state is. They answer the question what state the ledger is in, and `INVALID` is an answer. A script must read `evidenceState`. For an exit code, use `ledgerbol-verify` |
+| `ledgerbol-report`, `ledgerbol-export` | `1` when the files were written, but the newest generation is `INVALID` or `INCOMPLETE`. The reason is on `stderr` |
+| `ledgerbol-inquiry` | `4` when there is no ledger, or no terminal to read from |
 
 ## Safe Front-Door (`bin/ledgerbol`)
 - `bin/ledgerbol` (no args) or `bin/ledgerbol help`: prints safe help with zero workspace side effects.
@@ -19,6 +29,8 @@ All ledgerbol CLI programs are 100% pure ISO COBOL, parse arguments via `ARGUMEN
 - `bin/ledgerbol explain <code>`: plain-English explanation and next operator action for every reason code the close can write (`E001`-`E047`, `H001`).
 - `bin/ledgerbol pending [--workspace <dir>]`: every item awaiting approval with all its fields, the payer's balance now and after, the digest, and a line for `ledgerbol-inbox BUILD` that approves exactly that item.
 - `bin/ledgerbol lookup --agent <id> --seq <file-number> --ref <ref> [--workspace <dir>] [--json]`: what became of one payment. See below.
+- `--out` replaces an earlier receipt or an empty file, nothing else, and never an empty file with the name of a ledger file (`holds.g0001`). The file is read back, so a full disk gives exit `4`. A device such as `/dev/stdout` cannot be read back.
+- A workspace path has at most 192 characters and an output path 256. A longer one is refused.
 - `--json` mode emits exactly one valid JSON value on `stdout` with zero banners or color escape codes.
 
 ## What became of a payment (`ledgerbol lookup`)
@@ -46,6 +58,27 @@ The first line is the answer, the generation it is based on, and the reason code
 - An agent that sends a payment again without asking gets `E035` for the next 30 generations ([architecture.md](architecture.md), section 4.4). That protects against paying twice. It does not replace the question: only the lookup tells whether the first payment posted.
 - `ledgerbol.lookup.v1` has the fields `answer`, `generation`, `checkedUpTo`, `reasonCode` and `note`.
 
+## Inbox files (`bin/ledgerbol-inbox`)
+
+`BUILD` reads a text file with one header line and at most 256 detail lines. Lines that are empty or start with `#` are left out:
+
+```text
+H|<agent>|<file number>|<date>|<primary account>
+D|<reference>|<code>|<debit account>|<credit account>|<D, C or empty>|<amount>|<expiry date or 0>|<fee code>|<memo>
+```
+
+- An amount is digits with at most two decimals after a point: `1250`, `1250.5` or `1250.00`. `1,250.00` and `12.345` are refused.
+- No value is cut or guessed. The longest are: agent 12, reference 12, file number 6, code 3, account 8, fee code 4 and memo 68 characters. A memo cannot contain a `|`. An empty number is 0, and an account number can be written without its leading zeros.
+- Nothing is written unless every line is right. The output replaces an earlier inbox file or an empty `.txn` file, and no other file.
+- `CHECK` applies the rules the close has for a whole file: control totals, at most 256 details, nothing after the trailer, and lines of 128 characters. In a directory `inbox/` it also compares the agent with the file name. Rules that need the ledger, such as limits and balances, are left to the close.
+
+## Report and CSV files
+
+- `ledgerbol-report` writes the newest generation, `ledgerbol-report 0001` an older one. Only the newest one is checked against its manifest. For older ones, run `ledgerbol-verify`.
+- A generation without a readable summary shows `UNKNOWN` for its checks and counts, never `PASS` or zero.
+- `ledgerbol-export` stops with exit `4` when a journal is missing.
+- In the report and the CSV files, each byte that is not printable ASCII is shown as `?`, because it could control the reader's terminal. An accented letter becomes two. The journal keeps the original text.
+
 ## Recovery (`bin/ledgerbol-recover`)
 - `bin/ledgerbol-recover`: reports what an interrupted close left behind and changes nothing. Exit `0` when there is nothing to do, `3` when recovery is needed.
 - `bin/ledgerbol-recover --writer-stopped`: recovers and releases the lock. Exit `1` when the evidence does not allow it, `4` on an I/O failure.
@@ -65,7 +98,7 @@ The first line is the answer, the generation it is based on, and the reason code
 
 These states cover one generation. History, including a fall back to an older Merkle format, is checked only by `ledgerbol-verify`.
 
-A genuine zero is shown as `0`. A value that could not be read is `null` in JSON, `?` or `UNKNOWN` on the cockpit, and is never shown as zero. Lists cut at 128 rejects are labeled `PARTIAL`.
+A genuine zero is shown as `0`. A value that could not be read is `null` in JSON, `?` or `UNKNOWN` on the cockpit, and is never shown as zero. Lists cut at 128 rejects are labeled `PARTIAL`. An amount too wide for its column on the cockpit is `*TOO LARGE*`, never cut.
 
 ## Local MCP server (`bin/ledgerbol-mcp`)
 
@@ -96,12 +129,16 @@ Only the newest generation is checked. Run `ledgerbol-verify` on both nodes befo
 ## Close-and-Reconcile 3270 Workbench (`bin/ledgerbol-inquiry`)
 - **Close Cockpit (`M`) & Exception Cockpit (`X`):** displays generation, business date, evidence state, explicit `SYNTHETIC-ONLY READ-ONLY SNAPSHOT` indicator, and plain-English explanations before raw reject codes.
 - **Review for approval (`V`):** one held item per page with every field its digest covers, the payer's balance now and after, and the digest. Nothing is shown unless the snapshot is `VERIFIED-MANIFEST`. The cockpit only reads: approving is done with a line in the operator file.
+- **Pages (`N` and `P`):** accounts (`A`), journal (`J`), holds and pending items (`E`), rejects (`R`), exceptions (`X`) and guardrails (`G`) show `PAGE n OF m`. The journal holds the newest 1,024 rows of the ledger, and says so when there are more.
 - **Plain Shift Receipt (`Y`):** exports zero-ANSI plain text to `reports/shift-receipt.gNNNN.txt`.
 - **Three Palettes (`C` / `F2`):** cycles Phosphor Green (`G`), Amber (`A`), and Monochrome High-Contrast (`B`) with zero color-only meaning.
 
 ## Full Core Binary Reference
 
+`./bank` in these examples is a directory that holds a ledger, that is `master/`, `schedules/` and the rest. `a.pipe` is a text file in the format above. `ledgerbol-lab` takes `LOAN-CREATION` with `BASE`, `STRESS`, `BAD-POST`, `MERCHANT-SHORT` or `RESERVE-SHORT`, `ILLIQUIDITY` with `BASE` or `STRESS`, and `AUDIT-SCOPE` with `BASE`.
+
 ```sh
+mkdir -p inbox master schedules reports/advice                      # the directories of a new ledger
 ./build.sh                                                          # audit 7 COBOL rules, build all binaries
 ./build.sh test                                                     # run full unit, PQ, SHA-512, MCP, lab, UX, 7d & 30d suite
 ./bin/ledgerbol                                                     # safe front-door help (no side effects)
@@ -114,12 +151,14 @@ Only the newest generation is checked. Run `ledgerbol-verify` on both nodes befo
 ./bin/ledgerbol-pq KEYGEN-SAFE seed.txt key.state 05 agent.pub      # standard LMS key for 32 files; 10 = 1,024 files, takes over a minute
 ./bin/ledgerbol-inbox BUILD a.pipe inbox/RESEARCHER.txn             # package 128-byte inbox with control totals
 ./bin/ledgerbol-inbox CHECK inbox/RESEARCHER.txn                    # pre-flight check trailer totals
+mkdir -p preview                                                    # a dry run does not make its directory
 ./bin/ledgerbol-batch 20261202 DRY-RUN --out-dir ./preview          # isolated read-only preview (master/ untouched)
 ./bin/ledgerbol-batch 20261202                                      # commit next generation (single-writer locked)
 ./bin/ledgerbol-prove PROVE 20000001 proof.txt                      # new file only: emit O(log N) Merkle Sum inclusion proof
 ./bin/ledgerbol-prove VERIFY <mst-root> proof.txt                   # verify inclusion in a 0.00-sum root
 ./bin/ledgerbol-close 20261230                                      # period-end P&L close + 132-col income statement
 ./bin/ledgerbol-report                                              # generate 132-column greenbar audit report
+./bin/ledgerbol-report 0001                                         # the same for an older generation
 ./bin/ledgerbol-export                                              # export RFC-4180 accounts.csv and journal.csv
 ./bin/ledgerbol-verify --checkpoint ext.chk                         # genesis-to-tip replay + manifest + checkpoint check
 ./bin/ledgerbol-verify --write-checkpoint t.chk --write-history t.hist  # what a witness needs (docs/witness.md)

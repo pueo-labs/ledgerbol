@@ -59,4 +59,4 @@ A checkpoint from before v5.4.0 covers accounts and journals only. A list of ref
 
 ## 4. Non-goals and scope limits
 
-ledgerbol is an experimental research framework and deterministic batch settlement simulator using non-monetary units. Its pure-COBOL `SHA-256`, LMS and `L-LMS-SHA256` implementations are not FIPS-140 validated, are not hardened against timing or power side channels, do not encrypt files at rest, and must never be used to custody real funds or protect regulated assets. See [DISCLAIMER.md](DISCLAIMER.md).
+ledgerbol is an experimental research framework and deterministic batch settlement simulator using non-monetary units. Its pure-COBOL `SHA-256`, LMS and `L-LMS-SHA256` implementations are not FIPS-140 validated, are not hardened against timing or power side channels, do not encrypt files at rest, and must never be used to custody real funds or protect regulated assets. See [DISCLAIMER.md](../DISCLAIMER.md).

@@ -8,6 +8,11 @@ set -euo pipefail
 
 BIN="$(cd "$(dirname "$0")/.." && pwd)/bin"
 SEEDS="${1:-100}"
+if [ $# -gt 2 ] || ! [[ "$SEEDS" =~ ^[1-9][0-9]{0,5}$ ]]; then
+    echo "USAGE: tools/window.sh [number of seeds, 1 or more] [csv-file]" >&2; exit 2
+fi
+# Found out now, not after all the trials
+if [ -n "${2:-}" ] && ! : >> "$2"; then echo "FAIL: cannot write $2" >&2; exit 4; fi
 JOBS="$(nproc 2>/dev/null || echo 2)"
 if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ledgerbol-window.XXXXXX")"

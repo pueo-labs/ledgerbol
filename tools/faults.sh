@@ -14,6 +14,9 @@
 set -euo pipefail
 
 BIN="$(cd "$(dirname "$0")/.." && pwd)/bin"
+for seed in "$@"; do
+    [[ "$seed" =~ ^[0-9]{1,9}$ ]] || { echo "USAGE: tools/faults.sh [seed ...]   a seed is a number, not '$seed'" >&2; exit 2; }
+done
 JOBS="$(nproc 2>/dev/null || echo 2)"
 if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
 command -v strace >/dev/null 2>&1 || { echo "FAIL: strace is required for the fault simulation" >&2; exit 1; }

@@ -9,6 +9,7 @@
 set -euo pipefail
 
 BIN="$(cd "$(dirname "$0")/.." && pwd)/bin"
+[ $# -eq 1 ] || { echo "USAGE: tools/ledgers.sh <empty output directory>" >&2; exit 2; }
 OUT="$(mkdir -p "$1" && cd "$1" && pwd)"
 [ -z "$(ls -A "$OUT")" ] || { echo "FAIL: $OUT is not empty"; exit 1; }
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ledgerbol-ledgers.XXXXXX")"

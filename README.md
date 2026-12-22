@@ -46,8 +46,9 @@ Every product, library, auditor, generator, and test program in `src/`, `test/`,
 ./build.sh                        # audit all 7 COBOL rules and build all binaries
 ./build.sh test                   # run full unit, PQ, SHA-512, MCP, lab, UX, 7d & 30d suite
 ./bin/ledgerbol                   # show safe front-door CLI help (no side effects)
+mkdir -p inbox master schedules reports/advice   # the directories of a new ledger
 ./bin/ledgerbol-init              # initialize genesis master.g0000 and schedules
-./bin/ledgerbol-batch 20261202    # run nightly close (or add DRY-RUN --out-dir ./preview)
+./bin/ledgerbol-batch 20261202    # run nightly close (or mkdir -p preview and add DRY-RUN --out-dir ./preview)
 ./bin/ledgerbol status --json     # inspect read-only close cockpit summary in strict JSON
 ./bin/ledgerbol-verify            # independently replay genesis-to-tip seals & manifests
 ./bin/ledgerbol-inquiry           # launch 80x24 3270-style green/amber/monochrome workbench
