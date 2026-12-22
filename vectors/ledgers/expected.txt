@@ -1,0 +1,65 @@
+valid                       |PASS|- |Three nights and a period close
+valid-opening-only          |PASS|- |Only the opening generation
+valid-with-checkpoint       |PASS|- |Held checkpoint of the tip
+valid-old-checkpoint        |PASS|- |Held checkpoint, version 1, of an older generation
+valid-old-merkle-format     |PASS|- |Merkle root of format 1 in the first night only
+valid-old-no-manifest       |PASS|- |No manifest and no Merkle root in the first night, as before v4.0.0
+valid-wrong-interest        |PASS|- |One cent too much interest, on both sides and sealed: not covered, see SPEC 9.3
+valid-all-evidence-removed  |PASS|- |Every manifest and Merkle root deleted: looks like an old ledger, see SPEC 9.3
+valid-set-back-one-night    |PASS|- |Control file of the night before, later files still there: see SPEC 9.3
+control-cut                 |FAIL|1 |Malformed master/control.dat
+control-carriage-return     |FAIL|1 |Malformed master/control.dat
+control-not-committed       |FAIL|1 |Malformed master/control.dat
+opening-unbalanced          |FAIL|2 |Genesis trial balance nonzero
+opening-not-in-order        |FAIL|2 |[g0000]: Master record that is damaged or not in order
+missing-master              |FAIL|3 |[g0002]: Cannot open master
+missing-journal             |FAIL|3 |[g0002]: Cannot open journal
+missing-summary             |FAIL|3 |[g0002]: Cannot open summary
+summary-invariant-failed    |FAIL|3 |[g0002]: Summary of another generation
+summary-dry-run             |FAIL|3 |[g0002]: Summary of another generation
+summary-other-generation    |FAIL|3 |[g0002]: Summary of another generation
+summary-second-line         |FAIL|3 |[g0002]: Summary is not one complete line
+date-goes-back              |FAIL|3 |[g0003]: Business date 20261202 is before 20261203
+journal-unbalanced          |FAIL|4 |Journal legs do not sum to 0.00
+journal-row-from-elsewhere  |FAIL|4 |Journal row that is damaged or from another generation
+journal-row-other-date      |FAIL|4 |Journal row that is damaged or from another generation
+journal-not-in-order        |FAIL|4 |[g0002]: Journal rows not in order
+journal-cut-last-line       |FAIL|4 |master/journal.g0002 is not lines
+master-not-in-order         |FAIL|5 |[g0004]: Master record that is damaged or not in order
+balance-unsigned            |FAIL|5 |[g0004]: Master record that is damaged or not in order
+balance-bad-sign            |FAIL|5 |[g0004]: Master record that is damaged or not in order
+master-extra-bytes          |FAIL|5 |[g0004]: Master is not whole records
+escrow-account-twice        |FAIL|5 |[g0004]: Master record that is damaged or not in order
+balance-negative-zero       |FAIL|5 |[g0004]: Master record that is damaged or not in order
+balance-moved               |FAIL|5 |Roll-forward mismatch acct 20000002
+account-removed             |FAIL|5 |[g0004]: 
+escrow-released             |FAIL|6 |Escrow conservation mismatch
+escrow-blank-hold           |FAIL|6 |[g0002]: Hold record that is blank or damaged
+escrow-total-in-summary     |FAIL|6 |[g0002]: Summary has other digests or another escrow total
+summary-row-count           |FAIL|4 |[g0002]: Summary has another number of journal rows
+summary-rounding-balance    |FAIL|5 |[g0002]: Summary has another number of journal rows or rounding balance
+journal-changed             |FAIL|7 |[g0002]: Chain seal mismatch
+merkle-root-wrong           |FAIL|8 |Merkle Sum Root mismatch
+merkle-old-format-later     |FAIL|8 |[g0003]: Merkle Sum Root mismatch
+merkle-missing-later        |FAIL|8 |Merkle root missing after an earlier one
+manifest-wrong-parent       |FAIL|8 |[g0003]: Manifest header/chain/master mismatch
+manifest-missing-later      |FAIL|8 |[g0003]: Manifest missing after an earlier one
+manifest-seal-wrong         |FAIL|8 |Manifest self-seal mismatch
+manifest-extra-line         |FAIL|8 |[g0002]: Manifest header/chain/master mismatch
+rejects-changed             |FAIL|8 |Manifest REJECTS digest mismatch
+holds-missing               |FAIL|8 |Manifest HOLDS digest mismatch
+merkle-count-wrong          |FAIL|8 |[g0002]: Merkle record is not in the fixed form
+merkle-second-line          |FAIL|8 |[g0002]: Merkle record is not in the fixed form
+manifest-other-order        |FAIL|8 |[g0002]: Manifest is not in the fixed form
+manifest-carriage-return    |FAIL|8 |[g0002]: Manifest 
+evidence-missing-placeholder|FAIL|8 |[g0002]: Cannot read master/rejects.g0002
+tip-master-other            |FAIL|9 |Tip master hash != control.dat
+tip-set-back                |FAIL|9 |VERIFY FAIL
+tip-count-wrong             |FAIL|9 |ACCOUNT_COUNT_MISMATCH
+tip-count-no-evidence       |FAIL|9 |Number of accounts or open holds != control.dat
+tip-invariant-failed        |FAIL|3 |INVARIANT_FAILED
+tip-dry-run                 |FAIL|3 |SUMMARY_MISMATCH
+checkpoint-of-a-fork        |FAIL|10|Fork/rewrite detected
+checkpoint-rollback         |FAIL|10|Rollback detected
+checkpoint-changed-refusals |FAIL|10|Fork/rewrite detected
+checkpoint-wrong-interest   |FAIL|10|Fork/rewrite detected

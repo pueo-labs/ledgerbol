@@ -960,8 +960,8 @@ EOF
 
         # Attack 9: Revoked operator quorum member cannot satisfy M-of-N quorum!
         rm -f inbox/*
-        printf 'op-alice-seed-2026\n' > ../custody/opa.seed
-        printf 'op-bob-seed-2026\n' > ../custody/opb.seed
+        printf 'op-alice-seed-2026, for this test only\n' > ../custody/opa.seed
+        printf 'op-bob-seed-2026, for this test only\n' > ../custody/opb.seed
         "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN-SAFE ../custody/opa.seed ../custody/opa.state 01 ../custody/opa.pub L-LMS >/dev/null
         "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN-SAFE ../custody/opb.seed ../custody/opb.state 01 ../custody/opb.pub L-LMS >/dev/null
         local opa_root opb_root
@@ -2037,7 +2037,7 @@ IN
 D|BIG-1|XFR|20000001|20000002| |450.00|0|NONE|SAME REFERENCE, TOO LARGE
 IN
         night 20261204
-        expect "REFUSED g0003 E014" RESEARCHER 2 BIG-1
+        expect "REFUSED g0003 E035" RESEARCHER 2 BIG-1
         [ "$(grep -c 'BIG-1' master/journal.g0003)" -eq 2 ] || { echo "FAIL: the printed line did not approve BIG-1"; cat master/rejects.g0003; exit 1; }
         expect "POSTED g0003" RESEARCHER 1 BIG-1
         expect "REFUSED g0003 H001" CODER 1 BIG-2
@@ -2056,9 +2056,9 @@ D|PAY-1|XFR|20000001|20000002| |450.00|0|NONE|SAME REFERENCE, TOO LARGE
 IN
         night 20261205
         ! grep -q BIG-1 master/journal.g0004 || { echo "FAIL: an old approval posted a reused reference"; exit 1; }
-        expect "REFUSED g0004 E021" RESEARCHER 3 BIG-1
+        expect "REFUSED g0004 E035" RESEARCHER 3 BIG-1
         expect "POSTED g0003" RESEARCHER 1 BIG-1
-        expect "REFUSED g0004 E014" RESEARCHER 3 PAY-1
+        expect "REFUSED g0004 E035" RESEARCHER 3 PAY-1
         expect "POSTED g0001" RESEARCHER 1 PAY-1
         expect "REFUSED g0004 H001" CODER 1 BIG-3
         echo "PASS: approved, denied, expired and reused references are told apart"
@@ -2211,7 +2211,10 @@ IN
 D|ROT-1|ROT|20000001|20000001| |0.00|1|NONE|$(cut -d'|' -f3 key.pub)
 IN
         night 20261203
-        expect "NOT-SEEN g0002" RESEARCHER 2 ROT-1
+        rm inbox/*.txn
+        # A reference is free again after 30 generations
+        for i in $(seq 3 31); do night 20261203; done
+        expect "NOT-SEEN g0031" RESEARCHER 2 ROT-1
         note "a key rotation leaves no row" RESEARCHER 2 ROT-1
         note "still to be processed" RESEARCHER 1 NEW-1
         send RESEARCHER 1 20261204 20000001 <<'IN'
@@ -2221,14 +2224,14 @@ D|V|XFR|20000001|20000002| |311.00|0|NONE|EXPIRES
 IN
         "$ROOT_DIR/bin/ledgerbol-pq" SIGN test-seed-rotation 01 0000 RESEARCHER inbox/RESEARCHER.txn inbox/RESEARCHER.sig >/dev/null
         night 20261204
-        expect "HELD g0003 H001" RESEARCHER 1 X
+        expect "HELD g0032 H001" RESEARCHER 1 X
         expect "POSTED g0001" RESEARCHER 1 W
-        note "did not post (g0003 E014)" RESEARCHER 1 W
+        note "did not post (g0032 E014)" RESEARCHER 1 W
         send OPERATOR 2 20261205 12000000 <<'IN'
 D|X|REJ|20000001|20000002| |310.00|0|NONE|NO
 IN
         for i in 20261205 20261206 20261207 20261208; do night "$i"; done
-        for a in "X g0004" "V g0006"; do
+        for a in "X g0033" "V g0035"; do
             expect "POSTED g0001" RESEARCHER 1 "${a% *}"
             note "did not post (${a#* } H001)" RESEARCHER 1 "${a% *}"
             ! "$L" lookup --agent RESEARCHER --seq 1 --ref "${a% *}" | grep -q "Held first" || { echo "FAIL: ${a% *} is called posted and denied"; exit 1; }
@@ -2236,10 +2239,428 @@ IN
         # Before v5.2.0 there was no list of accepted files
         sed '/^FILES-ACCEPTED/,$d' master/replay.g0001 > t && mv t master/replay.g0001
         sed "s/^MF-SHA|REPLAY|.*/MF-SHA|REPLAY|$(sha256sum master/replay.g0001 | cut -d' ' -f1)/" master/manifest.g0001 > t && mv t master/manifest.g0001
-        expect "UNKNOWN g0007" OPERATOR 1 FRZ-1
+        expect "UNKNOWN g0036" OPERATOR 1 FRZ-1
         note "Generations from before v5.2.0" OPERATOR 1 FRZ-1
         expect "UNKNOWN g0001" RESEARCHER 1 W
         echo "PASS: a number and references used again after a rotation"
+    )
+    rm -rf "$work"
+}
+
+# Complete ledgers with a known verdict and the reason for it (#18)
+run_ledger_corpus() {
+    echo "=== Judging the ledgers in vectors/ledgers (#18) ==="
+    local name verdict rule text out rc n=0 args work
+    work="$(mktemp -d /tmp/ledgerbol-corpus.XXXXXX)"
+    while IFS='|' read -r name verdict rule text; do
+        name="${name%% *}"; verdict="${verdict%% *}"; args=(); rc=0
+        tar xzf "vectors/ledgers/$name.tar.gz" -C "$work"
+        [ ! -f "$work/$name/checkpoint" ] || args=(--checkpoint checkpoint)
+        out="$(cd "$work/$name" && timeout 60 "$ROOT_DIR/bin/ledgerbol-verify" "${args[@]}" 2>&1)" || rc=$?
+        if [ "$verdict" = PASS ]; then
+            [ "$rc" -eq 0 ] && grep -q '^VERIFY RESULT: PASS' <<< "$out"
+        else
+            [ "$rc" -eq 1 ] && ! grep -q 'RESULT: PASS' <<< "$out" && grep -qF -- "$text" <<< "$out"
+        fi || { echo "FAIL: $name: exit $rc, expected $verdict, rule $rule: $text"; echo "$out"; exit 1; }
+        n=$((n + 1))
+    done < vectors/ledgers/expected.txt
+    [ "$n" -eq "$(find vectors/ledgers -name '*.tar.gz' | wc -l)" ] || { echo "FAIL: $n ledgers judged, but there are others"; exit 1; }
+    rm -rf "$work"
+    echo "PASS: $n ledgers have the expected verdict for the expected reason"
+}
+
+# Functions for tests that write a ledger in $work, night by night
+ledger_helpers() {
+    # Usage: bank <dir> ; send <agent> <file-number> <date> <account> ; night <date>
+    bank() {
+        mkdir -p "$work/$1/inbox" "$work/$1/master" "$work/$1/schedules" "$work/$1/reports/advice"; cd "$work/$1"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+    }
+    send() {
+        { echo "H|$1|$2|$3|$4"; cat; } > drop.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD drop.pipe "inbox/$1.txn" >/dev/null
+    }
+    night() { "$ROOT_DIR/bin/ledgerbol-batch" "$1" > night.log 2>&1 || { echo "FAIL: close $1"; tail -5 night.log; exit 1; }; }
+    # Usage: paid <reference> <debit legs of agents in all journals> ; code <generation> <agent> <reference> <codes>
+    paid() {
+        got="$(cat master/journal.g* | grep -c "$1 .*+" || true)"
+        [ "$got" -eq "$2" ] || { echo "FAIL: $1 has $got debit legs, expected $2"; grep -h "$1" master/journal.g*; exit 1; }
+    }
+    code() {
+        got="$(awk -v a="$2" -v r="$3" '{ x = substr($0, 13, 12); y = substr($0, 31, 12); gsub(/ /, "", x); gsub(/ /, "", y)
+            if (x == a && y == r) printf "%s", substr($0, 43, 4) }' "master/rejects.$1")"
+        [ "$got" = "$4" ] || { echo "FAIL: $1 $2 $3 was refused with '$got', expected '$4'"; cat "master/rejects.$1"; exit 1; }
+    }
+    # Usage: refused <exit> <text> <program and arguments> ; the ledger must stay as it was
+    refused() {
+        local want="$1" text="$2" rc=0 before
+        shift 2
+        before="$(cat master/control.dat 2>&1; ls master)"
+        "$@" > night.log 2>&1 || rc=$?
+        [ "$rc" -eq "$want" ] && grep -qF "$text" night.log || { echo "FAIL: $* returned $rc, expected $want and '$text'"; cat night.log; exit 1; }
+        [ "$before" = "$(cat master/control.dat 2>&1; ls master)" ] || { echo "FAIL: $* changed the ledger"; exit 1; }
+    }
+}
+
+# What the hunt before v5.5.0 found in the batch and in init. Each group of checks here fails on the code before it.
+run_batch_hardening_tests() {
+    echo "=== Running the checks of the batch engine and init from the v5.5.0 review ==="
+    local work i a f got
+    work="$(mktemp -d /tmp/ledgerbol-hard.XXXXXX)"
+    ledger_helpers
+    # Usage: raw <agent> <file-number> <date> <account> ; writes records that 'inbox BUILD' would refuse
+    raw() {
+        python3 -c '
+import sys
+agent, seq, date, acct = sys.argv[1:]
+rows = [l.rstrip("\n").split("|") for l in sys.stdin]
+num = lambda x: int(x) if x.isdigit() else 0
+print(("H%-12s%06d%s%s" % (agent, int(seq), date, acct)).ljust(128))
+for r in rows:
+    print(("D%-12s%-3s%8s%8s%1s%015d%08d%-4s%s" % (r[1], r[2], r[3].zfill(8), r[4].zfill(8), r[5], int(r[6]), int(r[7]), r[8], r[9])).ljust(128))
+print(("T%06d%015d%016d" % (len(rows), sum(int(r[6]) for r in rows), sum(num(r[3]) + num(r[4]) for r in rows))).ljust(128))
+' "$@" > "inbox/$1.txn"
+    }
+    has() { grep -qF -- "$2" "$1" || { echo "FAIL: $1 lacks '$2'"; cat "$1"; exit 1; }; }
+    (
+        # init
+        bank i
+        cp -r . ../i0
+        refused 3 "a ledger is never replaced" "$ROOT_DIR/bin/ledgerbol-init" 20261201
+        rm master/control.dat
+        refused 3 "a ledger is never replaced" "$ROOT_DIR/bin/ledgerbol-init" 20261201
+        diff -r schedules ../i0/schedules
+        mkdir ../n; cd ../n
+        for a in 20261301 20260229 2026120 202612011 today "20261201 20261202" "--help"; do
+            i=0; mkdir -p master schedules
+            # shellcheck disable=SC2086
+            "$ROOT_DIR/bin/ledgerbol-init" $a > out 2>&1 || i=$?
+            [ "$i" -eq 2 ] && [ -z "$(ls master schedules | grep dat)" ] || { echo "FAIL: init $a gave $i"; cat out; exit 1; }
+        done
+        rm -r master schedules; i=0; "$ROOT_DIR/bin/ledgerbol-init" > out 2>&1 || i=$?
+        [ "$i" -eq 1 ]; has out "mkdir -p"
+        mkdir master; i=0; "$ROOT_DIR/bin/ledgerbol-init" > out 2>&1 || i=$?
+        [ "$i" -eq 1 ] && [ ! -e master/control.dat ]; has out "cannot write schedules/rates.dat"
+        mkdir schedules; "$ROOT_DIR/bin/ledgerbol-init" >/dev/null; rm -r schedules
+        rm -r master; mkdir -p master schedules; cp ../i0/schedules/rates.dat schedules; sed -i 1d schedules/rates.dat; cp schedules/rates.dat keep
+        "$ROOT_DIR/bin/ledgerbol-init" >/dev/null; cmp keep schedules/rates.dat
+        echo "PASS: init takes one real date, never replaces a ledger or a schedule, and says what it cannot write"
+    )
+    (
+        # A dry run beside a close uses files of its own
+        bank d
+        echo 'D|P-1|XFR|20000001|20000002| |5.00|0|NONE|PAY' | send RESEARCHER 1 20261202 20000001
+        echo mine > master/jrn-unsorted.tmp; echo mine > master/sort.wrk
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 DRY-RUN >/dev/null
+        [ "$(cat master/jrn-unsorted.tmp master/sort.wrk)" = "$(printf 'mine\nmine')" ] || { echo "FAIL: a dry run wrote the working files of the close"; exit 1; }
+        night 20261202
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        echo "PASS: a dry run does not touch the working files of a close"
+
+        # An emptied journal balances, but it is not the one that was sealed
+        night 20261203; night 20261204
+        for f in ": >" "grep -v P-1 ../d/master/journal.g0001 >"; do
+            rm -rf ../e; cp -r . ../e; cd ../e; eval "$f master/journal.g0001"
+            refused 2 "is missing or damaged" "$ROOT_DIR/bin/ledgerbol-batch" 20261205
+            cd ../d
+        done
+        echo "PASS: an emptied journal among the last 30 stops the close"
+    )
+    (
+        # One word used by two agents, and reversals of more than 64 payments
+        bank r
+        echo 'D|LUNCH|XFR|20000001|20000003| |5.00|0|NONE|A' | send RESEARCHER 1 20261202 20000001
+        printf '%s\n' 'D|LUNCH|XFR|20000002|20000003| |7.00|0|NONE|B' 'D|LONGNAME-1|XFR|20000002|20000003| |1.00|0|NONE|C' 'D|LONGNAME-2|XFR|20000002|20000003| |2.00|0|NONE|C' | send CODER 1 20261202 20000002
+        echo 'D|LUNCH|XFR|51000000|20000003| |500.00|0|NONE|FROM THE BANK' | send OPERATOR 9 20261202 12000000
+        night 20261202; rm inbox/*.txn; cp -r . ../r2
+        echo 'D|LUNCH|REV|0|0| |0.00|0|NONE|WHOSE' | send OPERATOR 10 20261203 12000000
+        night 20261203
+        code g0002 OPERATOR LUNCH E033
+        cd ../r2
+        printf '%s\n' 'D|LUNCH|REV|0|0| |0.00|0|NONE|AGENT=CODER NOT HUNGRY' 'D|LUNCH|REV|0|0| |0.00|0|NONE|AGENT=CODER' 'D|LUNCH|REV|0|0| |0.00|0|NONE|AGENT=RESEARCHER' \
+            'D|LONGNAME-1|REV|0|0| |0.00|0|NONE|ONE' 'D|LONGNAME-2|REV|0|0| |0.00|0|NONE|TWO' 'D|LUNCH|REV|0|0| |0.00|0|NONE|AGENT=OPERATOR' 'D|LUNCH|REV|0|0| |0.00|0|NONE|AGENT=REVIEWER' | send OPERATOR 10 20261203 12000000
+        night 20261203
+        code g0002 OPERATOR LUNCH E021E033; code g0002 OPERATOR LONGNAME-2 ''
+        [ "$(grep -c 'REV-LUN.*+0*700REVS' master/journal.g0002)" -eq 1 ] && [ "$(grep -c 'REV-LUN.*+0*500REVS' master/journal.g0002)" -eq 1 ] && [ "$(grep -c 'REV-LUN.*+0*50000REVS' master/journal.g0002)" -eq 1 ] || { echo "FAIL: reversals of LUNCH"; grep REV- master/journal.g0002; exit 1; }
+        [ "$(grep -o 'REV-LONG[^ ]*' master/journal.g0002 | sort -u | wc -l)" -eq 2 ] || { echo "FAIL: two reversals share one name"; exit 1; }
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        rm inbox/*
+        # 80 payments, each reversed once
+        { for i in $(seq 101 180); do echo "D|N$i|XFR|51000000|20000003| |1.00|0|NONE|MANY"; done; } | send OPERATOR 12 20261204 12000000
+        night 20261204
+        { for i in $(seq 101 180) 180; do echo "D|N$i|REV|0|0| |0.00|0|NONE|MANY"; done; } | send OPERATOR 13 20261205 12000000
+        night 20261205
+        code g0004 OPERATOR N180 E021
+        echo "PASS: a reversal names one payment of one agent, and none is made twice"
+    )
+    (
+        # Schedules with rows that say something else than was meant
+        bank c
+        while IFS='~' read -r f a; do
+            rm -rf ../x; cp -r . ../x; cd ../x
+            sed -i "$a" "schedules/$f.dat"
+            i=0; "$ROOT_DIR/bin/ledgerbol-batch" 20261202 > out 2>&1 || i=$?
+            [ "$i" -eq 2 ] && cmp -s ../c/master/control.dat master/control.dat || { echo "FAIL: $f with $a gave $i"; cat out; exit 1; }
+            has out "schedules/$f.dat"
+            cd ../c
+        done <<'IN'
+rates~1s/0035000/0.03500/
+rates~1s/OPERC/OPERX/
+rates~1s/50000000/50000009/
+rates~1s/50000000/29000000/
+rates~1s/OPER/OPRE/
+rates~1s/0035000/\t035000/
+fees~1s/^XFR/XFX/
+fees~1s/400000000070420000000030/400000000000420000000000/
+standing~1s/51000000/29000000/
+fees~1s/^\(XFR\).\{15\}/\1           0.05/
+fees~1s/40000000/40000009/
+standing~1s/DAILY /WEEKLY/
+standing~1s/STIPEND/A\tB/
+standing~1s/51000000/5100000X/
+standing~1s/$/ AND SO ON AND SO ON AND SO ON AND SO ON AND SO ON AND SO ON AND SO ON AND SO ON/
+IN
+        night 20261202
+        echo "PASS: a schedule row that cannot be read as meant stops the close"
+
+        # A standing order stops at the credit limit. ROGUE-BOT has 500.00 and no credit.
+        printf '%-12s%-8s%s%s%015d%s\n' STND-000001 DAILY 20000007 20000001 30000 RENT > schedules/standing.dat
+        night 20261203; code g0002 SYSTEM STND-000001 ''
+        night 20261204; code g0003 SYSTEM STND-000001 E016
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        echo "PASS: a standing order does not take an agent past its credit limit"
+    )
+    (
+        # Dates of holds and approvals
+        bank h
+        printf '%s\n' 'D|H-OK|HLD|20000001|20000002| |5.00|20261210|NONE|ON THE DAY' 'D|H-LATE|HLD|20000001|20000002| |5.00|20261209|NONE|A DAY BEFORE' \
+            'D|BIG|XFR|20000001|20000002| |310.00|0|NONE|WAITS' | send RESEARCHER 1 20261202 20000001
+        night 20261202; rm inbox/*
+        "$ROOT_DIR/bin/ledgerbol" pending | sed -n 's/^  \(D|BIG|APR.*\)/\1/p' > apr
+        { cat apr; for i in H-OK H-LATE; do echo "D|$i|CAP|20000001|20000002| |5.00|0|NONE|CAPTURE"; done; } | send OPERATOR 1 20261210 12000000
+        night 20261210
+        code g0002 OPERATOR BIG E030; code g0002 OPERATOR H-LATE E020; code g0002 OPERATOR H-OK ''
+        rm inbox/OPERATOR.txn
+        raw RESEARCHER 2 20261211 20000001 <<'IN'
+D|H-BAD1|HLD|20000001|20000002| |500|20261131|NONE|NO SUCH DAY
+D|H-BAD2|HLD|20000001|20000002| |500|99999999|NONE|NO SUCH DAY
+D|H-EVER|HLD|20000001|20000002| |500|0|NONE|NO LAST DAY
+IN
+        night 20261211
+        code g0003 RESEARCHER H-BAD1 E008; code g0003 RESEARCHER H-BAD2 E008; code g0003 RESEARCHER H-EVER ''
+        raw RESEARCHER 3 2026121X 20000001 <<< 'D|LOST|XFR|20000001|20000002| |500|0|NONE|DATE'
+        night 20261212; code g0004 RESEARCHER HEADER E001
+        raw RESEARCHER 3 20261213 2000000X <<< 'D|LOST|XFR|20000001|20000002| |500|0|NONE|ACCOUNT'
+        night 20261213; code g0005 RESEARCHER HEADER E001
+        echo "PASS: nothing is captured or approved after its last day, also when nights were skipped"
+    )
+    (
+        # New accounts: limits that are not digits, and the 65th agent
+        bank o
+        { for i in $(seq -w 1 55); do printf 'D|OPN-%s|OPN|200001%s|0| |0|0|NONE|%-12s%-24s%-4s%8s%8s%8s\n' "$i" "$i" "AGENT-$i" NEW OPER 00001000 "" ""; done
+          printf 'D|SPACE|OPN|20000301|0| |0|0|NONE|MY BOT      NEW\nD|SLASH|OPN|20000302|0| |0|0|NONE|A/B         NEW\n'; } | raw OPERATOR 1 20261202 12000000
+        night 20261202
+        code g0001 OPERATOR OPN-55 ''; code g0001 OPERATOR SPACE E008; code g0001 OPERATOR SLASH E008
+        { printf 'D|A|OPN|20000201|0| |0|0|NONE|%-12s%-24s%-4s%8s%8s%8s\n' AGENT-56 NEW OPER "" "" 1,000.00
+          printf 'D|B|OPN|20000202|0| |0|0|NONE|%-12s%-24s%-4s%8s%8s%8s\n' AGENT-56 NEW OPER 00001000 "" ""
+          printf 'D|C|OPN|20000203|0| |0|0|NONE|%-12s%-24s%-4s\n' AGENT-57 NEW OPER
+          printf 'D|D|OPN|20000204|0| |0|0|NONE|%-12s%-24s%-4s\n' AGENT-56 SECOND OPER; } | raw OPERATOR 2 20261203 12000000
+        night 20261203
+        code g0002 OPERATOR A E008; code g0002 OPERATOR B ''; code g0002 OPERATOR C E008; code g0002 OPERATOR D ''
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        echo "PASS: an account opens with readable limits, and only for an agent whose files a close can read"
+    )
+    (
+        # A group that is paid from two accounts: the funds of each count, not those of both
+        bank g
+        raw RESEARCHER 1 20261202 20000001 <<'IN'
+D|BOTH|CMP|21000001|20000003|D|30000|0|NONE|FROM THE RESERVE
+D|BOTH|CMP|20000001|20000003|D|29000|0|NONE|FROM OPERATING
+D|BOTH|CMP|20000001|20000003|C|59000|0|NONE|TO REVIEWER
+D|OVER|CMP|21000002|20000003|D|100|0|NONE|NOT THE OWNER
+D|OVER|CMP|21000002|20000003|C|100|0|NONE|NOT THE OWNER
+IN
+        night 20261202; code g0001 RESEARCHER BOTH ''; code g0001 RESEARCHER OVER E018E018
+        raw RESEARCHER 2 20261203 20000001 <<'IN'
+D|TWICE|CMP|21000001|20000003|D|15000|0|NONE|FROM THE RESERVE
+D|TWICE|CMP|21000001|20000003|D|15000|0|NONE|FROM THE RESERVE
+D|TWICE|CMP|20000001|20000003|C|30000|0|NONE|MORE THAN IT HAS
+IN
+        night 20261203; code g0002 RESEARCHER TWICE E018E018E018
+        echo "PASS: a group is checked against the limits and funds of each account that pays"
+    )
+    (
+        # The end of the calendar
+        mkdir -p "$work/z/inbox" "$work/z/master" "$work/z/schedules" "$work/z/reports/advice"; cd "$work/z"
+        "$ROOT_DIR/bin/ledgerbol-init" 99991231 >/dev/null
+        cp master/control.dat before; i=0; "$ROOT_DIR/bin/ledgerbol-batch" > out 2>&1 || i=$?
+        [ "$i" -eq 2 ] && cmp -s before master/control.dat || { echo "FAIL: close after 99991231 gave $i"; cat out; exit 1; }
+        has out "no business date after"
+        echo "PASS: no close after the last date of the calendar"
+    )
+    rm -rf "$work"
+}
+
+# One reference, one payment (#24), and what a close checks before it starts (#23)
+run_reference_tests() {
+    echo "=== Running one payment per reference, shares, and the checks before a close (#24, #23) ==="
+    local work i a f got
+    work="$(mktemp -d /tmp/ledgerbol-refs.XXXXXX)"
+    ledger_helpers
+    (
+        bank a
+        pay() { cat <<'IN'
+D|RENT|XFR|20000001|20000002| |20.00|0|NONE|RENT
+D|GROUP|CMP|20000001|20000002|D|9.00|0|NONE|TWO PAYEES
+D|GROUP|CMP|20000001|20000002|C|4.00|0|NONE|TWO PAYEES
+D|GROUP|CMP|20000001|20000003|C|5.00|0|NONE|TWO PAYEES
+D|SHARE|SPL|20000001|20000002|D|8.00|0|NONE|SPLIT
+D|SHARE|SPL|20000001|20000002|C|0.00|1|NONE|SPLIT
+D|SHARE|SPL|20000001|20000003|C|0.00|3|NONE|SPLIT
+D|ESCROW|HLD|20000001|20000002| |7.00|20270101|NONE|HOLD
+D|LARGE|XFR|20000001|20000002| |310.00|0|NONE|WAITS FOR APPROVAL
+D|REFUSED|XFR|20000001|20000002| |450.00|0|NONE|OVER THE CAP
+IN
+        }
+        # Sent, then resent by an agent that restarted and only knows the next number
+        pay | send RESEARCHER 1 20261202 20000001
+        echo 'D|RENT|XFR|20000002|20000003| |3.00|0|NONE|SAME WORD, OTHER AGENT' | send CODER 1 20261202 20000002
+        night 20261202
+        code g0001 RESEARCHER LARGE H001; code g0001 RESEARCHER REFUSED E014
+        rm inbox/CODER.txn
+        pay | send RESEARCHER 2 20261203 20000001
+        night 20261203
+        for a in "RENT E035" "GROUP E035E035E035" "SHARE E035E035E035" "ESCROW E035" "LARGE E035" "REFUSED E014"; do code g0002 RESEARCHER $a; done
+        paid RENT 2; paid GROUP 1; paid SHARE 1; paid ESCROW 1; paid LARGE 0
+        echo "PASS: the same payments under a new file number are not made again, waiting ones included"
+
+        # The operator decides first, then the agent's file. CAP and REL use the hold's reference.
+        { "$ROOT_DIR/bin/ledgerbol" pending | sed -n 's/^  \(D|LARGE|APR.*\)/\1/p'; echo 'D|ESCROW|CAP|20000001|20000002| |7.00|0|NONE|CAPTURE'; } | send OPERATOR 1 20261204 12000000
+        pay | send RESEARCHER 3 20261204 20000001
+        night 20261204
+        for a in "LARGE E035" "ESCROW E035" "RENT E035"; do code g0003 RESEARCHER $a; done
+        code g0003 OPERATOR ESCROW ''
+        paid LARGE 1; paid ESCROW 2
+        grep -q 'LARGE  *E035.*g0003' master/rejects.g0003 || { echo "FAIL: the refusal does not say when it was paid"; cat master/rejects.g0003; exit 1; }
+
+        # What was refused, denied or has expired was never paid
+        send RESEARCHER 4 20261205 20000001 <<'IN'
+D|REFUSED|XFR|20000001|20000002| |45.00|0|NONE|CORRECTED
+D|DENIED|XFR|20000001|20000002| |311.00|0|NONE|WAITS
+D|LAPSED|XFR|20000001|20000002| |312.00|0|NONE|WAITS
+D|TWICE|XFR|20000001|20000002| |1.00|0|NONE|FIRST
+D|TWICE|XFR|20000001|20000003| |2.00|0|NONE|OTHER PAYEE
+D|MIXED|HLD|20000001|20000002| |1.00|20270101|NONE|FIRST
+D|MIXED|XFR|20000001|20000002| |1.00|0|NONE|OTHER CODE
+IN
+        rm inbox/OPERATOR.txn
+        night 20261205
+        code g0004 RESEARCHER TWICE E035; code g0004 RESEARCHER MIXED E035; code g0004 RESEARCHER REFUSED ''
+        rm inbox/RESEARCHER.txn
+        echo 'D|DENIED|REJ|20000001|20000002| |311.00|0|NONE|NO' | send OPERATOR 2 20261206 12000000
+        for i in 20261206 20261207 20261208 20261209; do night "$i"; done
+        send RESEARCHER 5 20261210 20000001 <<'IN'
+D|DENIED|XFR|20000001|20000002| |31.00|0|NONE|SMALLER
+D|LAPSED|XFR|20000001|20000002| |32.00|0|NONE|SMALLER
+IN
+        night 20261210
+        paid REFUSED 1; paid TWICE 1; paid DENIED 1; paid LAPSED 1
+        echo "PASS: refused, denied and expired payments leave their reference free"
+
+        # 30 generations: RENT was paid in g0001
+        for i in $(seq 10 30); do night 20261211; done
+        echo 'D|RENT|XFR|20000001|20000002| |20.00|0|NONE|RENT' | send RESEARCHER 6 20261212 20000001
+        night 20261212
+        code g0031 RESEARCHER RENT E035
+        echo 'D|RENT|XFR|20000001|20000002| |20.00|0|NONE|RENT' | send RESEARCHER 7 20261212 20000001
+        night 20261212
+        paid RENT 3
+        echo "PASS: a reference is refused for 30 generations and free in the 31st"
+
+        # An old journal that cannot be read must not look like one without payments
+        for f in "rm master/journal.g0020" "sed -i 1d master/journal.g0004" "sed -i 1s/+0/+1/ master/journal.g0009" "cp master/journal.g0010 master/journal.g0009"; do
+            rm -rf ../d; cp -r . ../d; cd ../d
+            $f
+            refused 2 "is missing or damaged" "$ROOT_DIR/bin/ledgerbol-batch" 20261213
+            cd ../a
+        done
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null || { echo "FAIL: verify"; exit 1; }
+        echo "PASS: a missing or damaged journal among the last 30 stops the close"
+    )
+    (
+        # The daily limit of RESEARCHER is 500.00 per date, however many closes there are
+        bank l
+        echo "D|DAY-1|XFR|20000001|20000002| |290.00|0|NONE|FIRST PART" | send RESEARCHER 1 20261202 20000001
+        echo 'D|FUND|XFR|51000000|20000001| |5000.00|0|NONE|FUNDING' | send OPERATOR 1 20261202 12000000
+        night 20261202
+        rm inbox/OPERATOR.txn
+        printf '%s\n' 'D|DAY-4|XFR|20000001|20000002| |210.01|0|NONE|ONE CENT TOO MUCH' 'D|DAY-5|HLD|20000001|20000002| |210.00|20270101|NONE|EXACTLY' | send RESEARCHER 2 20261202 20000001
+        night 20261202
+        code g0002 RESEARCHER DAY-4 E015; code g0002 RESEARCHER DAY-5 ''
+        rm inbox/RESEARCHER.txn
+        night 20261202
+        echo 'D|DAY-6|XFR|20000001|20000002| |0.01|0|NONE|LIMIT USED UP' | send RESEARCHER 3 20261202 20000001
+        night 20261202
+        code g0004 RESEARCHER DAY-6 E015
+        echo 'D|DAY-7|XFR|20000001|20000002| |290.00|0|NONE|NEXT DATE' | send RESEARCHER 4 20261203 20000001
+        night 20261203
+        code g0005 RESEARCHER DAY-7 ''
+        echo "PASS: several closes for one date share one daily limit"
+    )
+    (
+        # 64 open holds and 64 waiting approvals for each agent
+        bank s
+        { for i in $(seq 1 65); do echo "D|H$i|HLD|20000001|20000002| |0.01|20270101|NONE|HOLD"; done; } | send RESEARCHER 1 20261202 20000001
+        { for i in $(seq 1 65); do echo "D|O$i|HLD|12000000|20000002| |0.01|20270101|NONE|HOLD"; done; } | send OPERATOR 1 20261202 12000000
+        echo 'D|MINE|HLD|20000002|20000003| |0.01|20270101|NONE|ANOTHER AGENT' | send CODER 1 20261202 20000002
+        night 20261202
+        code g0001 RESEARCHER H64 ''; code g0001 RESEARCHER H65 E021; code g0001 OPERATOR O65 ''; code g0001 CODER MINE ''
+        # One released, one free place
+        rm inbox/CODER.txn
+        echo 'D|H1|REL|20000001|20000002| |0.01|0|NONE|RELEASE' | send OPERATOR 2 20261203 12000000
+        printf '%s\n' 'D|H66|HLD|20000001|20000002| |0.01|20270101|NONE|FITS' 'D|H67|HLD|20000001|20000002| |0.01|20270101|NONE|DOES NOT' | send RESEARCHER 2 20261203 20000001
+        night 20261203
+        code g0002 RESEARCHER H66 ''; code g0002 RESEARCHER H67 E021
+        for i in 1 2 3; do echo "D|DAY-$i|LIM|20000001|20000001| |0.00|0|DAY|NO DAILY LIMIT"; done | send OPERATOR 3 20261204 12000000
+        { for i in $(seq 1 65); do echo "D|P$i|XFR|20000001|20000002| |300.01|0|NONE|WAITS"; done; } | send RESEARCHER 3 20261204 20000001
+        night 20261204
+        code g0003 RESEARCHER P64 H001; code g0003 RESEARCHER P65 E021
+        echo "PASS: 64 holds and 64 approvals for each agent, and no share for the operator's holds"
+    )
+    (
+        # Files of the newest generation that were changed since the last close
+        bank o
+        printf '%s\n' 'D|ESC-1|HLD|20000001|20000002| |10.00|20270101|NONE|HOLD' 'D|BIG-1|XFR|20000001|20000002| |350.00|0|NONE|WAITS' | send RESEARCHER 1 20261202 20000001
+        night 20261202; night 20261203
+        rm inbox/*.txn
+        for f in holds pending replay journal rejects manifest; do
+            rm -rf ../d; cp -r . ../d; cd ../d
+            if [ "$f" = manifest ]; then rm master/manifest.g0002; else echo "x" >> "master/$f.g0002"; fi
+            refused 2 "g0002 does not match its manifest" "$ROOT_DIR/bin/ledgerbol-batch" 20261204
+            refused 2 "g0002 does not match its manifest" "$ROOT_DIR/bin/ledgerbol-close" 20261204
+            cd ../o
+        done
+        echo "PASS: neither close starts from holds, approvals, file numbers or a journal that were changed"
+
+        # The lock belongs to the process. Another program holds it for a moment here.
+        cp master/control.dat held
+        for a in "ledgerbol-batch 20261204" "ledgerbol-close 20261204" "ledgerbol-recover --writer-stopped"; do
+            refused 3 "another program is writing to this ledger" python3 -c '
+import fcntl, subprocess, sys
+f = open("master/writer.lock", "a")
+fcntl.lockf(f, fcntl.LOCK_EX)
+sys.exit(subprocess.run(sys.argv[1:]).returncode)' "$ROOT_DIR/bin/"$a
+        done
+        cmp -s held master/control.dat
+        # Eight closes at the same instant: each one closes a night or is refused
+        for i in 1 2 3 4 5 6 7 8; do { "$ROOT_DIR/bin/ledgerbol-batch" 20261204 > "log$i" 2>&1 && echo 0 || echo "$?"; } > "rc$i" & done
+        wait
+        i="$(cat rc? | grep -c '^0$' || true)"
+        [ "$i" -ge 1 ] && [ "$((i + $(cat rc? | grep -c '^3$' || true)))" -eq 8 ] || { echo "FAIL: exits of eight closes: $(cat rc? | tr '\n' ' ')"; cat log?; exit 1; }
+        [ "$(cut -c1-4 master/control.dat)" = "$(printf '%04d' "$((2 + i))")" ] || { echo "FAIL: $i closes succeeded from g0002, control says $(cut -c1-4 master/control.dat)"; exit 1; }
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null || { echo "FAIL: verify after closes at the same instant"; exit 1; }
+        night 20261205
+        echo "PASS: one writer at a time, and the lock goes with the process"
     )
     rm -rf "$work"
 }
@@ -2304,7 +2725,7 @@ assert node == root, "signature"
 PYEOF
     (
         cd "$work"
-        echo "seed of agent one, test only" > s1; echo "seed two, test only" > s2
+        echo "the seed of agent one, for this test only" > s1; echo "the seed of agent two, for this test only" > s2
         echo "first file" > a.txn; echo "second file" > b.txn
         "$PQ" KEYGEN-SAFE s1 k1 05 p1 > out.txt
         grep -q 'algorithm=LMS-SHA256-M32-H5-W4' out.txt || { echo "FAIL: new keys are not standard LMS"; exit 1; }
@@ -2494,7 +2915,7 @@ IN
             "$ROOT_DIR/bin/ledgerbol-inbox" BUILD drop.pipe "inbox/$1.txn" >/dev/null
         }
         "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
-        echo old > so; echo new > sn; echo alice > sa; echo bob > sb
+        for i in o n a b; do echo "the seed of key $i, for this test only" > s$i; done
         "$PQ" KEYGEN-SAFE so ko 01 po L-LMS >/dev/null
         "$PQ" KEYGEN-SAFE sn kn 05 pn >/dev/null
         "$PQ" KEYGEN-SAFE sa ka 05 pa >/dev/null
@@ -2749,6 +3170,291 @@ run_model_tests() {
     rm -rf "$work"
 }
 
+run_cli_hardening_tests() {
+    echo "=== Running the command-line tools with wrong arguments, odd input and full disks ==="
+    local work
+    work="$(mktemp -d /tmp/ledgerbol-cli.XXXXXX)"
+    WORK="$work" ROOT="$ROOT_DIR" python3 -I - <<'PYEOF'
+import csv, os, pty, re, select, shutil, struct, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
+work, root = os.environ["WORK"], os.environ["ROOT"]
+bins, bad = root + "/bin/", []
+
+def check(ok, what, seen=""):
+    if not ok:
+        bad.append(what)
+        print(f"FAIL: {what}: {str(seen)[:400]}")
+
+def run(cwd, *cmd, limit=None, secs=60):
+    """limit: no file may grow past this many KB, which is how a full disk looks to the program"""
+    name = cmd[0] if "/" in cmd[0] else bins + cmd[0]
+    if limit is None: full = [name, *cmd[1:]]
+    else: full = ["bash", "-c", 'trap "" XFSZ; ulimit -f "$0"; exec "$@"', str(limit), name, *cmd[1:]]
+    try: r = subprocess.run(full, cwd=os.path.join(work, cwd), stdin=subprocess.DEVNULL, capture_output=True, timeout=secs)
+    except subprocess.TimeoutExpired: return "timeout", "", ""
+    return r.returncode, r.stdout.decode("latin-1"), r.stderr.decode("latin-1")
+
+def path(*p): return os.path.join(work, *p)
+def rd(*p):
+    try: return open(path(*p), "rb").read()
+    except OSError: return b""
+def wr(data, *p): open(path(*p), "wb").write(data if isinstance(data, bytes) else data.encode())
+def clone(new, old="base"): shutil.copytree(path(old), path(new)); return new
+
+def send(d, agent, seq, date, acct, lines):
+    wr(f"H|{agent}|{seq}|{date}|{acct}\n".encode() + b"".join(l + b"\n" for l in lines), d, "drop.pipe")
+    r = run(d, "ledgerbol-inbox", "BUILD", "drop.pipe", f"inbox/{agent}.txn")
+    if r[0]: sys.exit(f"FAIL: fixture {agent} {r}")
+def close(d, date):
+    r = run(d, "ledgerbol-batch", date)
+    if r[0]: sys.exit(f"FAIL: fixture close {date} {r}")
+    for f in os.listdir(path(d, "inbox")): os.remove(path(d, "inbox", f))
+
+# 0. The quick start of the README, as written
+os.mkdir(path("quick"))
+mk = next((l for l in open(root + "/README.md") if l.startswith("mkdir ")), "true")
+subprocess.run(["bash", "-c", mk], cwd=path("quick"))
+r = run("quick", "ledgerbol-init")
+check(r[0] == 0 and rd("quick", "master", "control.dat"), "the quick start of the README makes a ledger", r)
+for doc in ("README.md", "docs/security.md", "docs/cli-contract.md"):
+    for link in re.findall(r"\]\(([^)#:]+)[)#]", open(f"{root}/{doc}", encoding="utf-8").read()):
+        check(os.path.exists(os.path.join(root, os.path.dirname(doc), link)), f"dead link in {doc}", link)
+
+# The ledger for the rest: odd texts, a very large balance, and long lists
+for d in ("inbox", "master", "schedules", "reports/advice"): os.makedirs(path("base", d))
+run("base", "ledgerbol-init", "20261201")
+send("base", "OPERATOR", 1, "20261202", "12000000", [b"D|BIG|XFR|51000000|20000002| |9000000000000.00|0|NONE|FUNDING"]
+     + [b"D|%s%d|LIM|%d|%d| |0.00|0|%s|OFF" % (l, a, a, a, l) for a in (20000001, 20000002) for l in (b"TXN", b"DAY")])
+send("base", "RESEARCHER", 1, "20261202", "20000001", [b'D|A,B"C|XFR|20000001|20000002| |1.00|0|NONE|say "hi", \xc2\x9b2J\x7f'])
+close("base", "20261202")
+send("base", "CODER", 1, "20261203", "20000002", [b"D|TENMILLION|XFR|20000002|20000001| |10000000|0|NONE|LARGE"])
+send("base", "RESEARCHER", 2, "20261203", "20000001",
+     [b"D|HOLD-%02d|HLD|20000001|20000002| |1|20261231|NONE|H" % i for i in range(10)]
+     + [b"D|PEND-%02d|XFR|20000001|20000002| |300.5|0|NONE|P" % i for i in range(9)]
+     + [b"D|REJ-%02d|XFR|20000001|77777777| |1.00|0|NONE|R" % i for i in range(29)] + [b"D|R\xc2\x9bEND|XFR|20000001|77777777| |1.00|0|NONE|R"])
+close("base", "20261203")
+r = run("base", "ledgerbol", "status")
+check("VERIFIED-MANIFEST" in r[1] and " / 10 / 30 " in r[1], "the fixture holds 10 items and refuses 30", r)
+
+# 1. BUILD takes a value as it is or refuses it
+HEAD = "H|CODER|7|20261202|20000002\n"
+def build(row, head=HEAD, out="t.txn"):
+    wr(head + row + "\n", "base", "t.pipe")
+    return run("base", "ledgerbol-inbox", "BUILD", "t.pipe", out)
+def row(ref="R", code="XFR", dr="20000002", cr="20000001", flag=" ", amount="1.00", date="0", fee="NONE", memo="M"):
+    return "|".join(("D", ref, code, dr, cr, flag, amount, date, fee, memo))
+for a in ("1,250.00", "abc", "12 50", "12.345", "99999999999999.00", "-5.00", "1e3", ".", "1.2.3", "+4"):
+    r = build(row(amount=a)); check(r[0] == 1 and "amount" in r[2] and not rd("base", "t.txn"), f"BUILD refuses the amount {a}", r)
+for name, line in {"account": row(dr="200000021"), "reference": row(ref="THIRTEEN-CHAR"), "code": row(code="TRANSFER"), "fee": row(fee="STDX9"),
+                   "memo": row(memo="M" * 69), "bar": row(memo="A|B"), "date": row(date="2026123"[:7] + "111"), "letters": row(cr="2000000A")}.items():
+    r = build(line); check(r[0] == 1 and not rd("base", "t.txn"), f"BUILD refuses a wrong {name}", r)
+for name, head in {"agent": "H|LONG-AGENT-NAME|1|20261202|1\n", "file number": "H|CODER|1234567|20261202|1\n"}.items():
+    r = build(row(), head); check(r[0] == 1 and not rd("base", "t.txn"), f"BUILD refuses a wrong {name}", r)
+for a, cents in {"1250": 125000, "1250.5": 125050, "0.05": 5, ".5": 50, "7.": 700, "": 0, "9999999999999.99": 999999999999999}.items():
+    r = build(row(amount=a)); check(r[0] == 0 and rd("base", "t.txn").splitlines()[1][33:48] == b"%015d" % cents, f"BUILD takes the amount {a or 'empty'}", (r, rd("base", "t.txn")))
+r = build("D|S|xfr|21|22||1|||"); check(r[0] == 0 and rd("base", "t.txn").splitlines()[1][13:33] == b"XFR0000002100000022 ", "BUILD takes short account numbers and empty fields", (r, rd("base", "t.txn")))
+good = rd("base", "t.txn")
+r = build(row(amount="abc")); check(r[0] == 1 and rd("base", "t.txn") == good, "a bad pipe file leaves the earlier inbox file alone", r)
+
+# 2. BUILD replaces only inbox files, and notices a full disk
+before = (HEAD + row() + "\n").encode(); staged = lambda: wr(before, "base", "s.pipe")
+staged()
+r = run("base", "ledgerbol-inbox", "BUILD", "s.pipe", "s.pipe"); check(r[0] == 4 and rd("base", "s.pipe") == before, "BUILD does not replace its input", r)
+staged(); clone("eat"); ctrl = rd("base", "master/control.dat")
+r = run("eat", "ledgerbol-inbox", "BUILD", "s.pipe", "master/control.dat"); check(r[0] == 4 and rd("eat", "master/control.dat") == ctrl, "BUILD does not replace a ledger file", r)
+r = run("base", "ledgerbol-inbox", "BUILD", "s.pipe", "full.txn", limit=0); check(r[0] == 4 and "BUILD OK" not in r[1], "BUILD on a full disk", r)
+os.mkdir(path("base", "my dir"))
+r = run("base", "ledgerbol-inbox", "BUILD", "s.pipe", "my dir/CODER.txn"); check(r[0] == 0 and rd("base", "my dir/CODER.txn") and not rd("base", "my"), "BUILD takes a path with a space", r)
+
+# 3. CHECK refuses what the close refuses
+many = "\n".join(row(ref=f"N{i}") for i in range(257))
+r = build(many, out="many.txn"); check(r[0] == 1 and "256" in r[2] and not rd("base", "many.txn"), "BUILD refuses 257 details", r)
+r = build("\n".join(many.split("\n")[:256]), out="many.txn"); check(r[0] == 0, "BUILD takes 256 details", r)
+rows = rd("base", "many.txn").splitlines()
+def checked(name, lines, code):
+    wr(b"".join(l + b"\n" for l in lines), "base", name)
+    r = run("base", "ledgerbol-inbox", "CHECK", name); check(r[0] == (1 if code else 0) and code in r[2], f"CHECK {name} gives {code or 'PASS'}", r)
+t = rows[-1]
+checked("m256.txn", rows, "")
+checked("m257.txn", rows[:-1] + [rows[1], b"T%06d%017d%012d" % (257, 25700, 257 * 40000003) + t[36:]], "E008")
+r = build(row(), out="one.txn"); one = rd("base", "one.txn").splitlines()
+checked("late.txn", one + [one[1]], "E004")
+checked("inbox/WRONG.txn", one, "E002"); checked("inbox/CODER.txn", one, "")
+for f in ("WRONG.txn", "CODER.txn"): os.remove(path("base", "inbox", f))
+
+# 4. The report shows whole amounts, and only checks it has evidence for
+def report(d, *a, **k): return run(d, "ledgerbol-report", *a, **k)
+r = report("base", "2"); rep = rd("base", "reports/greenbar.g0002.txt").decode("latin-1")
+check(r[0] == 0 and len(re.findall(r"20000002 .*-900\d{10}\.\d\d", rep)) == 2 and "9000000000060.00" in rep, "the report shows balances over 10 digits", (r, [l for l in rep.splitlines() if "20000002" in l][:2]))
+check(rep.isascii() and "R??END" in rep and rep.count("  PASS") >= 7, "the report shows bytes that control a terminal as ?", [l for l in rep.splitlines() if "END" in l])
+clone("nosum"); os.remove(path("nosum", "master/summary.g0002")); r = report("nosum"); rep = rd("nosum", "reports/greenbar.txt").decode("latin-1")
+check(r[0] == 1 and "PASS" not in rep and "UNKNOWN" in rep and "NOT VERIFIED" in rep, "a report without a summary shows no PASS", r)
+clone("forged"); m = rd("forged", "master/master.g0002"); m = bytearray(m)
+m[m.index(b"20000001") + 56] ^= 0x10; wr(bytes(m), "forged", "master/master.g0002")
+r = report("forged"); rep = rd("forged", "reports/greenbar.txt").decode("latin-1")
+tb = [l for l in rep.splitlines() if "GENERAL LEDGER TRIAL BALANCE" in l]
+check(r[0] == 1 and "NOT VERIFIED" in rep and tb and "FAIL" in tb[0], "a report on a changed master", (r, tb))
+report("base", "0000"); rep = rd("base", "reports/greenbar.g0000.txt").decode("latin-1")
+tip = rd("base", "master/control.dat").decode("latin-1")
+check("UNKNOWN" in rep and tip[76:140] not in rep and "2026-12-03" not in rep, "the opening generation does not show the seal of a later one", rep[:700])
+for a in (["foo"], ["1", "2"], [""], ["00001"], ["-1"]): r = report("base", *a); check(r[0] == 2 and "USAGE" in r[2], f"report with {a}", r)
+r = report("base", "9"); check(r[0] == 4, "report on a generation that does not exist", r)
+
+# 5. The CSV files keep every column, and no journal is left out
+r = run("base", "ledgerbol-export"); check(r[0] == 0, "export", r)
+raw = rd("base", "reports/journal.csv"); table = list(csv.reader(raw.decode("latin-1").splitlines()))
+hit = [x for x in table if x[3] == 'A,B"C']
+check(len(table) > 5 and {len(x) for x in table} == {12} and hit and hit[0][11] == 'say "hi", ??2J?', "every row of journal.csv has 12 columns", (hit, [l for l in raw.splitlines() if b"A,B" in l][:1]))
+check(raw.isascii(), "journal.csv has only printable characters")
+accounts = list(csv.reader(rd("base", "reports/accounts.csv").decode("latin-1").splitlines()))
+check(len({len(x) for x in accounts}) == 1 and any(re.match(r"-900\d{10}\.", x[6]) for x in accounts), "accounts.csv", accounts[:2])
+clone("gap"); os.remove(path("gap", "master/journal.g0001")); r = run("gap", "ledgerbol-export"); check(r[0] == 4 and "journal.g0001" in r[2], "export with a missing journal", r)
+r = run("forged", "ledgerbol-export"); check(r[0] == 1 and "not verified" in r[2], "export of a changed master", r)
+
+# 6. A file that was not written is not reported as written
+for tool in ("ledgerbol-report", "ledgerbol-export"):
+    d = clone("dir-" + tool); shutil.rmtree(path(d, "reports")); r = run(d, tool)
+    check(r[0] == 4 and "Cannot write reports/" in r[2] and "rote" not in r[1], f"{tool} without reports/", r)
+    r = run("base", tool, limit=1); check(r[0] == 4 and "Cannot write reports/" in r[2], f"{tool} on a full disk", r)
+for a in ([], ["--json"]):
+    r = run("base", "ledgerbol", "receipt", "--out", "full.out", *a, limit=0); check(r[0] == 4 and not r[1], f"receipt {a} on a full disk", r)
+    os.remove(path("base", "full.out"))
+    r = run("base", "ledgerbol", "receipt", "--out", "ok.out", *a); check(r[0] == 0 and rd("base", "ok.out"), f"receipt {a}", r); os.remove(path("base", "ok.out"))
+
+# 7. Paths and values are used whole or refused
+long = work + "/" + "p" * (192 - len(work) - 1)
+os.symlink(path("base"), long); clone("other", "quick"); os.symlink(path("other"), long + "-B")
+r = run("base", "ledgerbol", "status", "--workspace", long); check(r[0] == 0 and "g0002" in r[1], "a workspace of 192 characters", r)
+r = run("base", "ledgerbol", "status", "--workspace", long + "-B"); check(r[0] == 2 and not r[1], "a workspace of 194 characters", r)
+deep = path("base", "d" * 100); os.makedirs(deep + "/" + "e" * 100)
+out = deep + "/" + "e" * 100 + "/"; out += "f" * (261 - len(out))
+r = run("base", "ledgerbol", "receipt", "--out", out); check(r[0] == 2 and not os.listdir(os.path.dirname(out)), "a receipt path of 261 characters", r)
+os.mkdir(path("base", "junk"))
+for a in (["receipt", "--out", "--json"], ["receipt", "--out", ""], ["status", "--workspace", ""], ["status", "--workspace", "--json"], ["version", "x"], ["--version", "x"],
+          ["--help", "x"], ["-h", "x"], ["lookup", "--agent", "--seq", "--seq", "1", "--ref", "X"], ["lookup", "--agent", "CODER", "--seq", "1", "--ref", "--json"]):
+    r = run("base/junk", "ledgerbol", *a, *(["--workspace", ".."] if a[0] in ("receipt", "lookup") else [])); check(r[0] == 2 and r[2], f"ledgerbol {a}", r)
+check(not os.listdir(path("base", "junk")), "no file was made out of an option", os.listdir(path("base", "junk")))
+clone("seal"); wr(b"", "seal", "master/holds.g0001")
+r = run("seal/master", "ledgerbol", "receipt", "--workspace", "..", "--out", "holds.g0001"); check(r[0] == 4 and rd("seal", "master/holds.g0001") == b"", "a receipt does not replace an empty sealed file", r)
+
+# 8. Exit codes and messages as docs/cli-contract.md says
+for tool, args, code in (("ledgerbol-inbox", [], 2), ("ledgerbol-inbox", ["BUILD", "s.pipe"], 2), ("ledgerbol-inbox", ["CHECK", "one.txn", "x"], 2), ("ledgerbol-inbox", ["CHECK", "none.txn"], 4),
+                         ("ledgerbol-inbox", ["BUILD", "none.pipe", "x.txn"], 4), ("ledgerbol-export", ["x"], 2), ("ledgerbol-inquiry", ["x"], 2),
+                         ("ledgerbol-lab", ["ILLIQUIDITY", "BAD-POST"], 2), ("ledgerbol-lab", ["AUDIT-SCOPE", "STRESS"], 2)):
+    r = run("base", tool, *args, secs=5); check(r[0] == code and r[2] and not r[1], f"{tool} {args} exits {code}", r)
+os.mkdir(path("empty"))
+for tool in ("ledgerbol-report", "ledgerbol-export", "ledgerbol-inquiry"): r = run("empty", tool); check(r[0] == 4 and r[2] and not r[1], f"{tool} without a ledger exits 4", r)
+for args in (["ILLIQUIDITY", "STRESS"], ["AUDIT-SCOPE"], ["LOAN-CREATION", "STRESS"]): r = run("base", "ledgerbol-lab", *args); check(r[0] == 0, f"lab {args}", r)
+r = run("base", "ledgerbol", "explain", "L001"); check("capital" in r[1], "explain L001", r)
+r = run("base", "ledgerbol", "help"); check(all(v in r[1] for v in ("BAD-POST", "MERCHANT-SHORT", "RESERVE-SHORT")), "help names every lab variant")
+contract = open(root + "/docs/cli-contract.md", encoding="utf-8").read()
+for text in ("mkdir -p inbox master schedules reports/advice", "mkdir -p preview", "ledgerbol-report 0001", "MERCHANT-SHORT", "Exit `0` whatever the evidence state"):
+    check(text in contract, "docs/cli-contract.md documents", text)
+r = run("forged", "ledgerbol", "status"); check(r[0] == 0 and "INVALID" in r[1], "status exits 0 and names the state", r)
+shutil.copy(root + "/build.sh", path("base", "build.sh")); r = run("base", "/bin/bash", "build.sh", "tset", secs=20); check(r[0] == 2 and "tset" in r[2], "build.sh with an unknown command", r)
+for a in (["window.sh", "abc"], ["window.sh", "0"], ["faults.sh", "abc"], ["ledgers.sh"]): r = run("base", "/bin/bash", f"{root}/tools/{a[0]}", *a[1:], secs=8); check(r[0] == 2 and "USAGE" in r[2], f"tools/{a}", r)
+r = run("base", "/bin/bash", root + "/tools/window.sh", "1", "no/such/dir.csv", secs=8); check(r[0] == 4, "window.sh with a csv path that cannot be written", r[::2])
+
+# 9. The screens. A VT52 is enough: move, clear, print.
+class Screen:
+    def __init__(s, d, limit=None):
+        s.fd, sub = pty.openpty(); s.cell = [[" "] * 80 for _ in range(24)]; s.r = s.c = 0; s.rest = b""
+        cmd = [bins + "ledgerbol-inquiry"] if limit is None else ["bash", "-c", 'trap "" XFSZ; ulimit -f "$0"; exec "$1"', str(limit), bins + "ledgerbol-inquiry"]
+        s.p = subprocess.Popen(cmd, cwd=path(d), stdin=sub, stdout=sub, stderr=sub, close_fds=True, env={**os.environ, "TERM": "vt52", "LINES": "24", "COLUMNS": "80"})
+        os.close(sub); s.draw(3)
+    def draw(s, first=2):
+        wait = first
+        while select.select([s.fd], [], [], wait)[0]:
+            try: got = os.read(s.fd, 65536)
+            except OSError: break
+            if not got: break
+            s.feed(got); wait = 0.25
+        return s.text()
+    def feed(s, data):
+        b = s.rest + data; i = 0; s.rest = b""
+        while i < len(b):
+            ch = b[i]
+            if ch == 27:
+                if i + 1 >= len(b) or (b[i + 1] == 89 and i + 3 >= len(b)): s.rest = b[i:]; return
+                op = chr(b[i + 1]); i += 2
+                if op == "Y": s.r, s.c = min(23, b[i] - 32), min(79, b[i + 1] - 32); i += 2
+                elif op == "H": s.r = s.c = 0
+                elif op == "A": s.r = max(0, s.r - 1)
+                elif op == "B": s.r = min(23, s.r + 1)
+                elif op == "C": s.c = min(79, s.c + 1)
+                elif op == "D": s.c = max(0, s.c - 1)
+                elif op in "JK":
+                    s.cell[s.r][s.c:] = [" "] * (80 - s.c)
+                    if op == "J":
+                        for r in range(s.r + 1, 24): s.cell[r] = [" "] * 80
+                continue
+            if ch == 13: s.c = 0
+            elif ch == 10: s.r = min(23, s.r + 1)
+            elif ch == 8: s.c = max(0, s.c - 1)
+            elif ch == 9: s.c = min(79, s.c // 8 * 8 + 8)
+            elif ch >= 32:
+                s.cell[s.r][min(79, s.c)] = chr(ch); s.c = min(80, s.c + 1)
+            i += 1
+    def text(s): return "\n".join("".join(r).rstrip() for r in s.cell)
+    def key(s, k):
+        if s.p.poll() is not None: return s.text()
+        os.write(s.fd, k.encode() + b"\r"); return s.draw()
+    def end(s):
+        s.key("Q")
+        try: rc = s.p.wait(5)
+        except subprocess.TimeoutExpired: s.p.kill(); s.p.wait(); rc = "timeout"
+        os.close(s.fd); return rc
+
+def lists():
+    s = Screen("base"); got = {"menu": s.text()}
+    for k in ("A", "20000002", "E", "N", "N", "R", "N", "N", "X", "N", "N", "N", "G", "N", "V"): got[k + str(len(got))] = s.key(k)
+    for _ in range(9): got["V-last"] = s.key("N")
+    got["back"] = s.key("M"); got["rc"] = s.end(); return got
+def receipt(limit):
+    s = Screen("base" if limit is None else clone("y-full"), limit); t = s.key("Y"); return t, s.end()
+def newest():
+    clone("many"); j = rd("many", "master/journal.g0001"); one = next(l for l in j.splitlines(True) if b"20000001" in l[45:53])
+    wr(one * 1100 + j, "many", "master/journal.g0001")
+    s = Screen("many"); m = s.text(); t = s.key("20000002"); s.end(); return m, t, (len(one) and (1100 + sum(len(rd("many", f"master/journal.g000{g}").splitlines()) - (1100 if g == 1 else 0) for g in (1, 2))))
+def hangup():
+    s = Screen("base"); os.close(s.fd)
+    try: return s.p.wait(5)
+    except subprocess.TimeoutExpired: s.p.kill(); return "still running"
+def no_input():
+    with open(path("no-input.out"), "wb") as f:
+        try: rc = subprocess.run([bins + "ledgerbol-inquiry"], cwd=path("base"), stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.PIPE, env={**os.environ, "TERM": "xterm"}, timeout=3).returncode
+        except subprocess.TimeoutExpired: rc = "timeout"
+    return rc, os.path.getsize(path("no-input.out"))
+with ThreadPoolExecutor(4) as pool:
+    jobs = [pool.submit(f, *a) for f, a in ((lists, ()), (receipt, (None,)), (receipt, (0,)), (newest, ()), (hangup, ()), (no_input, ()))]
+    got, y_ok, y_full, many, hung, none = [j.result() for j in jobs]
+keys = list(got.values())
+menu, acct, jrn, e1, e2, e3, r1, r2, r3, x1, x2, x3, x4, g1, g2, v1 = keys[:16]
+check(re.search(r"OPEN HOLDS: 000010  HITL: 000010$", menu, re.M), "the menu shows both counts whole", menu.splitlines()[8:10])
+check("TB:0.00" in menu and "PAGE 1 OF" in acct and re.search(r"20000002 .*TOO LARGE", acct), "a balance that does not fit is not cut", [l for l in acct.splitlines() if "20000002" in l])
+check("TOO LARGE" in jrn and "TENMILLION" not in jrn and "PAGE 1 OF 1" in jrn, "the account journal", jrn)
+check("HOLD-06" in e1 and "HOLD-07" not in e1 and "HOLD-09" in e2 and "PAGE 2 OF 2" in e2 and "HOLD-09" in e3, "holds have pages, and N stops at the last one", e2)
+refs = lambda t: set(re.findall(r"PEND-\d\d|TENMILLION", t))
+check(len(refs(e1) | refs(e2)) == 10, "every pending item is on a page", (refs(e1), refs(e2)))
+refused = lambda t: set(re.findall(r"REJ-\d\d", t))
+check("PAGE 1 OF 3" in r1 and len(refused(r1 + r2 + r3)) == 29 and "REJ-28" in r3, "rejects have pages", r3)
+check("PAGE 1 OF 4" in x1 and len(refused(x1 + x2 + x3 + x4)) == 29 and "REJ-28" in x4, "exceptions have pages", x4)
+check(re.search(r"PAGE 1 OF \d", g1), "guardrails have pages", g1)
+vs = v1 + got["V-last"]
+check("10,000,000.00" in vs and re.search(r"PAYER HAS : 9,00\d,\d{3},", vs) and "AMOUNT    : 0,000,000.00" not in vs, "the approval screen shows the whole amount", vs)
+check(got["rc"] == 0, "the cockpit exits cleanly", got["rc"])
+check("WROTE reports/shift-receipt.g0002.txt" in y_ok[0] and b"REJ-28" in rd("base", "reports/shift-receipt.g0002.txt"), "Y names the file it wrote", y_ok[0].splitlines()[21:22])
+check("NOT WRITTEN" in y_full[0], "Y on a full disk", y_full[0].splitlines()[21:22])
+check("BIG" in many[1] and "NEWEST 1024" in many[1] and "PARTIAL VIEW" in many[1], "a long journal keeps its newest rows, and says so", many[1])
+check(re.search(r"JOURNAL LEGS : +%d " % many[2], many[0]), "the menu counts all journal rows", (many[2], many[0].splitlines()[8:10]))
+check(hung != "still running", "the cockpit ends when its terminal is gone", hung)
+check(none[0] == 4 and none[1] < 100000, "the cockpit ends when there is no input", none)
+if bad: sys.exit(f"{len(bad)} command-line checks failed")
+print("PASS: amounts, fields and paths are taken whole or refused; report, CSV and screens show whole amounts and every row; failed writes are reported")
+PYEOF
+    rm -rf "$work"
+}
+
 run_wave22_tests() {
     if [ ! -x bin/test-bench-oracle ] || [ ! -x bin/ledgerbol-gen ]; then
         return 0
@@ -2759,6 +3465,195 @@ run_wave22_tests() {
 
 # Usage: ./build.sh bench [micro|scaling|hot|growth ...]   (default: all four)
 # Suites run one after another: running them together would distort the timings.
+# What the evidence tools must refuse: weak seeds, lost leaf numbers, masters that
+# readers understand in two ways, and swaps judged from files that nobody checked
+run_evidence_review_tests() {
+    echo "=== Running evidence review: seeds, leaf numbers, master rules, reconcile evidence ==="
+    local work
+    work="$(mktemp -d /tmp/ledgerbol-evidence.XXXXXX)"
+    python3 - "$work" "$ROOT_DIR/bin" <<'PYEOF' || exit 1
+import hashlib, json, os, shutil, subprocess, sys
+os.chdir(sys.argv[1])
+bins, bad = sys.argv[2], []
+rd = lambda p: open(p, "rb").read()
+def wr(p, b): open(p, "wb").write(b)
+def run(cmd, *args, cwd="."):
+    r = subprocess.run([f"{bins}/{cmd}", *args], cwd=cwd, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL)
+    return r.returncode, r.stdout + r.stderr
+def must(cmd, *args, cwd="."):
+    rc, out = run(cmd, *args, cwd=cwd)
+    if rc: sys.exit(f"FAIL: setup: {cmd} {args}: exit {rc}: {out}")
+    return out
+def check(ok, name, got=""):
+    if not ok: bad.append(name); print("FAIL:", name, got)
+def group(text):
+    if not bad: print("PASS:", text)
+
+# 1. Seeds. A new key needs a good one
+GOOD = b"a seed of forty characters for this test"
+wr("good", GOOD + b"\n"); wr("a.txn", b"a file\n")
+for n, (name, seed) in enumerate({
+        "empty": b"", "blank first line": b"\n" + GOOD + b"\n", "spaces": b"   \n", "no characters but CR": b"\r\n",
+        "17 characters": b"the secret of MOM\n", "31 characters": b"x" * 31 + b"\n", "31 and spaces": b"  " + b"x" * 31 + b"  \n",
+        "257 characters": b"x" * 257 + b"\n", "two lines": GOOD + b"\n" + GOOD + b"\n", "a line after empty ones": GOOD + b"\n\n\nmore\n",
+        "a tab": GOOD + b"\tx\n", "a zero byte": GOOD + b"\0\n", "a DEL": GOOD + b"\x7f\n"}.items()):
+    wr("seed", seed)
+    rc, out = run("ledgerbol-pq", "KEYGEN-SAFE", "seed", f"bad{n}.key", "05", f"bad{n}.pub")
+    check(rc == 1 and not os.path.exists(f"bad{n}.key") and not os.path.exists(f"bad{n}.pub"), "KEYGEN-SAFE with seed: " + name, f"rc={rc} {out}")
+for n, seed in enumerate((b"x" * 32, b"x" * 256 + b"\n", GOOD + b"\r\n\n  \n")):
+    wr("seed", seed)
+    rc, out = run("ledgerbol-pq", "KEYGEN-SAFE", "seed", f"ok{n}.key", "05", f"ok{n}.pub"); check(rc == 0, f"good seed {n}", out)
+
+# Keys made by v5.7.0 from weak seeds still sign, with a note. From a blank seed they do not
+state = lambda root: f"PQ-STATE-V2|NEXT-LEAF|0000|HEIGHT|05|ROOT|{root}|LMS-SHA256-M32-H5-W4 |END\n".encode()
+BLANK = "1927a381af03cdce4028e88e1b4dfdb7e8c122024ee51b26bae3225d10b24036"
+wr("short", b"the secret of MOM\n"); wr("short.key", state("fe448ef9a2e3bb182084958a4d87bd2bd6ad32debd498207d85555ff1431bd6f"))
+wr("tab", b"a\tcontrol character inside a seed line\n"); wr("tab.key", state("bd671c56547c1bd042a7056812ea964dd736b7660cadd91fd69f78c7d65c0575"))
+wr("blank", b"\n"); wr("blank.key", state(BLANK))
+def sign(seed, key, out="a.sig", purpose="INBOX-BATCH", signer="AGENT", file="a.txn", ledger="L"):
+    return run("ledgerbol-pq", "SIGN-SAFE", seed, key, "05", signer, ledger, purpose, "20261231", file, out)
+for k in ("short", "tab"):
+    rc, out = sign(k, k + ".key"); check(rc == 0 and "PQ-SAFE NOTE" in out, f"a key with a weak seed ({k}) signs with a note", f"rc={rc} {out}")
+was = rd("blank.key"); rc, out = sign("blank", "blank.key", "blank.sig")
+check(rc == 1 and rd("blank.key") == was and not os.path.exists("blank.sig"), "SIGN-SAFE with a blank seed", f"rc={rc} {out}")
+
+os.makedirs("bank/inbox"); [os.makedirs("bank/" + d) for d in ("master", "schedules", "reports/advice")]
+must("ledgerbol-init", "20261201", cwd="bank"); must("ledgerbol-batch", "20261202", cwd="bank")
+must("ledgerbol-verify", "--write-checkpoint", "../c.chk", "--write-history", "../c.hist", cwd="bank")
+must("ledgerbol-pq", "KEYGEN-SAFE", "good", "op.key", "05", "op.pub")
+rc, out = sign("good", "op.key", "c.sig", "CHECKPOINT", "OPERATOR", "c.chk", "BANK-A"); check(rc == 0 and "NOTE" not in out, "a good seed gives no note", out)
+must("ledgerbol-witness", "INIT", "w.state", "BANK-A", rd("op.pub").decode().split("\n")[0].split("|")[2], "05")
+def cosign(seed):
+    os.makedirs("sigs", exist_ok=True)
+    return run("ledgerbol-witness", "COSIGN", "w.state", "c.hist", "c.chk", "c.sig", seed, seed + ".key", "05", "W1", "20261231", "sigs")
+rc, out = cosign("blank"); check(rc != 0 and not os.path.exists("sigs/W1.sig") and rd("blank.key") == was, "COSIGN with a blank seed", f"rc={rc} {out}")
+rc, out = cosign("short"); check(rc == 0 and "PQ-SAFE NOTE" in out and os.path.exists("sigs/W1.sig"), "COSIGN with a weak seed", f"rc={rc} {out}")
+group("a new key needs one line of 32 to 256 characters, old keys still sign, and a blank seed never does")
+
+# 2. A state that lost its last number, but not the empty line before it, skips that leaf.
+# A line of spaces is one more empty line, and costs one more leaf
+leaf = lambda p: int([l for l in rd(p).decode().split("\n") if l.startswith("SIG-HDR|")][0].split("|")[3])
+must("ledgerbol-pq", "KEYGEN-SAFE", "good", "two.key", "05", "two.pub")
+for want in (0, 1):
+    sign("good", "two.key"); check(leaf("a.sig") == want, f"leaf {want}", leaf("a.sig"))
+whole = rd("two.key"); at = whole.rstrip(b"\n").rfind(b"\n") + 1
+for name, text, want in (("whole", whole, 2), ("last line gone", whole[:at], 2), ("last line cut", whole[:at + 25], 2),
+                         ("last line overwritten with spaces", whole[:at] + b" " * (len(whole) - at - 1) + b"\n", 3),
+                         ("two empty lines at the end", whole + b"\n\n", 4)):
+    wr("cut.key", text); rc, out = sign("good", "cut.key", "cut.sig")
+    check(rc == 0 and leaf("cut.sig") == want, "state with " + name, f"rc={rc} {out}")
+    rc, out = sign("good", "cut.key", "cut.sig"); check(rc == 0 and leaf("cut.sig") == want + 1, "the next leaf after a state with " + name, f"rc={rc} {out}")
+group("a leaf number that was lost from the state is skipped, not used again")
+
+# 3. Masters whose digests, seals and Merkle root all agree
+KEYS = ["master", "journal", "holds", "pending", "rejects", "htlc", "merkle", "pq-keys", "replay", "summary"]
+sha = lambda b: hashlib.sha256(b).hexdigest()
+def newest(d): return int(rd(f"{d}/master/control.dat")[:4])
+def art(d, k): return f"{d}/master/{k}.g{newest(d):04d}"
+def patch(p, at, new):
+    b = bytearray(rd(p)); b[at:at + len(new)] = new; wr(p, b)
+def clone(src, name):
+    shutil.copytree(src, name); return name
+def reseal(d):
+    """Recompute every unkeyed digest, as anyone able to write the files could."""
+    lines = rd(art(d, "manifest")).decode().splitlines(); val = [l.rsplit("|", 1)[1] for l in lines]
+    val[5], val[6] = sha(rd(art(d, "master"))), sha(rd(art(d, "journal")))
+    val[15] = sha("|".join([val[4], val[2], val[3], val[5], val[6]]).encode())
+    patch(f"{d}/master/control.dat", 12, (val[5] + val[15]).encode())
+    patch(art(d, "summary"), 208, (val[5] + val[6] + val[15]).encode())
+    for i, k in enumerate(KEYS): val[5 + i] = sha(rd(art(d, k)))
+    val[16] = sha("|".join(["MF-V1", val[1]] + val[2:16]).encode())
+    wr(art(d, "manifest"), "".join(l.rsplit("|", 1)[0] + "|" + v + "\n" for l, v in zip(lines, val)).encode())
+def master(name, rows, tail=b"", cut=0, src="bank"):
+    """A ledger with these rows, its account count and Merkle root made to fit."""
+    d, sg = clone(src, name), lambda n: ("-" if n < 0 else "+") + f"{abs(n):015d}"
+    body = b"".join(rows) + tail; wr(art(d, "master"), body[:len(body) - cut])
+    patch(f"{d}/master/control.dat", 140, f"{len(rows):06d}".encode())
+    nodes = []
+    for r in rows:
+        h = r[50:58].hex(); v = int(h[:-1]) * (-1 if h[-1] == "d" else 1)
+        nodes.append((sha(f"MST-LEAF|{r[:8].decode()}|{sg(v)}|{r[49:50].decode()}|{r[8:20].decode()}".encode()), v))
+    size = 2
+    while size < len(nodes): size *= 2
+    nodes += [(sha(f"MST-PAD|{i:04d}".encode()), 0) for i in range(len(nodes) + 1, size + 1)]
+    while len(nodes) > 1:
+        nodes = [(sha(f"MST-NODE2|{a[0]}|{sg(a[1])}|{b[0]}|{sg(b[1])}".encode()), a[1] + b[1]) for a, b in zip(nodes[::2], nodes[1::2])]
+    patch(art(d, "merkle"), 39, nodes[0][0].encode()); reseal(d)
+    return d
+def verdict(d): return run("test-snap-check", d)[1].strip()
+m = rd(art("bank", "master")); rows = [m[i:i + 115] for i in range(0, len(m), 115)]
+nibble = lambda r, s: r[:57] + bytes([r[57] & 0xF0 | s]) + r[58:]
+zero = next(i for i, r in enumerate(rows) if r[50:58] == b"\0" * 7 + b"\x0c")
+plus = next(i for i, r in enumerate(rows) if r[57] & 15 == 12 and i != zero)
+swap = lambda i, r: rows[:i] + [r] + rows[i + 1:]
+double = nibble(rows[0][:50] + b"\0" * 8 + rows[0][58:], 12)
+OK, FORM, ORDER = "VERIFIED-MANIFEST/NONE", "INVALID/MALFORMED_MASTER", "INVALID/ACCOUNTS_NOT_IN_ORDER"
+for name, d, want in (("unchanged", master("m-same", rows), OK),
+        ("last record cut", master("m-cut", rows, cut=55), FORM), ("one byte short", master("m-one", rows, cut=1), FORM),
+        ("bytes after the last record", master("m-tail", rows, tail=b"\n"), FORM), ("no records", master("m-none", []), FORM),
+        ("zero with a minus sign", master("m-zero", swap(zero, nibble(rows[zero], 13))), FORM),
+        ("one account twice", master("m-twice", [double] + rows), ORDER), ("other order", master("m-order", [rows[1], rows[0]] + rows[2:]), ORDER),
+        *((f"sign {s:X}", master(f"m-{s}", swap(plus, nibble(rows[plus], s))), FORM) for s in (0, 9, 10, 11, 14, 15))):
+    got = verdict(d); check(got == want, "master with " + name, f"want {want} got {got}")
+group("a master needs whole records, one per account in ascending order, with a sign of C or D")
+
+# 4. A verdict on a swap needs two ledgers with verified evidence
+LOCK, SWAP = sha(b"a secret"), "SWAP-SPACE-1"
+def night(d, date, agent="", *lines):
+    for f in os.listdir(d + "/inbox"): os.remove(f"{d}/inbox/{f}")
+    if agent:
+        wr(d + "/in.pipe", "".join(l + "\n" for l in lines).encode()); must("ledgerbol-inbox", "BUILD", "in.pipe", f"inbox/{agent}.txn", cwd=d)
+    must("ledgerbol-batch", date, cwd=d)
+for d, payer, pa, payee, pb in (("a", "RESEARCHER", 20000001, "CODER", 20000002), ("b", "CODER", 20000002, "RESEARCHER", 20000001)):
+    [os.makedirs(f"{d}/{x}") for x in ("inbox", "master", "schedules", "reports/advice")]
+    must("ledgerbol-init", "20261201", cwd=d)
+    night(d, "20261202", payer, f"H|{payer}|1|20261202|{pa}", f"D|{SWAP}|HLD|{pa}|{pb}| |75.00|20261207|HTLC|{LOCK}")
+    clone(d, d + "1")
+    night(d, "20261203", payee, f"H|{payee}|1|20261203|{pb}", f"D|{SWAP}|CAP|{pa}|{pb}| |75.00|0|NONE|a secret")
+    clone(d, d + "2"); night(d, "20261204")
+def judge(a, b, *opt, ua="SYN-USD", ub="SYN-JOULE", swap=SWAP): return run("ledgerbol-reconcile", a, ua, b, ub, swap, *(opt or ("--json",)))
+def receipt(name, a, b, want, why=""):
+    rc, out = judge(a, b)
+    try: d = json.loads(out)
+    except ValueError: d = {"verdict": "no JSON", "reason": ""}
+    check(d["verdict"] == want and rc == (3 if want == "UNRESOLVED" else 0) and why in d["reason"], "reconcile " + name, f"rc={rc} {out}")
+receipt("two ledgers", "a", "b", "FINAL"); receipt("ledgers at other generations", "a2", "b", "FINAL"); receipt("the other way", "a", "b2", "FINAL")
+receipt("before the capture", "a1", "b", "UNRESOLVED", "in-flight")
+check(judge("a", "b", "--JSON")[0] == 0, "reconcile option in capitals")
+receipt("one ledger twice", "a", "a", "UNRESOLVED", "same ledger"); receipt("a ledger and a copy", "a", clone("a", "a-copy"), "UNRESOLVED", "same ledger")
+receipt("a ledger and an older copy", "a", "a2", "UNRESOLVED", "same ledger"); receipt("an older copy and its ledger", "b2", "b", "UNRESOLVED", "same ledger")
+os.remove(clone("b", "b-gap") + "/master/summary.g0002"); receipt("no older summary to compare", "a2", "b-gap", "UNRESOLVED", "Node B: an older summary")
+def row(d, k):
+    t = rd(art(d, k)); return t, t.find(SWAP.encode())
+d = clone("b1", "b-edit"); t, at = row(d, "holds"); patch(art(d, "holds"), at + 59, b"C"); receipt("edited hold", "a2", d, "UNRESOLVED", "Node B: INVALID (DIGEST_MISMATCH_HOLDS)")
+d = clone("a", "a-open"); patch(d + "/master/control.dat", 158, b"  "); receipt("control record not committed", d, "b", "UNRESOLVED", "Node A: INVALID")
+d = clone("a", "a-bare"); os.remove(art(d, "manifest")); receipt("no manifest", d, "b", "UNRESOLVED", "Node A: UNVERIFIED-NO-MANIFEST")
+d = clone("a", "a-none"); wr(art(d, "master"), b""); receipt("empty master", d, "b", "UNRESOLVED", "Node A: ")
+receipt("no ledger", "nowhere", "b", "UNRESOLVED", "Node A: the control file")
+d = clone("a", "a-two"); t, at = row(d, "holds"); wr(art(d, "holds"), t + t[at:t.find(b"\n", at) + 1]); reseal(d); receipt("two holds", d, "b", "UNRESOLVED", "Node A: it needs exactly one well-formed hold")
+d = clone("a", "a-lock"); t, at = row(d, "htlc"); wr(art(d, "htlc"), t + t[at:t.find(b"\n", at) + 1]); reseal(d); receipt("two hashlocks", d, "b", "UNRESOLVED", "Node A: it needs exactly one well-formed hashlock")
+for s in "ab": t, at = row(clone(s, s + "-hex"), "htlc"); patch(art(s + "-hex", "htlc"), at + 12, b"no hash "); reseal(s + "-hex")
+receipt("a hashlock that is no hash", "a-hex", "b-hex", "UNRESOLVED", "well-formed hashlock")
+check('"hashlockMatch":false' in judge("a-hex", "b-hex")[1], "no match of hashlocks that are no hash")
+long = "./" * 95 + "/a"
+receipt("a path of 192 characters", long, "b", "FINAL")
+for name, a, b, kw in (("path of 193 characters", long + "x", "b", {}), ("cut path for node B", "b", long + "/nowhere", {}), ("empty path", "", "b", {}),
+        ("unit of 17 characters", "a", "b", {"ua": "U" * 17}), ("quote in a unit", "a", "b", {"ub": 'SYN"X'}), ("backslash in a unit", "a", "b", {"ua": "SYN\\"}),
+        ("line feed in a unit", "a", "b", {"ua": "SYN\nX"}), ("empty unit", "a", "b", {"ub": ""}), ("a letter that is not ASCII", "a", "b", {"ub": "\u00c9CU"}),
+        ("swap ID of 13 characters", "a", "b", {"swap": SWAP + "X"}), ("empty swap ID", "a", "b", {"swap": ""})):
+    rc, out = judge(a, b, **kw); check(rc == 2 and "verdict" not in out, "reconcile usage: " + name, f"rc={rc} {out}")
+rc, out = judge("a", "b", "--json" + " " * 10 + "x"); check(rc == 2, "reconcile usage: cut option", f"rc={rc} {out}")
+group("FINAL needs two ledgers, verified evidence, one hold and one hashlock, and arguments that are not cut")
+
+# 5. The MCP server never serves the ledger that a cut path names
+rc, out = run("ledgerbol-mcp", "--snapshot", long, "--principal", "AUDITOR"); check(rc == 0, "MCP path of 192 characters", f"rc={rc} {out}")
+rc, out = run("ledgerbol-mcp", "--snapshot", long + "/nowhere", "--principal", "AUDITOR"); check(rc == 2, "MCP path of 200 characters", f"rc={rc} {out}")
+group("the MCP server refuses a path that it would cut")
+sys.exit(1 if bad else 0)
+PYEOF
+    rm -rf "$work"
+}
+
 # Issue #16: witnesses that sign checkpoints and refuse forks and rollbacks
 run_witness_tests() {
     echo "=== Running witness checkpoints: forks, rollbacks, stale signatures and lost state (#16) ==="
@@ -2796,7 +3691,7 @@ run_witness_tests() {
         mkdir -p bank/inbox bank/master bank/reports bank/schedules sigs
         ( cd bank; "$B/ledgerbol-init" >/dev/null )
         for i in op W1 W2 W3 STRANGER; do
-            echo "test seed of $i" > $i.seed; "$B/ledgerbol-pq" KEYGEN-SAFE $i.seed $i.key 05 $i.pub >/dev/null
+            echo "the seed of $i, for this test only" > $i.seed; "$B/ledgerbol-pq" KEYGEN-SAFE $i.seed $i.key 05 $i.pub >/dev/null
         done
         night bank 20261202 "ONE BOAT"; night bank 20261203
         for i in W1 W2 W3; do "$B/ledgerbol-witness" INIT $i.state BANK-A "$(value op)" 05 >/dev/null; done
@@ -2971,7 +3866,7 @@ PYEOF
         # Nothing happens with a key or an argument that cannot be right, and the earlier
         # answer stays as it was
         cp sigs/W1.chk keep/W1.chk; cp sigs/W1.sig keep/W1.sig
-        echo "another seed" > wrong.seed
+        echo "another seed than the one of W1, for this test" > wrong.seed
         refused 3 "$B/ledgerbol-witness" COSIGN W1.state c4.hist c4.chk c4.sig wrong.seed W1.key 05 W1 20261231 sigs
         "$B/ledgerbol-pq" KEYGEN-SAFE wrong.seed old.key 05 old.pub L-LMS >/dev/null
         refused 3 "$B/ledgerbol-witness" COSIGN W1.state c4.hist c4.chk c4.sig wrong.seed old.key 05 W1 20261231 sigs; says 'standard LMS key'
@@ -3046,13 +3941,13 @@ PYEOF
         sed -i 's/^0003/9999/' bare/master/control.dat; refused 1 timeout 100 bash -c 'cd bare && "$0"' "$B/ledgerbol-verify"
 
         # The number of errors is chosen by whoever writes the files. 9999 and one more
-        # must not be none.
+        # must not be none. The rows are in order, or the verifier stops at the first one.
         cp -r fork flood
         flood() {
             cp fork/master/journal.g0002 flood/master/journal.g0002
             python3 -I -c 'import sys
 row = "000220261203%06dFLOOD       XFRX           %08d20000001+%015d%-4s"
-open("flood/master/journal.g0002", "a").write("".join(row % (i, 30000000 + i, 1, "INBX") + "\n" for i in range(int(sys.argv[1]))))' "$1"
+open("flood/master/journal.g0002", "a").write("".join(row % (i, 60000000 + i, 1, "INBX") + "\n" for i in range(int(sys.argv[1]))))' "$1"
             refused 1 check flood
         }
         flood 10500; n="$(grep -c 'VERIFY FAIL' out.log)"
@@ -3073,25 +3968,41 @@ run_benchmarks() {
     done
 }
 
+# Usage: beside <name> <functions...> ; runs them in the background. join_all prints the
+# logs in the same order and stops at the first group that failed. Only functions that
+# work in a directory of their own may run beside others.
+BESIDE=()
+beside() {
+    local name="$1" log
+    shift
+    log="$(mktemp /tmp/ledgerbol-beside.XXXXXX)"
+    ( for f in "$@"; do "$f"; done ) > "$log" 2>&1 &
+    BESIDE+=("$! $log $name")
+}
+join_all() {
+    local pid log name
+    for pid in "${BESIDE[@]}"; do
+        read -r pid log name <<< "$pid"
+        echo "=== $name (ran in the background) ==="
+        wait "$pid" || { cat "$log"; echo "FAIL: $name"; exit 1; }
+        cat "$log"
+        rm -f "$log"
+    done
+}
+
 run_tests() {
     test_audit_planted
     run_phosphor_test
-    # Key generation and vectors take long and share no files with the rest, so they run beside it
-    local lms_log lms_pid
-    lms_log="$(mktemp /tmp/ledgerbol-lmslog.XXXXXX)"
-    { run_lms_tests; run_lms_vectors; } > "$lms_log" 2>&1 &
-    lms_pid=$!
-    local wit_log wit_pid
-    wit_log="$(mktemp /tmp/ledgerbol-witlog.XXXXXX)"
-    run_witness_tests > "$wit_log" 2>&1 &
-    wit_pid=$!
+    beside "Standard LMS" run_lms_tests run_lms_vectors
+    beside "Witnesses" run_witness_tests
+    beside "Ledgers and tools" run_ledger_corpus run_cli_hardening_tests run_evidence_review_tests run_file_block_tests
+    beside "Batch rules" run_reference_tests run_batch_hardening_tests run_approval_tests
     for bin_test in bin/test-math bin/test-rounding-drift bin/test-sha256 bin/test-sha512 bin/test-sha3-512 bin/test-negzero bin/test-merkle bin/test-conformance bin/test-pq; do
         if [ -x "$bin_test" ]; then
             echo "=== Running ${bin_test} ==="
             "./${bin_test}"
         fi
     done
-    run_file_block_tests
     run_batch_tests
     run_security_tests
     run_v2_tests
@@ -3102,7 +4013,6 @@ run_tests() {
     run_wave21_tests
     run_evidence_hardening_tests
     run_recovery_tests
-    run_approval_tests
     run_hostile_inbox_tests
     run_model_tests
     run_window_smoke
@@ -3113,14 +4023,18 @@ run_tests() {
     run_v3_pq_htlc_tests
     run_sim_7day
     run_sim_30day
-    echo "=== Standard LMS (ran in the background) ==="
-    wait "$lms_pid" || { cat "$lms_log"; echo "FAIL: standard LMS"; exit 1; }
-    cat "$lms_log"
-    echo "=== Witnesses (ran in the background) ==="
-    wait "$wit_pid" || { cat "$wit_log"; echo "FAIL: witnesses"; exit 1; }
-    cat "$wit_log"
-    rm -f "$lms_log" "$wit_log"
+    join_all
 }
+
+# A misspelled command must not look like tests that passed
+case "${1:-}" in
+    ""|build|test|bench|model|window|faults) ;;
+    test-v3|test-w8|test-w15|test-w16|test-w17|test-w18|test-w1920|test-w21|test-w22|test-w28|test-w29|test-w30) ;;
+    *)
+        echo "USAGE: ./build.sh [build|test|bench|model|window|faults|test-v3|test-w<number>]" >&2
+        echo "Unknown command: $1" >&2
+        exit 2 ;;
+esac
 
 build_audit
 run_audit

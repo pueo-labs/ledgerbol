@@ -242,10 +242,34 @@ COPY "hold-rec.cpy".
 01  WS-FIND-IDX               PIC 9(4) COMP-5 VALUE 0.
 01  WS-MNY-TRIAL-BAL          PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-MNY-TXN-SUM            PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-JRN-ROWS               PIC 9(9) COMP-5 VALUE 0.
+01  WS-OPEN-HOLDS             PIC 9(9) COMP-5 VALUE 0.
+01  WS-TIP-ACCTS              PIC 9(6) VALUE 0.
+01  WS-TIP-HOLDS              PIC 9(6) VALUE 0.
 01  WS-MNY-LEG                PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-MNY-ESCR-GL            PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-MNY-ESCR-REG           PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-GEN-OK                 PIC 9 VALUE 1.
+01  WS-PREV-DATE              PIC 9(8) VALUE 0.
+01  WS-PREV-ACCT              PIC X(8) VALUE SPACES.
+01  WS-PREV-KEY               PIC X(14) VALUE SPACES.
+*> The bytes a file must have, and whether it has them
+01  WS-TXT                    PIC X(4096) VALUE SPACES.
+01  WS-TXT-PTR                PIC 9(6) COMP-5 VALUE 1.
+01  WS-TXT-HASH               PIC X(64) VALUE SPACES.
+01  WS-TXT-SAME               PIC 9 VALUE 0.
+01  WS-BLK-OP                 PIC X(1) VALUE "O".
+01  WS-BLK-PATH               PIC X(512) VALUE SPACES.
+01  WS-BLK-BUF                PIC X(4096) VALUE SPACES.
+01  WS-BLK-LEN                PIC 9(6) COMP-5 VALUE 0.
+01  WS-BLK-ERR                PIC 9 VALUE 0.
+01  WS-FILE-BYTES             PIC 9(9) COMP-5 VALUE 0.
+01  WS-MAST-RECS              PIC 9(9) COMP-5 VALUE 0.
+01  WS-FILE-ODD               PIC 9(9) COMP-5 VALUE 0.
+01  WS-FILE-LAST              PIC X(1) VALUE SPACE.
+01  WS-NIBBLE                 PIC 9(4) COMP-5 VALUE 0.
+01  WS-MERK-DEPTH-D           PIC 9(2) VALUE 0.
+01  WS-MERK-COUNT-D           PIC 9(4) VALUE 0.
 
 PROCEDURE DIVISION.
 MAIN-PARA.
@@ -267,6 +291,12 @@ MAIN-PARA.
         DISPLAY "VERIFY FAIL: Cannot open master/control.dat"
         MOVE 1 TO RETURN-CODE
         STOP RUN
+    END-IF
+    *> 160 characters and a line feed. A line READ does not show a carriage return.
+    MOVE "master/control.dat" TO WS-BLK-PATH
+    PERFORM SCAN-FILE
+    IF WS-BLK-ERR NOT = 0 OR WS-FILE-BYTES NOT = 161 OR WS-FILE-ODD > 0 OR WS-FILE-LAST NOT = X"0A"
+        MOVE 1 TO WS-CTRL-BAD
     END-IF
     READ CTRL-FILE
         AT END
@@ -297,6 +327,8 @@ MAIN-PARA.
 
     MOVE CTRL-GEN-NUM     TO WS-TIP-GEN
     MOVE CTRL-MASTER-HASH TO WS-TIP-MAST-HASH
+    MOVE CTRL-ACCT-COUNT TO WS-TIP-ACCTS
+    MOVE CTRL-HOLD-COUNT TO WS-TIP-HOLDS
     MOVE CTRL-CHAIN-HASH  TO WS-TIP-CHAIN-HASH
 
     IF WS-CHK-IN NOT = SPACES AND WS-TIP-GEN < WS-CHK-GEN
@@ -363,6 +395,11 @@ MAIN-PARA.
         PERFORM COUNT-FAILURE
     END-IF
 
+    IF WS-TIP-GEN > 0 AND (WS-TIP-ACCTS NOT = WS-ACCT-CNT OR WS-TIP-HOLDS NOT = WS-OPEN-HOLDS)
+        DISPLAY "VERIFY FAIL: Number of accounts or open holds != control.dat"
+        PERFORM COUNT-FAILURE
+    END-IF
+
     IF WS-WPOL-PATH NOT = SPACES
         PERFORM CHECK-WITNESSES
     END-IF
@@ -396,6 +433,18 @@ MAIN-PARA.
             DISPLAY "VERIFY NOTE: no manifest in g0001..g" WS-NO-MANIF-GEN
                     ". Holds, approvals and rejects of these nights are not proved. "
                     "Ledgers from before v4.0.0 have none, but a removed one looks the same"
+        END-IF
+        IF WS-TIP-GEN < 9999
+            COMPUTE WS-GEN-STR = WS-TIP-GEN + 1
+            MOVE SPACES TO WS-SUM-PATH
+            STRING "master/summary.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-SUM-PATH
+            OPEN INPUT SUM-FILE
+            IF WS-FSTAT = "00"
+                CLOSE SUM-FILE
+                DISPLAY "VERIFY NOTE: there are files of g" WS-GEN-STR " after the newest generation. An "
+                        "interrupted close leaves them (ledgerbol-recover), and so does a control file that "
+                        "was set back"
+            END-IF
         END-IF
         DISPLAY "VERIFY RESULT: PASS (all generations g0000..g" WS-TIP-GEN " proved)"
         MOVE 0 TO RETURN-CODE
@@ -759,6 +808,7 @@ VERIFY-GENESIS.
         EXIT PARAGRAPH
     END-IF
     MOVE 0 TO WS-EOF WS-ACCT-CNT WS-MNY-TRIAL-BAL WS-GENESIS-DATE
+    MOVE SPACES TO WS-PREV-ACCT
     PERFORM UNTIL WS-EOF = 1
         READ MAST-FILE
             AT END MOVE 1 TO WS-EOF
@@ -769,6 +819,7 @@ VERIFY-GENESIS.
                     MOVE 1 TO WS-EOF
                 ELSE
                     ADD 1 TO WS-ACCT-CNT
+                    PERFORM CHECK-MASTER-REC
                     MOVE MAST-ACCT-ID TO VA-ACCT-ID(WS-ACCT-CNT)
                     MOVE MAST-BALANCE TO VA-MNY-EXP-BAL(WS-ACCT-CNT)
                     IF WS-GENESIS-DATE = 0
@@ -788,6 +839,8 @@ VERIFY-GENESIS.
     END-PERFORM
     CLOSE MAST-FILE
 
+    MOVE WS-ACCT-CNT TO WS-MAST-RECS
+    PERFORM CHECK-MASTER-SIZE
     IF WS-MNY-TRIAL-BAL NOT = 0
         DISPLAY "VERIFY FAIL [g0000]: Genesis trial balance nonzero"
         PERFORM COUNT-FAILURE
@@ -814,11 +867,75 @@ VERIFY-GENESIS.
         PERFORM COUNT-FAILURE
     END-IF
 
-    DISPLAY "  [g0000] PASS  accts=" WS-ACCT-CNT "  seal=" WS-CHAIN-HASH(1:16) "..."
+    IF WS-FAILED = 0 DISPLAY "  [g0000] PASS  accts=" WS-ACCT-CNT "  seal=" WS-CHAIN-HASH(1:16) "..." END-IF
+    .
+
+*> Digits, a value with one valid sign, strictly ascending accounts. Zero has one form.
+CHECK-MASTER-REC.
+    *> GnuCOBOL accepts more half bytes as a sign than C, D and F
+    COMPUTE WS-NIBBLE = FUNCTION MOD(FUNCTION ORD(MAST-REC(58:1)) - 1, 16)
+    IF MAST-ACCT-ID IS NOT NUMERIC OR MAST-ACCT-ID <= WS-PREV-ACCT
+        OR MAST-BALANCE IS NOT NUMERIC OR (WS-NIBBLE NOT = 12 AND WS-NIBBLE NOT = 13 AND WS-NIBBLE NOT = 15)
+        OR (MAST-BALANCE = 0 AND MAST-REC(58:1) = X"0D")
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Master record that is damaged or not in order"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+    END-IF
+    MOVE MAST-ACCT-ID TO WS-PREV-ACCT
+    .
+
+*> Bytes, carriage returns and zero bytes, and the last byte of WS-BLK-PATH. A record
+*> READ does not tell that the file ended in the middle, and a line READ hides bytes.
+SCAN-FILE.
+    MOVE 0 TO WS-FILE-BYTES WS-FILE-ODD
+    MOVE X"0A" TO WS-FILE-LAST
+    MOVE "O" TO WS-BLK-OP
+    CALL "FILE-BLOCK" USING WS-BLK-OP WS-BLK-PATH WS-BLK-BUF WS-BLK-LEN WS-BLK-ERR
+    MOVE "N" TO WS-BLK-OP
+    PERFORM UNTIL WS-BLK-ERR NOT = 0
+        CALL "FILE-BLOCK" USING WS-BLK-OP WS-BLK-PATH WS-BLK-BUF WS-BLK-LEN WS-BLK-ERR
+        IF WS-BLK-LEN = 0 OR WS-BLK-ERR NOT = 0 EXIT PERFORM END-IF
+        ADD WS-BLK-LEN TO WS-FILE-BYTES
+        INSPECT WS-BLK-BUF(1:WS-BLK-LEN) TALLYING WS-FILE-ODD FOR ALL X"0D" ALL X"00"
+        MOVE WS-BLK-BUF(WS-BLK-LEN:1) TO WS-FILE-LAST
+    END-PERFORM
+    .
+
+*> WS-MAST-RECS records were read from the master WS-MAST-PATH
+CHECK-MASTER-SIZE.
+    MOVE WS-MAST-PATH TO WS-BLK-PATH
+    PERFORM SCAN-FILE
+    IF WS-BLK-ERR NOT = 0 OR WS-FILE-BYTES = 0 OR WS-FILE-BYTES NOT = WS-MAST-RECS * 115
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Master is not whole records of 115 bytes"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+    END-IF
+    .
+
+CHECK-LINES.
+    PERFORM SCAN-FILE
+    IF WS-BLK-ERR NOT = 0 OR WS-FILE-ODD > 0 OR WS-FILE-LAST NOT = X"0A"
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: " FUNCTION TRIM(WS-BLK-PATH)
+                " is not lines that end with a line feed"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+    END-IF
+    .
+
+*> Is the file WS-MF-PATH exactly the text in WS-TXT, WS-TXT-PTR - 1 bytes?
+COMPARE-TEXT.
+    PERFORM CHECK-MF-FILE-HASH
+    MOVE "M" TO WS-SHA-MODE
+    MOVE WS-TXT TO WS-SHA-DATA
+    COMPUTE WS-SHA-LEN = WS-TXT-PTR - 1
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-TXT-HASH WS-SHA-ERR
+    MOVE 0 TO WS-TXT-SAME
+    IF WS-SHA-ERR = 0 AND WS-TXT-HASH = WS-MF-ACT-HASH MOVE 1 TO WS-TXT-SAME END-IF
     .
 
 VERIFY-GENERATION.
     MOVE 1 TO WS-GEN-OK
+    MOVE WS-BUS-DATE TO WS-PREV-DATE
     MOVE WS-CHAIN-HASH TO WS-PREV-CHAIN
     MOVE WS-GEN TO WS-GEN-STR
     MOVE SPACES TO WS-MAST-PATH WS-JRN-PATH WS-HOLD-PATH WS-SUM-PATH
@@ -843,6 +960,32 @@ VERIFY-GENERATION.
     END-READ
     CLOSE SUM-FILE
     MOVE SUM-BUS-DATE TO WS-BUS-DATE
+    *> One line, nothing before, after or hidden in it, and dates that never go down
+    MOVE SPACES TO WS-TXT WS-MF-PATH
+    MOVE 1 TO WS-TXT-PTR
+    STRING SUMMARY-REC X"0A" DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
+    MOVE WS-SUM-PATH TO WS-MF-PATH
+    PERFORM COMPARE-TEXT
+    IF WS-TXT-SAME = 0 OR WS-BUS-DATE IS NOT NUMERIC OR SUMMARY-REC(14:60) IS NOT NUMERIC
+        OR SUM-MNY-TRIAL-BAL IS NOT NUMERIC OR SUM-MNY-ESCROW-GL IS NOT NUMERIC
+        OR SUM-MNY-ESCROW-REG IS NOT NUMERIC OR SUM-MNY-ROUND-BAL IS NOT NUMERIC
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Summary is not one complete line"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+    ELSE
+        IF WS-BUS-DATE < WS-PREV-DATE
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Business date " WS-BUS-DATE " is before " WS-PREV-DATE
+            MOVE 0 TO WS-GEN-OK
+            PERFORM COUNT-FAILURE
+        END-IF
+        IF SUM-GEN-NUM NOT = WS-GEN-STR OR SUM-DRY-RUN NOT = "N" OR SUMMARY-REC(74:7) NOT = ALL "Y"
+            OR SUM-MNY-TRIAL-BAL NOT = 0
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Summary of another generation, of a dry run, "
+                    "or with a failed invariant"
+            MOVE 0 TO WS-GEN-OK
+            PERFORM COUNT-FAILURE
+        END-IF
+    END-IF
 
     *> Replay journal.gNNNN onto expected balances from g<N-1>
     OPEN INPUT JRN-FILE
@@ -851,7 +994,8 @@ VERIFY-GENERATION.
         PERFORM COUNT-FAILURE
         EXIT PARAGRAPH
     END-IF
-    MOVE 0 TO WS-EOF WS-MNY-TXN-SUM
+    MOVE 0 TO WS-EOF WS-MNY-TXN-SUM WS-JRN-ROWS
+    MOVE SPACES TO WS-PREV-KEY
     PERFORM UNTIL WS-EOF = 1
         READ JRN-FILE INTO JRN-REC
             AT END MOVE 1 TO WS-EOF
@@ -862,6 +1006,27 @@ VERIFY-GENERATION.
                     PERFORM COUNT-FAILURE
                     EXIT PERFORM
                 END-IF
+                IF JRN-GEN NOT = WS-GEN-STR OR JRN-BUS-DATE NOT = WS-BUS-DATE
+                    OR JRN-ACCT-ID IS NOT NUMERIC OR JRN-AMOUNT IS NOT NUMERIC
+                    OR JRN-REC(13:6) IS NOT NUMERIC
+                    OR (JRN-SIGN NOT = "+" AND JRN-SIGN NOT = "-")
+                    DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Journal row that is damaged or from another generation"
+                    MOVE 0 TO WS-GEN-OK
+                    PERFORM COUNT-FAILURE
+                    EXIT PERFORM
+                END-IF
+                *> Ascending by account and entry number, so no row is there twice
+                IF WS-PREV-KEY NOT = SPACES
+                    AND (JRN-ACCT-ID < WS-PREV-KEY(1:8)
+                         OR (JRN-ACCT-ID = WS-PREV-KEY(1:8) AND JRN-REC(13:6) <= WS-PREV-KEY(9:6)))
+                    DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Journal rows not in order, or one twice"
+                    MOVE 0 TO WS-GEN-OK
+                    PERFORM COUNT-FAILURE
+                    EXIT PERFORM
+                END-IF
+                ADD 1 TO WS-JRN-ROWS
+                MOVE JRN-ACCT-ID   TO WS-PREV-KEY(1:8)
+                MOVE JRN-REC(13:6) TO WS-PREV-KEY(9:6)
                 MOVE JRN-AMOUNT TO WS-MNY-LEG
                 IF JRN-SIGN = "-"
                     SUBTRACT WS-MNY-LEG FROM 0 GIVING WS-MNY-LEG
@@ -904,6 +1069,8 @@ VERIFY-GENERATION.
         END-IF
     END-PERFORM
     CLOSE JRN-FILE
+    MOVE WS-JRN-PATH TO WS-BLK-PATH
+    PERFORM CHECK-LINES
 
     IF WS-MNY-TXN-SUM NOT = 0
         DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Journal legs do not sum to 0.00"
@@ -919,6 +1086,7 @@ VERIFY-GENERATION.
         EXIT PARAGRAPH
     END-IF
     MOVE 0 TO WS-EOF WS-I WS-MNY-TRIAL-BAL WS-MNY-ESCR-GL
+    MOVE SPACES TO WS-PREV-ACCT
     PERFORM UNTIL WS-EOF = 1
         READ MAST-FILE
             AT END MOVE 1 TO WS-EOF
@@ -930,6 +1098,7 @@ VERIFY-GENERATION.
                     EXIT PERFORM
                 END-IF
                 ADD 1 TO WS-I
+                PERFORM CHECK-MASTER-REC
                 IF WS-I <= 256
                     MOVE MAST-ACCT-ID  TO WML-ACCT-ID(WS-I)
                     MOVE MAST-AGENT-ID TO WML-AGENT-ID(WS-I)
@@ -974,6 +1143,8 @@ VERIFY-GENERATION.
     END-PERFORM
     CLOSE MAST-FILE
 
+    MOVE WS-I TO WS-MAST-RECS
+    PERFORM CHECK-MASTER-SIZE
     IF WS-I NOT = WS-ACCT-CNT
         DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Master account count mismatch (read=" WS-I " expected=" WS-ACCT-CNT ")"
         MOVE 0 TO WS-GEN-OK
@@ -987,7 +1158,7 @@ VERIFY-GENERATION.
     END-IF
 
     *> Verify Escrow Conservation against holds.gNNNN
-    MOVE 0 TO WS-MNY-ESCR-REG
+    MOVE 0 TO WS-MNY-ESCR-REG WS-OPEN-HOLDS
     OPEN INPUT HOLD-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -995,13 +1166,14 @@ VERIFY-GENERATION.
             READ HOLD-FILE INTO HOLD-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF HOLD-REC = SPACES
-                        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Blank hold record"
+                    IF HOLD-REC = SPACES OR (HOLD-STATUS = "O" AND HOLD-AMOUNT IS NOT NUMERIC)
+                        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Hold record that is blank or damaged"
                         MOVE 0 TO WS-GEN-OK
                         PERFORM COUNT-FAILURE
                         EXIT PERFORM
                     END-IF
                     IF HOLD-STATUS = "O"
+                        ADD 1 TO WS-OPEN-HOLDS
                         ADD HOLD-AMOUNT TO WS-MNY-ESCR-REG
                             ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
                         END-ADD
@@ -1015,6 +1187,12 @@ VERIFY-GENERATION.
             END-IF
         END-PERFORM
         CLOSE HOLD-FILE
+        MOVE WS-HOLD-PATH TO WS-BLK-PATH
+        PERFORM CHECK-LINES
+    ELSE
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Cannot open holds"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
     END-IF
     IF WS-MNY-ESCR-GL NOT = WS-MNY-ESCR-REG
         DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Escrow conservation mismatch"
@@ -1044,6 +1222,23 @@ VERIFY-GENERATION.
     MOVE 208 TO WS-SHA-LEN
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-CHAIN-HASH WS-SHA-ERR
 
+    IF SUM-PREV-CHAIN-HASH NOT = WS-PREV-CHAIN OR SUM-MAST-HASH NOT = WS-MAST-HASH
+        OR SUM-JRN-HASH NOT = WS-JRN-HASH
+        OR SUM-MNY-ESCROW-GL NOT = WS-MNY-ESCR-GL OR SUM-MNY-ESCROW-REG NOT = WS-MNY-ESCR-REG
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Summary has other digests or another escrow total"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+    END-IF
+    *> A close counts the rows of old journals against this number
+    MOVE 0 TO WS-MNY-LEG
+    PERFORM VARYING WS-FIND-IDX FROM 1 BY 1 UNTIL WS-FIND-IDX > WS-ACCT-CNT
+        IF VA-ACCT-ID(WS-FIND-IDX) = 39990000 MOVE VA-MNY-EXP-BAL(WS-FIND-IDX) TO WS-MNY-LEG END-IF
+    END-PERFORM
+    IF SUM-JRN-LEGS NOT = WS-JRN-ROWS OR SUM-MNY-ROUND-BAL NOT = WS-MNY-LEG
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Summary has another number of journal rows or rounding balance"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+    END-IF
     IF WS-CHAIN-HASH NOT = SUM-CHAIN-HASH
         DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Chain seal mismatch"
         MOVE 0 TO WS-GEN-OK
@@ -1080,6 +1275,22 @@ VERIFY-GENERATION.
                     DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Merkle Sum Root mismatch"
                     MOVE 0 TO WS-GEN-OK
                     PERFORM COUNT-FAILURE
+                ELSE
+                    *> The whole record, with its depth, number of accounts and sum
+                    MOVE WS-MST-DEPTH TO WS-MERK-DEPTH-D
+                    MOVE WS-MST-CNT   TO WS-MERK-COUNT-D
+                    MOVE SPACES TO WS-TXT WS-MF-PATH
+                    MOVE 1 TO WS-TXT-PTR
+                    STRING FD-MERK-REC(1:9) WS-GEN-STR "|" WS-MERK-DEPTH-D "|" WS-MERK-COUNT-D
+                           "|+000000000000000|" WS-MST-ROOT X"0A"
+                        DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
+                    MOVE WS-MERK-PATH TO WS-MF-PATH
+                    PERFORM COMPARE-TEXT
+                    IF WS-TXT-SAME = 0
+                        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Merkle record is not in the fixed form"
+                        MOVE 0 TO WS-GEN-OK
+                        PERFORM COUNT-FAILURE
+                    END-IF
                 END-IF
         END-READ
         CLOSE MERK-FILE
@@ -1283,6 +1494,26 @@ VERIFY-GEN-MANIFEST.
         MOVE 0 TO WS-GEN-OK
         PERFORM COUNT-FAILURE
     END-IF
+
+    *> The values are right. The file must also be these 17 lines, in this order.
+    MOVE SPACES TO WS-TXT WS-MF-PATH
+    MOVE 1 TO WS-TXT-PTR
+    STRING "MF-VER|1" X"0A" "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3" X"0A"
+           "MF-GEN|" WS-GEN-STR X"0A" "MF-DATE|" WS-BUS-DATE X"0A" "MF-PARENT|" WS-MF-PARENT X"0A"
+           "MF-SHA|MASTER|"  WS-MF-H-MAST X"0A" "MF-SHA|JOURNAL|" WS-MF-H-JRN  X"0A"
+           "MF-SHA|HOLDS|"   WS-MF-H-HOLD X"0A" "MF-SHA|PENDING|" WS-MF-H-PEND X"0A"
+           "MF-SHA|REJECTS|" WS-MF-H-REJ  X"0A" "MF-SHA|HTLC|"    WS-MF-H-HTLC X"0A"
+           "MF-SHA|MERKLE|"  WS-MF-H-MERK X"0A" "MF-SHA|PQKEYS|"  WS-MF-H-PQ   X"0A"
+           "MF-SHA|REPLAY|"  WS-MF-H-RPL  X"0A" "MF-SHA|SUMMARY|" WS-MF-H-SUM  X"0A"
+           "MF-CHAIN|" WS-MF-CHAIN X"0A" "MF-SEAL|" WS-MF-SEAL-FILE X"0A"
+        DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
+    MOVE WS-MANIF-PATH TO WS-MF-PATH
+    PERFORM COMPARE-TEXT
+    IF WS-TXT-SAME = 0
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest is not in the fixed form"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+    END-IF
     .
 
 CHECK-MF-FILE-HASH.
@@ -1292,7 +1523,11 @@ CHECK-MF-FILE-HASH.
     MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-MF-PATH)) TO WS-SHA-LEN
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-ACT-HASH WS-SHA-ERR
     IF WS-SHA-ERR NOT = 0
+        *> A manifest could name any stand-in value, so a missing file always fails
         MOVE ALL "X" TO WS-MF-ACT-HASH
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Cannot read " FUNCTION TRIM(WS-MF-PATH)
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
     END-IF
     .
 

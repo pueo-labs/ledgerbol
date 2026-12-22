@@ -138,7 +138,7 @@ Where `ACCT-HASH = SUM(DR-ACCT + CR-ACCT)` over all `D` records in the file.
 | `LIM` | `OPERATOR` only | Dynamically updates `TXN`, `DAY`, `HITL`, or `CRDT` limit on `DR-ACCT` (selected by `FEE-CODE`). |
 | `CLS` | `OPERATOR` only | Safely closes an agent account (`MAST-STATUS = C`) only when balance is `0.00` and zero open holds exist (`E032` otherwise). |
 | `SPL` | Account owner or `OPERATOR` | Weighted multi-party exact split (`DC-FLAG = D` total + `C` recipients with integer weights) computed via `MATH-SPLIT` largest-remainder method. |
-| `REV` | `OPERATOR` only | Immutable reversing entry offsetting all legs of a prior-generation `TXN-REF` (rejects missing `E033`, duplicate `E021`, or `CLSE` rows). An entry with a leg on `29000000`, or with more than 64 legs, is refused with `E033`: use `REL` for a hold. |
+| `REV` | `OPERATOR` only | Immutable reversing entry offsetting all legs of a prior-generation `TXN-REF` (rejects missing `E033`, duplicate `E021`, or `CLSE` rows). If several agents used the reference, `E033` is given until `MEMO` begins with `AGENT=` and the name of the one that sent the payment, for example `AGENT=CODER PAID TWICE`. For an entry of the operator that is `AGENT=OPERATOR`. The other fields are not used. The entry is named `REV-` and the first 8 characters. A second one of the same night that would have the same name gets 4 characters, `#` and a number. An entry with a leg on `29000000`, or with more than 64 legs, is refused with `E033`: use `REL` for a hold. |
 
 Rules that hold for every code:
 
@@ -149,10 +149,26 @@ Rules that hold for every code:
 - **Control characters are refused.** A byte below `x'20'` anywhere in a record, or a file with 1,000 lines or more, refuses the file (`E008`).
 - **One file number per agent, not per account.** It is kept on the agent's lowest account and carried over when the operator opens a lower one. Before v5.2.0 it was not, and such an agent started again at 1. The first close after an upgrade uses the highest number of all its accounts, so its next file needs a number above that; a lower one is refused (`E003` or `E044`).
 - **Business dates never go back.** A nightly or period close for a date before the committed one is refused (exit `2`) and changes nothing.
-- **Registers keep the newest 256 holds and the newest 256 approvals.** When a register is full, the oldest item that is no longer open makes room. `E021` is given only when all 256 are open. The ID of a dropped item can be used again.
+- **Registers keep the newest 256 holds and the newest 256 approvals.** When a register is full, the oldest item that is no longer open makes room. `E021` is given only when all 256 are open, or when this agent already has 64 open holds or 64 waiting approvals. So no agent can take the register from the others. `OPERATOR` has no such share for its holds. The ID of a dropped item can be used again.
 - **An approval is bound to the item.** The digest is the SHA-256 of the open row in `master/pending.gNNNN`, without trailing spaces or line end. It covers the reference, agent, both accounts, amount, both dates and memo. `ledgerbol pending` and the cockpit show it with those fields. An item keeps the first 56 of the 68 memo characters, so nothing after them is approved or posted.
-- **A payment reference is not checked across files.** Two files with the same reference in an `XFR` post twice. An agent that is not sure should ask with `ledgerbol lookup` before it sends again. A rule for this is open work ([#24](https://github.com/pueo-labs/ledgerbol/issues/24)).
-- **Schedules are read whole or not at all.** More rows than fit (64 keys, 64 standing orders, 32 rates, 32 revoked agents, 32 revoked roots, 16 fees, 16 quorum keys) stop the close with exit `2`. A key or revocation that was ignored would let the wrong file through.
+- **One reference, one payment (`E035`).** A reference that an agent used in a posted `XFR`, `CMP`, `SPL` or `HLD`, or in a held item that was approved, cannot be used by the same agent for another of these in the next 30 generations. The same holds while an item with this reference waits for approval, and for a second use in the same file. It does not matter whether amount or payee are the same: one of the two would be a mistake.
+  - The check comes before every other check of the record. An agent that repeats a payment learns that it was already made, and not that its limit is used up.
+  - A payment that was refused, denied or expired was never made, so `E035` does not apply to it. But hold and approval IDs are shared by all agents. A new hold gets `E021` while the register of holds still lists its reference, and so does a payment that needs approval while the register of approvals lists it, whoever used it and whether it is open or not. Use a new reference, best with the agent's name in front.
+  - Legs of one `CMP` or `SPL` group share one reference and are one payment. `CAP` and `REL` name an existing hold and are not checked. For `E035` each agent has its own references, and `OPERATOR` is an agent here.
+  - The close reads the journals of the last 30 generations. After that a reference can be used again. An agent that may retry later than that must ask with `ledgerbol lookup`, which reads the whole history.
+- **Who comes first.** The close reads `OPERATOR` first, then the agents in the order of their lowest account number, and the records of each file from top to bottom. Expiry and interest come after all files. An approval and a payment in the same night therefore do not depend on when the files arrived.
+- **Which refusal wins.** A record gets one code, for the first of these faults: used reference (`E035`), amount not positive (`E017`), duplicate hold ID (`E021`, `HLD` only), unknown account (`E010`), direct entry on escrow (`E013`), full register for a hold (`E021`), status of the accounts (`E011`, `E012`), foreign account (`E013`), single limit (`E014`), daily limit (`E015`), approval needed (`H001`, or `E021` when there is no place), funds (`E016`), hash lock (`E042`). A `CMP` or `SPL` group gets `E035` or `E018` for all its legs.
+- **A limit of zero is no limit.** This holds for the single, daily and approval limits. `OPERATOR` is not bound by the three limits, only by funds.
+- **The daily limit is per business date.** What earlier closes for the same date took counts too. Amounts under an approval do not count: a person decided on them.
+- **An approval waits three days.** An item that is still open in the close for its date plus three days expires there. The approval must be in that close at the latest. When nights were skipped, a close after the last day gives `E030` for the approval, and `E020` for the capture of a hold after its expiry date.
+- **An approved item carries no fee.** The fee schedule applies when a payment posts straight from an inbox. `NONE` in `FEE-CODE` posts an `XFR` or `HLD` without a fee, and any agent may write it: fees here are for study and are not a control.
+- **`OPN` fields.** `AMOUNT` is the single limit. `MEMO` holds the agent in columns 1 to 12 (no space or `/` inside the name), the account name in 13 to 36, the tier in 37 to 40 (`RSRV`, anything else is `OPER`), and then three whole numbers of 8 digits: overdraft in 41 to 48, daily limit in 49 to 56, approval limit in 57 to 64. Blank is zero. Anything else that is not 8 digits is refused (`E008`).
+- **A close serves 64 agents,** `OPERATOR` included. An `OPN` for one more agent is refused (`E008`). If an older ledger has more, each close names the agents whose files it does not read.
+- **A hold's `EXPIRY-DATE`** is a calendar date or zeros for none (`E008` otherwise).
+- **`SPL` weights.** Each `C` record holds the weight of its account in `EXPIRY-DATE`, as a whole number above zero. Its `AMOUNT` is not used.
+- **A close starts only from proved files.** Holds, approvals, file numbers, rejects and the journal of the opening generation must match its manifest, or the close stops with exit `2` and changes nothing. The other journals of the last 30 generations must be there, balance, and have as many rows as their summary says. `ledgerbol-verify` proves them in full.
+- **Schedules are read whole or not at all.** More rows than fit (64 keys, 64 standing orders, 32 rates, 32 revoked agents, 32 revoked roots, 16 fees, 16 quorum keys) stop the close with exit `2`. A key or revocation that was ignored would let the wrong file through. So does a row that cannot be read as meant: an amount with a decimal point, an unknown account, a rule other than `DAILY`, an unknown tier or transaction code, escrow as an account, weights that are all zero, or text beyond the end of the row.
+- **A standing order obeys the credit limit** of the agent it debits. One that would go past it is not posted and gets `E016` on the reject register, under `SYSTEM`. It is not in the count of refused inbox records.
 
 ### 4.5 Auxiliary generation files
 
@@ -190,13 +206,14 @@ Rules that hold for every code:
 | `E017` | Record | Amount must be strictly positive |
 | `E018` | Group | Compound `CMP` legs for `TXN-REF` do not sum to zero |
 | `E020` | Record | Escrow hold ID not found or not open |
-| `E021` | Record | Duplicate escrow hold or approval ID, or 256 of them already open |
+| `E021` | Record | Duplicate escrow hold or approval ID, 64 of them already open for this agent, or 256 in all |
 | `E022` | Record | Unauthorized escrow capture or release |
 | `E030` | Record | Pending HITL approval ID not found or not pending |
 | `E031` | Record | Operator-only code submitted by non-operator |
 | `E032` | Record | Account cannot be closed (system account, non-zero balance, or active escrow holds) |
 | `E033` | Record | Reversal target `TXN-REF` not found in previous generation journal, or it is an escrow entry or has more than 64 legs |
 | `E034` | Record | Approval without the digest of the held item, or with the digest of other details |
+| `E035` | Record | The agent already used this reference for a payment in the last 30 generations, or for one that waits for approval |
 | `H001` | Record | Exceeds `MAST-HITL-LIMIT`; routed to pending approval queue |
 | `F099` | Batch | `ON SIZE ERROR` or invariant failure; batch aborted |
 

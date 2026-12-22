@@ -80,6 +80,9 @@ WORKING-STORAGE SECTION.
 01  WS-SHA-ERR                PIC 9 VALUE 0.
 01  WS-PQ-OP                  PIC X(1) VALUE "K".
 01  WS-SEED-HEX               PIC X(64) VALUE SPACES.
+01  WS-SEED-LINE              PIC X(256) VALUE SPACES.
+01  WS-SEED-LEN               PIC 9(4) COMP-5 VALUE 0.
+01  WS-SEED-FAULT             PIC X(40) VALUE SPACES.
 01  WS-HEIGHT                 PIC 9(2) COMP-5 VALUE 2.
 01  WS-HEIGHT-D               PIC 9(2) VALUE 2.
 01  WS-LEAF-IDX               PIC 9(4) COMP-5 VALUE 0.
@@ -106,6 +109,7 @@ COPY "lms-area.cpy".
 01  WS-NEXT-LEAF              PIC 9(6) COMP-5 VALUE 0.
 01  WS-LINE-LEAF              PIC 9(6) COMP-5 VALUE 0.
 01  WS-SAME-LEAF              PIC 9(6) COMP-5 VALUE 0.
+01  WS-LOST-LINES             PIC 9(6) COMP-5 VALUE 0.
 01  WS-ENDED                  PIC 9 VALUE 0.
 01  WS-TEXT                   PIC X(379) VALUE SPACES.
 01  WS-CHK-MODE               PIC X(1) VALUE "V".
@@ -136,8 +140,11 @@ MAIN-PARA.
     IF WS-LOCKED = 1 CLOSE LOCK-FILE END-IF
     GOBACK.
 
+*> A blank line would be a seed that everybody knows, so it never makes or uses a key.
+*> The other faults make a seed weak. They stop a new key, but only give a note for
+*> an old one, because its owner still needs it to sign the change to a better key.
 READ-SEED-FILE.
-    MOVE SPACES TO WS-SEED-HEX
+    MOVE SPACES TO WS-SEED-HEX WS-SEED-FAULT
     OPEN INPUT SEED-FILE
     IF WS-FSTAT NOT = "00"
         DISPLAY "PQ-SAFE FAIL: Cannot open seed file (status=" WS-FSTAT ")" UPON SYSERR
@@ -145,19 +152,54 @@ READ-SEED-FILE.
         EXIT PARAGRAPH
     END-IF
     MOVE SPACES TO SEED-REC
-    READ SEED-FILE
-        AT END
-            DISPLAY "PQ-SAFE FAIL: Empty seed file" UPON SYSERR
-            CLOSE SEED-FILE
+    READ SEED-FILE END-READ
+    IF WS-FSTAT(1:1) NOT = "0" OR SEED-REC = SPACES
+        DISPLAY "PQ-SAFE FAIL: the seed file cannot be read, or its first line is blank. Anybody could "
+                "make that key" UPON SYSERR
+        CLOSE SEED-FILE
+        MOVE 1 TO CUS-RC
+        EXIT PARAGRAPH
+    END-IF
+    MOVE SEED-REC TO WS-SEED-LINE
+    PERFORM FIND-SEED-FAULT
+    CLOSE SEED-FILE
+    IF WS-SEED-FAULT NOT = SPACES
+        IF CUS-OP = "K"
+            DISPLAY "PQ-KEYGEN-SAFE FAIL: the seed file " FUNCTION TRIM(WS-SEED-FAULT)
+                    ". It needs one line of 32 to 256 random characters" UPON SYSERR
             MOVE 1 TO CUS-RC
             EXIT PARAGRAPH
-    END-READ
-    CLOSE SEED-FILE
+        END-IF
+        DISPLAY "PQ-SAFE NOTE: the seed file " FUNCTION TRIM(WS-SEED-FAULT)
+                ". Change to a key with a better seed" UPON SYSERR
+    END-IF
     MOVE "M" TO WS-SHA-MODE
     MOVE SPACES TO WS-SHA-DATA
-    MOVE FUNCTION TRIM(SEED-REC) TO WS-SHA-DATA
-    MOVE FUNCTION LENGTH(FUNCTION TRIM(SEED-REC)) TO WS-SHA-LEN
+    MOVE FUNCTION TRIM(WS-SEED-LINE) TO WS-SHA-DATA
+    MOVE WS-SEED-LEN TO WS-SHA-LEN
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-SEED-HEX WS-SHA-ERR
+    .
+
+*> Only the first line and only 256 characters of it are used. If there is more, the
+*> owner believes in a longer secret than there is. Raw random bytes are refused
+*> because a line end among them cuts the seed short.
+FIND-SEED-FAULT.
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-SEED-LINE)) TO WS-SEED-LEN
+    IF WS-SEED-LEN < 32 MOVE "is shorter than 32 characters" TO WS-SEED-FAULT END-IF
+    IF WS-FSTAT = "06" MOVE "is longer than 256 characters" TO WS-SEED-FAULT END-IF
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 256
+        IF WS-SEED-LINE(WS-I:1) < SPACE OR WS-SEED-LINE(WS-I:1) = X"7F"
+            MOVE "has control characters" TO WS-SEED-FAULT
+        END-IF
+    END-PERFORM
+    PERFORM UNTIL WS-SEED-FAULT NOT = SPACES
+        MOVE SPACES TO SEED-REC
+        READ SEED-FILE END-READ
+        IF WS-FSTAT = "10" EXIT PERFORM END-IF
+        IF WS-FSTAT(1:1) NOT = "0" OR SEED-REC NOT = SPACES
+            MOVE "has more than one line" TO WS-SEED-FAULT
+        END-IF
+    END-PERFORM
     .
 
 *> One process at a time may use a state file. The lock goes with the process.
@@ -374,11 +416,13 @@ READ-LEAVES.
 
 *> The state file gets one line for each signature, and the highest number counts.
 *> A line that a crash cut off belongs to a signature that was never released.
-*> Its leaf is skipped, because damage could look the same.
+*> Its leaf is skipped, because damage could look the same. So does each empty line at
+*> the end: a new line begins with one, so what followed it is lost.
 *> State files from before v5.3.0 begin with a line of version 1. It is marked VM
 *> at the first signature, because older programs would read only that line.
 READ-STATE.
     MOVE 0 TO WS-STATE-OK WS-STATE-VER WS-NEXT-LEAF WS-STATE-LINES WS-SAME-LEAF
+              WS-LOST-LINES
     MOVE SPACES TO WS-STATE-KEY WS-STATE-ROOT WS-ALGO
     OPEN INPUT STATE-FILE
     IF WS-FSTAT NOT = "00"
@@ -393,7 +437,12 @@ READ-STATE.
         IF WS-FSTAT = "10" EXIT PERFORM END-IF
         ADD 1 TO WS-STATE-LINES
         IF WS-STATE-LINES > 9999 MOVE 0 TO WS-STATE-OK END-IF
-        IF STATE-REC NOT = SPACES PERFORM TAKE-STATE-LINE END-IF
+        IF STATE-REC = SPACES
+            ADD 1 TO WS-LOST-LINES
+        ELSE
+            MOVE 0 TO WS-LOST-LINES
+            PERFORM TAKE-STATE-LINE
+        END-IF
     END-PERFORM
     CLOSE STATE-FILE
     IF WS-STATE-OK = 0 OR WS-STATE-VER = 0
@@ -401,6 +450,7 @@ READ-STATE.
         DISPLAY "PQ-SIGN-SAFE REFUSED: Empty or corrupted durable state file" UPON SYSERR
         EXIT PARAGRAPH
     END-IF
+    ADD WS-LOST-LINES TO WS-NEXT-LEAF
     MOVE FUNCTION NUMVAL(WS-STATE-KEY(9:2)) TO WS-STATE-H
     .
 

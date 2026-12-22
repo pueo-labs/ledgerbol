@@ -95,7 +95,7 @@ All inputs to `SHA-256` use explicit ASCII domain prefixes:
 | `SIG-END` | End of this signature. A quorum file has several signatures |
 
 - **Verification:** the algorithm name must be one of the known ones, the public key must have the registered value and the types of the registered height, the signature must have the exact length, its leaf number must be `HDR-BATCH-SEQ - 1` for an agent, and it must verify as in RFC 8554 section 5.4. Otherwise the file gets `E040`. In a quorum such a signature does not count.
-- **Private key:** derived from the seed file, with the height in the hashed text. One-time elements as in RFC 8554 Appendix A. The randomizer uses the same formula with index `0xFFFD`.
+- **Private key:** derived from the seed file, with the height in the hashed text. One-time elements as in RFC 8554 Appendix A. The randomizer uses the same formula with index `0xFFFD`. A seed file is one line. A key generator MUST refuse a seed of fewer than 32 or more than 256 characters, with control characters, or followed by other text. A signer MUST refuse a blank first line. Each empty line at the end of the state file counts as one used leaf.
 - **Leaf state:** a signer adds a line with the next leaf number to the state file, syncs it, and reads the file back. It releases the signature only if its line is there, has the highest number, and is the only one with that number. Lines are never removed. This holds for two signers on one file, also through a link.
 - **Limit of the sync:** GnuCOBOL does not report an error of the sync itself. If the disk fails at that moment and power is lost afterwards, the line can be missing although a signature was released. Replace a key (`ROT`) after a disk error on the machine that signs.
 
@@ -107,7 +107,8 @@ At every close, the bank constructs a complete binary Merkle Sum Tree over all `
   - `L_sum = MAST-BALANCE` (signed integer cents)
   - `L_hash = SHA256("MST-LEAF|" || MAST-ACCT-ID || "|" || SIGNED-BAL-16 || "|" || MAST-STATUS || "|" || MAST-AGENT-ID)`
 - Padding leaf (`i > N`):
-  - `L_sum = 0`, `L_hash = SHA256("MST-PAD|" || IDX4)`
+  - `L_sum = 0`, `L_hash = SHA256("MST-PAD|" || IDX4)`, with the leaf number `i` in 4 digits
+- `SIGNED-...-16` is `+` or `-` and 15 digits of cents, zero always with `+`. `MAST-AGENT-ID` keeps its spaces (12 characters). There is always at least one level of inner nodes, so one account gives depth 1.
 - Internal node from children `(L_hash, L_sum)` and `(R_hash, R_sum)`:
   - `P_sum = L_sum + R_sum` (exact packed-decimal `ADD ... ON SIZE ERROR`)
   - `P_hash = SHA256("MST-NODE2|" || L_hash || "|" || SIGNED-LSUM-16 || "|" || R_hash || "|" || SIGNED-RSUM-16)`
@@ -115,7 +116,7 @@ At every close, the bank constructs a complete binary Merkle Sum Tree over all `
 - **Inclusion proof (`O(log N)`):** An agent receives its leaf data plus sibling `(DIR, SIB_HASH, SIB_SUM)` entries from leaf to root. An independent verifier (`ledgerbol-prove`) folds the path upward and proves:
   1. Recomputed root hash equals the published `MST-RTV2` root.
   2. Recomputed root sum equals `0.00`.
-- **Why both child sums are hashed.** Format 1 (`MST-ROOT`, used through v4.0.0) hashed `"MST-NODE|" || L_hash || "|" || R_hash || "|" || SIGNED-PSUM-16`: only the total was bound. With a vault of 400.00 and two depositors owed 400.00 each, one root could prove to each depositor that the other held 0.00. This is the known summation flaw in sum trees ([docs/research.md](docs/research.md)). Format 2 commits to each child's sum, so at most one of the two stories verifies.
+- **Why both child sums are hashed.** Format 1 (`MST-ROOT`, used through v4.0.0) hashed `"MST-NODE|" || L_hash || "|" || R_hash || "|" || SIGNED-PSUM-16`, with the same leaves and padding: only the total was bound. With a vault of 400.00 and two depositors owed 400.00 each, one root could prove to each depositor that the other held 0.00. This is the known summation flaw in sum trees ([docs/research.md](docs/research.md)). Format 2 commits to each child's sum, so at most one of the two stories verifies.
 - **Format 1 history.** `ledgerbol-verify` still replays a generation that published an `MST-ROOT` record, because replay rebuilds the whole tree from the master and never relied on the split. Such a generation cannot issue inclusion proofs, and an `MST-ROOT` record after an `MST-RTV2` record is a verification failure, as is a missing root or manifest once an earlier generation had one. Proof files start with `PRF-HD2`; `PRF-HDR` files are refused. The generation number in that header is a label and is not hashed: the root passed to `VERIFY` decides which generation is proved.
 - **What a proof does not show.** Balances are signed, so a `0.00` root says that the books add up. It does not say that assets exist, that every liability was entered, or that payments can be funded. Omitted accounts surface only through replay or when their owners check.
 
@@ -126,6 +127,7 @@ An escrow hold (`HLD`) may optionally carry a 64-hex `HOLD-HASHLOCK` (`SHA256(pr
 - **Early-cancel protection:** While an HTLC hold is open and unexpired, the payer cannot unilaterally release (`REL`) it; only the payee or `OPERATOR` may release it early, preserving cross-bank swap atomicity until `HOLD-EXPIRY-DATE`.
 - **Timeout refund:** If no valid preimage is presented by `HOLD-EXPIRY-DATE`, the batch automatically unwinds the hold back to `HOLD-PAYER-ACCT` on-ledger.
 - **Cross-bank atomic swaps:** Two independent air-gapped ledgerbol instances (Bank A and Bank B) can settle an atomic swap using the same `H = SHA256(S)` with staggered expiry windows (`T_A > T_B`). When Agent B claims on Bank B by revealing `S` in Bank B's journal, Agent A reads `S` and claims on Bank A before `T_A`. Zero network connection between banks is required.
+- **Swap receipt:** a swap is `FINAL` or `REFUNDED` only if the newest generation of both ledgers is verified against its manifest, the ledgers have different chain seals at the newest generation that both have, and each has exactly one hold and one hashlock of 64 lowercase hexadecimal digits with the swap ID, the hashlocks being equal.
 
 ## 6. M-of-N Post-Quantum Quorum Governance
 
@@ -135,11 +137,24 @@ An escrow hold (`HLD`) may optionally carry a 64-hex `HOLD-HASHLOCK` (`SHA256(pr
 
 An `APR` record MUST carry in `DTL-MEMO` the 64-digit hexadecimal SHA-256 of the open row in the previous generation's `pending.gNNNN` with the same `PEND-ID`, taken as raw bytes without trailing spaces and without the line end. A record that names an open item with any other memo is refused with `E034` and changes nothing.
 
+### 6.2 One payment per reference
+
+An agent's `XFR`, `CMP`, `SPL` or `HLD` with reference `R` in generation `g` MUST be refused with `E035`, before any other check of the record, if one of these holds:
+- a journal of the generations `g-30` to `g-1` has a row of this agent with reference `R` and one of the codes `XFR`, `CMP`, `SPL`, `HLD` or `APR`, or generation `g` has already posted one;
+- an item of this agent with reference `R` waits for approval.
+
+All legs of a `CMP` or `SPL` group in one file are one payment. References of other agents do not count, and neither do payments that were refused, denied or expired: they were never made.
+
+This rule is not the only one about references. The reference of an `HLD` is the ID of the hold, and that of a payment that waits for approval is the ID of the item. These IDs are shared by all agents. As long as `holds` or `pending` of the previous generation lists an ID, open or not, a new one with the same ID is refused with `E021`. An agent SHOULD use references that no other agent uses, for example with its own name in front.
+
+A close that finds one of these journals missing, not balanced or with another number of rows than its summary says MUST stop.
+
 ## 7. Conformance & Security Reason Codes (v3.0 Extensions)
 
 | Code | Scope | Meaning |
 |---|---|---|
 | `E034` | Record | Approval without the digest of the held item, or with the digest of other details |
+| `E035` | Record | Reference already used by this agent for a payment (section 6.2) |
 | `E040` | File | Missing or invalid post-quantum signature for a registered key, or an unknown algorithm name |
 | `E041` | File | Insufficient valid distinct signatures for M-of-N operator quorum |
 | `E042` | Record | HTLC preimage does not match `HOLD-HASHLOCK` (`SHA256(preimage) != lock`) |
@@ -157,3 +172,59 @@ An `APR` record MUST carry in `DTL-MEMO` the 64-digit hexadecimal SHA-256 of the
 - **Witness rule.** A witness MUST sign only if the operator signature is valid, the history file leads to the checkpoint, and the history hash at the last generation it signed is the one it signed. It MUST store the new state before it signs.
 - **Witness state.** Lines `WIT-V1|NUMBER(6)|SEEN(1)|GEN(4)|HISTORY-HASH(64)|HEIGHT(2)|OPERATOR-VALUE(64)|LEDGER-ID(24)|END`, only ever added, numbered from 1 without gaps. Each line is written after an empty one. The last complete line counts. If the beginning of the next line or only an empty line follows it, the state is cut: the witness signs nothing and takes no new operator key until a person has confirmed the state, which adds a new complete line. Anything else that does not fit is refused.
 - **Policy.** `W-HDR|K(2)|N(2)|MAX-AGE(4)|LEDGER-ID(24)`, then `N` rows `W-KEY|NAME(12)|HEIGHT(2)|VALUE(64)`, `1 <= K <= N <= 16`. No name and no value may appear twice. A verifier MUST fail if fewer than `K` witnesses have a valid signature that is not expired at the date of the newest generation, not older than `MAX-AGE` generations, and on this history. A valid signature on another history, or on a later generation, MUST fail the check.
+
+## 9. Verifying a Ledger
+
+A verifier reads only the files in `master/` and answers `PASS` or `FAIL`. It MUST answer `FAIL` if any rule below is broken, or if it cannot evaluate one, for example because a file is missing or unreadable. One change can break several rules, and a wrong column of the summary breaks the rule that compares it. The ledgers in [vectors/ledgers/](vectors/ledgers/) have the expected answer and one broken rule for each. For worked values, `valid-with-checkpoint` holds a history hash and `valid-old-merkle-format` a root of format 1.
+
+### 9.1 Reading the files
+
+- **Digests** are SHA-256 over the raw bytes of a file, written as 64 lowercase hexadecimal digits.
+- **`g`** is the number of a generation. In file names, lines and hashed text it always has 4 digits.
+- **`master.gNNNN`** has records of 115 bytes without separators. A file size that is not a multiple of 115, or zero, breaks rule 2 or 5. `S9(13)V99 COMP-3` is 8 bytes: 15 decimal digits in 15 half bytes, most significant first, then a sign half byte. `C` is positive, `D` is negative, anything else is a failure. The value counts cents. Zero with the sign `D` is a failure.
+- **All other files** are lines that end with one line feed, the last line too. Spaces at the end of a line are not written, so a short line stands for one filled with spaces. A verifier accepts such spaces if they are there. Column numbers begin at 1. `journal` and `holds` have no carriage return, no zero byte and no line of spaces only, and an empty file is allowed.
+- **Files that only have a digest.** The rules look into `pending` only for the count of rule 9. `rejects`, `htlc`, `pq-keys`, `replay` and all other uses of `pending` are covered by the digest in the manifest alone.
+- **Signed amounts in text** are 16 characters: `+` or `-` and 15 digits of cents. Zero has `+` in every hashed text and in `merkle.g`. A close writes no other zero either, but a verifier takes `-` before fifteen zeros as zero in a journal row and in the summary.
+- **Files with one form only.** `control.dat`, `summary.g`, `merkle.g` and `manifest.g` must be, byte for byte, the lines described here, without spaces at the end, carriage returns or further lines. The simplest check is to build the text from values the verifier has computed and to compare.
+
+| File | Columns that the rules use |
+|---|---|
+| `control.dat` | 1-4 generation, 5-12 business date, 13-76 digest of the master, 77-140 chain seal, 141-146 accounts, 147-152 open holds, 153-158 waiting approvals, 159-160 `OK` |
+| `master.gNNNN` | bytes 1-8 account, 9-20 agent, 50 status, 51-58 balance, 95-102 opening date |
+| `journal.gNNNN` | 1-4 generation, 5-12 business date, 13-18 entry number, 46-53 account, 62 sign, 63-77 amount in cents |
+| `holds.gNNNN` | 29-43 amount in cents, 60 status (`O` is open) |
+| `pending.gNNNN` | 72 status (`P` waits for approval) |
+| `summary.gNNNN` | one line of 400: 1-4 generation, 5-12 business date, 13 dry run, 14-73 ten counts of 6 digits (the tenth, 68-73, is the number of journal rows), 74-80 seven invariant flags, 81-96 trial balance, 97-112 escrow balance with its sign turned around, 113-128 sum of open holds, 129-144 balance of the rounding account `39990000`, 145-208 `CHAIN(g-1)`, 209-272 digest of the master, 273-336 digest of the journal, 337-400 `CHAIN(g)` |
+| `merkle.gNNNN` | one line of 103: `MST-RTV2\|` or `MST-ROOT\|`, generation, `\|`, depth (2 digits), `\|`, number of accounts (4 digits), `\|`, sum (16, always `+000000000000000`), `\|`, root |
+
+The first nine counts in the summary must be digits (rule 3), but no rule compares them with anything. Dates are 8 digits and are not looked up in a calendar.
+
+### 9.2 Rules
+
+`CHAIN(g)` is the chain seal of generation `g`. `DATE` is the business date in `summary.g`.
+
+1. **Control.** `control.dat` is one line of 160 characters with digits in the generation, the date and the three counts, and `OK` at the end. Its generation is the tip `G`.
+2. **Opening generation.** `master.g0000` has 1 to 256 records with digits as account, strictly ascending, and its balances add up to zero. The business date of `g0000` is the opening date of the first record, 8 digits. `CHAIN(0)` is `SHA256("GENESIS|0000|" || OPENING-DATE || "|" || MASTER-DIGEST)`. There is no `summary.g0000`: the seal is in `control.dat` while `G` is 0, and after that in `summary.g0001` and `manifest.g0001`.
+
+   Rules 3 to 8 hold for every generation `g` from 1 to `G`.
+3. **Files and summary.** `master.g`, `journal.g`, `holds.g` and `summary.g` exist. `summary.g` has its fixed form, with the generation `g`, `N` as dry run, seven times `Y` and a trial balance of zero. `DATE` is 8 digits and not before the date of `g-1`.
+4. **Journal.** Every row has the generation `g` and the business date `DATE`, digits in the entry number, the account and the amount, and `+` or `-` as its sign. Rows are strictly ascending by account and then entry number. Gaps in the entry numbers are not a failure. The number of rows is the tenth count in the summary. All amounts with their signs add up to zero.
+5. **Balances.** For every account, the balance in `master.g-1` plus its journal rows gives the balance in `master.g`. An account that was not there before begins at zero, and none disappears. Every account in the journal is in `master.g`. Records have digits as account and are strictly ascending by account, at most 256, and all balances add up to zero. The balance of account `39990000`, or zero if there is no such account, is the one in the summary.
+6. **Escrow.** The balance of account `29000000` with its sign turned around, or zero if there is no such account, is the sum of all open holds in `holds.g`. Both are the values in the summary.
+7. **Chain seal.** `CHAIN(g)` is `SHA256(CHAIN(g-1) || "|" || g || "|" || DATE || "|" || MASTER-DIGEST || "|" || JOURNAL-DIGEST)`. The summary has this seal, `CHAIN(g-1)` and both digests.
+8. **Merkle root and manifest.**
+   - `merkle.g` has its fixed form with the root, depth and number of accounts that section 4 gives for `master.g`. Format 1 (`MST-ROOT`) differs only in its inner nodes and is allowed only if no earlier generation had format 2.
+   - `manifest.g` has exactly the 17 lines `MF-VER|1`, `MF-LEDGER|LEDGERBOL-SYNTHETIC-V3`, `MF-GEN|g`, `MF-DATE|DATE`, `MF-PARENT|CHAIN(g-1)`, ten lines `MF-SHA|NAME|DIGEST`, `MF-CHAIN|CHAIN(g)` and `MF-SEAL|SEAL`. The names are, in this order, `MASTER`, `JOURNAL`, `HOLDS`, `PENDING`, `REJECTS`, `HTLC`, `MERKLE`, `PQKEYS`, `REPLAY`, `SUMMARY`, for the files `master`, `journal`, `holds`, `pending`, `rejects`, `htlc`, `merkle`, `pq-keys`, `replay` and `summary` of `g`. Each file exists and has this digest.
+   - The seal is `SHA256("MF-V1|LEDGERBOL-SYNTHETIC-V3|" || g || "|" || DATE || "|" || CHAIN(g-1) || "|" || DIGEST-1 || "|" || ... || DIGEST-10 || "|" || CHAIN(g))`.
+   - A generation without `merkle.g` or without `manifest.g` is allowed only if no earlier generation had that file. The verifier SHOULD name the generations without a manifest. A generation with a manifest has a `merkle.g`, because the manifest lists it.
+9. **Tip.** The master digest, the chain seal and the business date of `G` are those in `control.dat`. If `G` is greater than 0, so are the numbers of accounts and open holds, and if `G` has a manifest, the number of waiting approvals (`P`).
+10. **Checkpoint.** With a checkpoint from outside (section 8) for generation `c`: it is exactly one well-formed line, with or without the line feed at its end, `c` is not greater than `G`, and the chain seal of `c`, for version 2 also the date and the history hash, are the same.
+
+### 9.3 What `PASS` does not say
+
+- **The close may not have followed its schedules.** Rates, fees and limits are not part of the evidence. A wrong interest amount that was posted to both sides and sealed passes.
+- **Evidence may have been removed.** A ledger from before v4.0.0 has no manifests, and one whose manifests and Merkle roots were all deleted looks the same. Approvals, refusals and keys are then not proved.
+- **The ledger may have been longer.** A control file that was set back to an earlier generation passes. Files of a later generation are not judged, because an interrupted close leaves some. The verifier SHOULD name them.
+- **It may be another ledger.** Whoever can write every file can write a whole new one.
+
+Only a checkpoint or a witness from before the change finds these.

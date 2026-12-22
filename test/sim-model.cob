@@ -19,6 +19,7 @@ PROGRAM-ID. SIM-MODEL.
 *> a table of known SHA-256 values, so no hash code is needed; the table must
 *> match the one in sim-gen.cob.
 *>
+*> One close per date is assumed, so the daily limit starts at zero each night.
 *> Not modeled: signatures and quorums (E040, E041, E045 to E047), valid ROT,
 *> hashes and seals, period close, memo text, manifest and advice files.
 *> Exit 0 and one PASS line when every value matches, 1 on a difference,
@@ -173,6 +174,7 @@ COPY "sched-rec.cpy".
           15 JA-SIGN          PIC X(1).
           15 JA-MNY           PIC 9(15).
           15 JA-SRC           PIC X(4).
+01  WS-REV-WHO                PIC X(12) VALUE SPACES.
 01  JP-N                      PIC 9(6) COMP-5 VALUE 0.
 01  JP-TBL.
     05 JP OCCURS 1 TO 9000 TIMES DEPENDING ON JP-N.
@@ -184,6 +186,15 @@ COPY "sched-rec.cpy".
        10 JP-SIGN             PIC X(1).
        10 JP-MNY              PIC 9(15).
        10 JP-SRC              PIC X(4).
+*> References of posted payments, with the night of the newest use (E035)
+01  UR-N                      PIC 9(6) COMP-5 VALUE 0.
+01  UR-TBL.
+    05 UR OCCURS 1 TO 60000 TIMES DEPENDING ON UR-N.
+       10 UR-AGENT            PIC X(12).
+       10 UR-REF              PIC X(12).
+       10 UR-NIGHT            PIC 9(4).
+01  WS-U                      PIC 9(6) COMP-5 VALUE 0.
+01  WS-OWN-OPEN               PIC 9(4) COMP-5 VALUE 0.
 01  WS-SEQ-SEEN               PIC X(9999) VALUE SPACES.
 
 *> Rejects: predicted (RN) and committed (RA)
@@ -517,6 +528,14 @@ LOAD-STATE-ROW.
         WHEN "F"
             ADD 1 TO FP-N
             MOVE ST-BODY TO FP(FP-N)
+        WHEN "U"
+            ADD 1 TO UR-N
+            MOVE ST-BODY TO UR(UR-N)
+            *> docs/architecture.md 4.4: a reference is free again after 30
+            *> generations
+            IF WS-NIGHT - UR-NIGHT(UR-N) > 30
+                SUBTRACT 1 FROM UR-N
+            END-IF
     END-EVALUATE
     .
 
@@ -550,6 +569,11 @@ SAVE-STATE.
     PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > FP-N
         MOVE "F" TO ST-TYPE
         MOVE FP(WS-I) TO ST-BODY
+        WRITE FD-STATE-REC FROM WS-STATE-REC
+    END-PERFORM
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > UR-N
+        MOVE "U" TO ST-TYPE
+        MOVE UR(WS-I) TO ST-BODY
         WRITE FD-STATE-REC FROM WS-STATE-REC
     END-PERFORM
     CLOSE STATE-FILE
@@ -845,9 +869,10 @@ RUN-ONE-DETAIL.
     PERFORM FIND-ACCT
     MOVE WS-FA-IX TO WS-CR-IX
 
+    PERFORM CHECK-USED-REF
     EVALUATE WS-TXN
-        WHEN "XFR"  PERFORM DO-XFR
-        WHEN "HLD"  PERFORM DO-HLD
+        WHEN "XFR"  IF WS-CODE = SPACES PERFORM DO-XFR END-IF
+        WHEN "HLD"  IF WS-CODE = SPACES PERFORM DO-HLD END-IF
         WHEN "CAP"  PERFORM DO-CAP
         WHEN "REL"  PERFORM DO-REL
         WHEN "CMP"  PERFORM DO-GROUP
@@ -876,6 +901,39 @@ RUN-ONE-DETAIL.
             PERFORM COUNT-POSTED
         END-IF
     END-IF
+    .
+
+*> One reference, one payment: before every other check, for the four codes that
+*> make a payment. Refused, denied and expired payments leave no trace here.
+CHECK-USED-REF.
+    IF WS-TXN NOT = "XFR" AND WS-TXN NOT = "HLD" AND WS-TXN NOT = "CMP"
+        AND WS-TXN NOT = "SPL"
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM VARYING WS-U FROM 1 BY 1 UNTIL WS-U > UR-N
+        IF UR-REF(WS-U) = WS-REF AND UR-AGENT(WS-U) = WS-AGENT
+            MOVE "E035" TO WS-CODE
+            EXIT PARAGRAPH
+        END-IF
+    END-PERFORM
+    PERFORM VARYING WS-U FROM 1 BY 1 UNTIL WS-U > PD-N
+        IF PD-ID(WS-U) = WS-REF AND PD-AGENT(WS-U) = WS-AGENT AND PD-ST(WS-U) = "P"
+            AND PD-EXPIRY(WS-U) >= WS-BUS-DATE
+            MOVE "E035" TO WS-CODE
+        END-IF
+    END-PERFORM
+    .
+
+NOTE-USED-REF.
+    PERFORM VARYING WS-U FROM 1 BY 1 UNTIL WS-U > UR-N
+        IF UR-REF(WS-U) = PL-REF AND UR-AGENT(WS-U) = PL-AGENT
+            EXIT PARAGRAPH
+        END-IF
+    END-PERFORM
+    ADD 1 TO UR-N
+    MOVE PL-AGENT TO UR-AGENT(UR-N)
+    MOVE PL-REF TO UR-REF(UR-N)
+    MOVE WS-NIGHT TO UR-NIGHT(UR-N)
     .
 
 DO-OPERATOR.
@@ -997,6 +1055,16 @@ ADD-PENDING.
             MOVE "E021" TO WS-CODE
         END-IF
     END-PERFORM
+    *> At most 64 waiting items of one agent
+    MOVE 0 TO WS-OWN-OPEN
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > PD-N
+        IF PD-ST(WS-I) = "P" AND PD-AGENT(WS-I) = WS-AGENT
+            ADD 1 TO WS-OWN-OPEN
+        END-IF
+    END-PERFORM
+    IF WS-OWN-OPEN >= 64
+        MOVE "E021" TO WS-CODE
+    END-IF
     IF WS-CODE = "E021"
         EXIT PARAGRAPH
     END-IF
@@ -1053,9 +1121,12 @@ DO-HLD.
         MOVE "E017" TO WS-CODE
         EXIT PARAGRAPH
     END-IF
+    IF DTL-EXPIRY-DATE NOT = 0 AND FUNCTION TEST-DATE-YYYYMMDD(DTL-EXPIRY-DATE) NOT = 0
+        MOVE "E008" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
     PERFORM FIND-HOLD
-    *> At most 256 open holds
-    IF WS-HX > 0 OR WS-L >= 256
+    IF WS-HX > 0
         MOVE "E021" TO WS-CODE
         EXIT PARAGRAPH
     END-IF
@@ -1065,6 +1136,11 @@ DO-HLD.
     END-IF
     IF DTL-DR-ACCT = 29000000 OR DTL-CR-ACCT = 29000000
         MOVE "E013" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
+    *> At most 256 open holds, and 64 of one agent. The operator has no share.
+    IF WS-L >= 256 OR (WS-IS-OPER = 0 AND WS-OWN-OPEN >= 64)
+        MOVE "E021" TO WS-CODE
         EXIT PARAGRAPH
     END-IF
     PERFORM CHECK-DEBIT-STATUS
@@ -1110,12 +1186,16 @@ DO-HLD.
     PERFORM POST-FEE
     .
 
-*> WS-HX = the hold with this ID or 0, WS-L = open holds
+*> WS-HX = the hold with this ID or 0, WS-L = open holds, WS-OWN-OPEN = those of
+*> this agent
 FIND-HOLD.
-    MOVE 0 TO WS-HX WS-L
+    MOVE 0 TO WS-HX WS-L WS-OWN-OPEN
     PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > HL-N
         IF HL-ST(WS-I) = "O"
             ADD 1 TO WS-L
+            IF HL-AGENT(WS-I) = WS-AGENT
+                ADD 1 TO WS-OWN-OPEN
+            END-IF
         END-IF
         IF HL-ID(WS-I) = WS-REF
             MOVE WS-I TO WS-HX
@@ -1132,6 +1212,11 @@ DO-CAP.
         EXIT PARAGRAPH
     END-IF
     IF HL-ST(WS-HX) NOT = "O"
+        MOVE "E020" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
+    *> Skipped nights: the hold ended before this one
+    IF HL-EXPIRY(WS-HX) > 0 AND HL-EXPIRY(WS-HX) < WS-BUS-DATE
         MOVE "E020" TO WS-CODE
         EXIT PARAGRAPH
     END-IF
@@ -1215,6 +1300,10 @@ DO-APR.
         MOVE "E030" TO WS-CODE
         EXIT PARAGRAPH
     END-IF
+    IF PD-EXPIRY(WS-HX) < WS-BUS-DATE
+        MOVE "E030" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
     *> The model has no hash. The generator sends a wrong digest only as zeros
     *> or blanks, and any other must be the right one.
     IF DTL-MEMO = SPACES OR DTL-MEMO(1:64) = ALL "0"
@@ -1289,12 +1378,20 @@ DO-FRZ-UFR.
 *> single-transaction cap, and every tier but RSRV being stored as OPER.
 DO-OPN.
     IF DTL-DR-ACCT < 20000001 OR DTL-DR-ACCT > 21999999
-        OR DTL-MEMO(1:12) = SPACES OR DTL-MEMO(1:12) = "SYSTEM"
         MOVE "E008" TO WS-CODE
         EXIT PARAGRAPH
     END-IF
     IF WS-DR-IX > 0
         MOVE "E021" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-L
+    INSPECT FUNCTION TRIM(DTL-MEMO(1:12) TRAILING) TALLYING WS-L FOR ALL SPACE ALL "/"
+    IF WS-L > 0 OR DTL-MEMO(1:12) = SPACES OR DTL-MEMO(1:12) = "SYSTEM" OR DTL-MEMO(1:12) = "OPERATOR"
+        OR (DTL-MEMO(41:8) NOT = SPACES AND DTL-MEMO(41:8) IS NOT NUMERIC)
+        OR (DTL-MEMO(49:8) NOT = SPACES AND DTL-MEMO(49:8) IS NOT NUMERIC)
+        OR (DTL-MEMO(57:8) NOT = SPACES AND DTL-MEMO(57:8) IS NOT NUMERIC)
+        MOVE "E008" TO WS-CODE
         EXIT PARAGRAPH
     END-IF
     ADD 1 TO AC-N
@@ -1379,6 +1476,9 @@ DO-REV.
     PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > JP-N
         IF JP-REF(WS-I) = WS-REF
             ADD 1 TO WS-LEGS
+            *> Several agents used the reference, and the generator never names one
+            IF WS-LEGS = 1 MOVE JP-AGENT(WS-I) TO WS-REV-WHO END-IF
+            IF JP-AGENT(WS-I) NOT = WS-REV-WHO ADD 64 TO WS-LEGS END-IF
             IF JP-ACCT(WS-I) = 29000000
                 ADD 64 TO WS-LEGS
             END-IF
@@ -1422,7 +1522,11 @@ DO-REV.
 *> approval limit refuses instead of holding, and no fee is charged.
 DO-GROUP.
     MOVE 0 TO WS-GRP-DR WS-GRP-MNY WS-D-LINE WS-LEGS SH-N SH-WT-SUM
-    MOVE 0 TO WS-FEE-MNY
+    MOVE 0 TO WS-FEE-MNY WS-L
+    IF WS-CODE = "E035"
+        PERFORM FINISH-GROUP
+        EXIT PARAGRAPH
+    END-IF
     PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > AC-N
         MOVE 0 TO AC-MNY-GRP(WS-I)
     END-PERFORM
@@ -1456,6 +1560,10 @@ DO-GROUP.
         MOVE SH-ACCT(1) TO DTL-CR-ACCT
         PERFORM POST-GROUP-LEG
     END-IF
+    PERFORM FINISH-GROUP
+    .
+
+FINISH-GROUP.
     MOVE 0 TO WS-L
     PERFORM VARYING WS-K FROM WS-T BY 1 UNTIL WS-K >= LN-N
         MOVE LN-REC(WS-K) TO INBOX-REC
@@ -1874,6 +1982,10 @@ POST-LEG.
     MOVE PL-SIGN TO JN-SIGN(JN-N)
     MOVE PL-MNY TO JN-MNY(JN-N)
     MOVE PL-SRC TO JN-SRC(JN-N)
+    IF PL-CODE = "XFR" OR PL-CODE = "HLD" OR PL-CODE = "CMP" OR PL-CODE = "SPL"
+        OR PL-CODE = "APR"
+        PERFORM NOTE-USED-REF
+    END-IF
     .
 
 FIND-ACCT.

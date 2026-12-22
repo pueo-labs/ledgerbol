@@ -93,6 +93,9 @@ COPY "ctrl-rec.cpy".
 01  WS-CHK-REASON             PIC X(32) VALUE SPACES.
 01  WS-CHK-SEAL               PIC X(64) VALUE SPACES.
 
+01  WS-MUTEX                  PIC 9 VALUE 0.
+01  WS-MUTEX-OP               PIC X(1) VALUE "T".
+01  WS-END-RC                 PIC S9(4) COMP-5 VALUE 0.
 01  WS-SNAP-CNT               PIC 9(4) COMP-5 VALUE 0.
 01  WS-SNAP-KEYS.
     05 WS-SNAP-KEY            PIC X(80) OCCURS 64 TIMES.
@@ -102,6 +105,19 @@ COPY "ctrl-rec.cpy".
 PROCEDURE DIVISION.
 MAIN-PARA.
     PERFORM PARSE-ARGUMENTS
+    IF WS-APPLY = 1
+        CALL "WRITER-MUTEX" USING WS-MUTEX-OP WS-MUTEX
+        IF WS-MUTEX = 1
+            DISPLAY "RECOVER REFUSED: another program is writing to this ledger" UPON SYSERR
+            MOVE 3 TO RETURN-CODE
+            PERFORM END-RUN
+        END-IF
+        IF WS-MUTEX = 2
+            DISPLAY "RECOVER FATAL: Cannot create master/writer.lock" UPON SYSERR
+            MOVE 4 TO RETURN-CODE
+            PERFORM END-RUN
+        END-IF
+    END-IF
     PERFORM READ-LOCK
     PERFORM READ-BOTH-CONTROLS
     PERFORM DECIDE-OUTCOME
@@ -110,7 +126,7 @@ MAIN-PARA.
         DISPLAY "RECOVER: nothing was changed. Make sure no close is running, then use --writer-stopped"
             UPON SYSERR
         MOVE 3 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
 
     IF WS-OUTCOME = "ROLL-FORWARD"
@@ -154,7 +170,16 @@ MAIN-PARA.
             DISPLAY "  Its advice files, statements or metrics may be missing. They are not ledger evidence."
     END-EVALUATE
     MOVE 0 TO RETURN-CODE
-    STOP RUN.
+    PERFORM END-RUN.
+
+*> RETURN-CODE would be lost in the CALL
+END-RUN.
+    MOVE RETURN-CODE TO WS-END-RC
+    MOVE "R" TO WS-MUTEX-OP
+    CALL "WRITER-MUTEX" USING WS-MUTEX-OP WS-MUTEX
+    MOVE WS-END-RC TO RETURN-CODE
+    STOP RUN
+    .
 
 PARSE-ARGUMENTS.
     ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
@@ -167,7 +192,7 @@ PARSE-ARGUMENTS.
         IF WS-ARGC > 0
             DISPLAY "Usage: ledgerbol-recover [--writer-stopped]" UPON SYSERR
             MOVE 2 TO RETURN-CODE
-            STOP RUN
+            PERFORM END-RUN
         END-IF
     END-IF
     .
@@ -186,7 +211,7 @@ READ-LOCK.
             DISPLAY "RECOVER FATAL: cannot read master/batch.lock (status=" WS-FSTAT ")"
                 UPON SYSERR
             MOVE 4 TO RETURN-CODE
-            STOP RUN
+            PERFORM END-RUN
         END-IF
     END-IF
     MOVE "Q" TO WS-OP
@@ -194,7 +219,7 @@ READ-LOCK.
     IF WS-LOCK-KEEP(1:7) NOT = "LOCKED|" AND WS-UNFINISHED = 0
         DISPLAY "RECOVER: nothing to do, no close holds the writer lock"
         MOVE 0 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     IF WS-LOCK-KEEP(1:7) = "LOCKED|"
         DISPLAY "RECOVER: lock held: " FUNCTION TRIM(WS-LOCK-KEEP)
@@ -289,7 +314,7 @@ DECIDE-OUTCOME.
             UPON SYSERR
         DISPLAY "  Nothing was changed. Restore the ledger from a copy." UPON SYSERR
         MOVE 1 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     MOVE CTRL-GEN-NUM  TO WS-GEN-X
     MOVE CTRL-BUS-DATE TO WS-DATE-X
@@ -303,7 +328,7 @@ FINISH-COMMIT.
         DISPLAY "RECOVER FATAL: could not write master/control.dat; free some space and run this again"
             UPON SYSERR
         MOVE 4 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     .
 
@@ -322,7 +347,7 @@ CHECK-STANDING-GENERATION.
             " (" FUNCTION TRIM(WS-CHK-REASON) "); the writer lock stays held"
         UPON SYSERR
     MOVE 1 TO RETURN-CODE
-    STOP RUN
+    PERFORM END-RUN
     .
 
 CHECK-LEDGER-BEFORE-MANIFESTS.
@@ -465,7 +490,7 @@ KEY-REGISTRY-FAIL.
     DISPLAY "RECOVER FATAL: could not restore schedules/pq-keys.dat (status=" WS-FSTAT
             "); the writer lock stays held" UPON SYSERR
     MOVE 4 TO RETURN-CODE
-    STOP RUN
+    PERFORM END-RUN
     .
 
 RELEASE-LOCK.
@@ -475,7 +500,7 @@ RELEASE-LOCK.
     IF WS-ERR NOT = 0 OR WS-FSTAT NOT = "00"
         DISPLAY "RECOVER FATAL: could not release master/batch.lock" UPON SYSERR
         MOVE 4 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     MOVE SPACES TO FD-LOCK-REC
     STRING "FREE|GEN=" WS-GEN-X "|DATE=" WS-DATE-X "|STATUS=RECOVERED-"

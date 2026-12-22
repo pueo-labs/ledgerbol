@@ -6,6 +6,9 @@ PROGRAM-ID. LEDGERBOL-REPORT.
 *> Includes executive control totals, SHA-256 seals, 7-invariant scorecard,
 *> COA class control-break trial balance, per-agent statements, escrow & HITL
 *> registers, reject register, and rounding-account drift summary.
+*> Usage: bin/ledgerbol-report [generation]      default: the newest one
+*> Exit: 0 done, 1 written but the evidence check of the newest generation failed,
+*> 2 wrong arguments, 4 a file cannot be read or written.
 
 ENVIRONMENT DIVISION.
 INPUT-OUTPUT SECTION.
@@ -81,7 +84,18 @@ COPY "rej-rec.cpy".
 
 01  WS-FSTAT                  PIC XX VALUE SPACES.
 01  WS-EOF                    PIC 9 VALUE 0.
-01  WS-ARG                    PIC X(16) VALUE SPACES.
+01  WS-ARG                    PIC X(32) VALUE SPACES.
+01  WS-ARGC                   PIC 9(4) COMP-5 VALUE 0.
+01  WS-SUM-OK                 PIC 9 VALUE 0.
+01  WS-SNAP-DIR               PIC X(192) VALUE ".".
+01  WS-EVID-STATE             PIC X(24) VALUE SPACES.
+01  WS-EVID-REASON            PIC X(32) VALUE SPACES.
+01  WS-MF-SEAL                PIC X(64) VALUE SPACES.
+01  WS-OUT-PATH               PIC X(256) VALUE SPACES.
+01  WS-OUT-OP                 PIC X(1) VALUE "P".
+01  WS-OUT-RECS               PIC 9(9) COMP-5 VALUE 0.
+01  WS-OUT-BYTES              PIC 9(9) COMP-5 VALUE 0.
+01  WS-OUT-ERR                PIC 9 VALUE 0.
 01  WS-GEN                    PIC 9(4) VALUE 0.
 01  WS-PREV-GEN               PIC 9(4) VALUE 0.
 01  WS-GEN-STR                PIC 9(4) VALUE 0.
@@ -102,7 +116,6 @@ COPY "rej-rec.cpy".
 01  WS-LINE-CNT               PIC 9(2) VALUE 99.
 01  WS-LINE-BUF               PIC X(132) VALUE SPACES.
 01  WS-HDR-BUF                PIC X(132) VALUE SPACES.
-01  WS-FF-CHAR                PIC X(1) VALUE X"0C".
 
 *> Accounts table with opening, period DR/CR, and closing
 01  WS-ACCT-CNT               PIC 9(4) COMP-5 VALUE 0.
@@ -148,6 +161,8 @@ COPY "rej-rec.cpy".
 01  WS-MNY-FMT-IN             PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-FMT-OUT                PIC X(18) VALUE SPACES.
 01  WS-FMT-EDIT               PIC ---,---,---,--9.99.
+*> The largest amounts fit only without commas
+01  WS-FMT-LARGE              PIC -(14)9.99.
 01  WS-F1                     PIC X(18) VALUE SPACES.
 01  WS-F2                     PIC X(18) VALUE SPACES.
 01  WS-F3                     PIC X(18) VALUE SPACES.
@@ -160,8 +175,12 @@ MAIN-PARA.
     PERFORM RESOLVE-GENERATION
     PERFORM LOAD-REPORT-DATA
 
+    MOVE WS-RPT-GEN-PATH TO WS-OUT-PATH
     OPEN OUTPUT RPT-GEN-FILE
+    IF WS-FSTAT NOT = "00" PERFORM STOP-NOT-WRITTEN END-IF
+    MOVE "reports/greenbar.txt" TO WS-OUT-PATH
     OPEN OUTPUT RPT-CUR-FILE
+    IF WS-FSTAT NOT = "00" PERFORM STOP-NOT-WRITTEN END-IF
 
     PERFORM PRINT-SECTION-1-SUMMARY
     PERFORM PRINT-SECTION-2-INVARIANTS
@@ -174,25 +193,69 @@ MAIN-PARA.
     CLOSE RPT-GEN-FILE
     CLOSE RPT-CUR-FILE
 
+    *> CLOSE does not report a full disk, so both files are read back
+    MOVE WS-RPT-GEN-PATH TO WS-OUT-PATH
+    PERFORM PROVE-OUTPUT
+    MOVE "reports/greenbar.txt" TO WS-OUT-PATH
+    PERFORM PROVE-OUTPUT
+
     DISPLAY "LEDGERBOL-REPORT: Wrote " FUNCTION TRIM(WS-RPT-GEN-PATH)
             " and reports/greenbar.txt (" WS-PAGE-NUM " pages)"
     MOVE 0 TO RETURN-CODE
+    IF WS-EVID-STATE = "INVALID" OR WS-EVID-STATE = "INCOMPLETE"
+        DISPLAY "REPORT WARNING: these figures are not verified (" FUNCTION TRIM(WS-EVID-STATE)
+                ": " FUNCTION TRIM(WS-EVID-REASON) ")" UPON SYSERR
+        MOVE 1 TO RETURN-CODE
+    END-IF
     STOP RUN.
 
+PROVE-OUTPUT.
+    CALL "FILE-PROOF" USING WS-OUT-OP WS-OUT-PATH WS-OUT-RECS WS-OUT-BYTES WS-OUT-ERR
+    IF WS-OUT-ERR NOT = 0 PERFORM STOP-NOT-WRITTEN END-IF
+    .
+
+STOP-NOT-WRITTEN.
+    DISPLAY "REPORT ERROR: Cannot write " FUNCTION TRIM(WS-OUT-PATH)
+            " completely. Is there a directory reports, and space on the disk?" UPON SYSERR
+    MOVE 4 TO RETURN-CODE
+    STOP RUN
+    .
+
 RESOLVE-GENERATION.
-    OPEN INPUT CTRL-FILE
-    IF WS-FSTAT NOT = "00"
-        DISPLAY "REPORT ERROR: Cannot open master/control.dat"
-        MOVE 1 TO RETURN-CODE
+    ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
+    IF WS-ARGC > 0 ACCEPT WS-ARG FROM ARGUMENT-VALUE END-IF
+    IF WS-ARGC > 1 OR (WS-ARGC = 1 AND
+        (WS-ARG = SPACES OR WS-ARG(5:) NOT = SPACES OR FUNCTION TRIM(WS-ARG) IS NOT NUMERIC))
+        DISPLAY "USAGE: ledgerbol-report [generation, for example 0001]" UPON SYSERR
+        MOVE 2 TO RETURN-CODE
         STOP RUN
     END-IF
-    READ CTRL-FILE
-    CLOSE CTRL-FILE
+
+    MOVE SPACES TO CTRL-REC
+    OPEN INPUT CTRL-FILE
+    IF WS-FSTAT = "00"
+        READ CTRL-FILE
+            AT END CONTINUE
+        END-READ
+        CLOSE CTRL-FILE
+    END-IF
+    IF CTRL-GEN-NUM IS NOT NUMERIC
+        DISPLAY "REPORT ERROR: Cannot read master/control.dat" UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        STOP RUN
+    END-IF
 
     MOVE CTRL-GEN-NUM TO WS-GEN
-    ACCEPT WS-ARG FROM COMMAND-LINE
-    IF WS-ARG NOT = SPACES AND WS-ARG(1:4) IS NUMERIC
-        MOVE WS-ARG(1:4) TO WS-GEN
+    IF WS-ARGC = 1 MOVE FUNCTION NUMVAL(FUNCTION TRIM(WS-ARG)) TO WS-GEN END-IF
+    IF WS-GEN > CTRL-GEN-NUM
+        DISPLAY "REPORT ERROR: The newest generation is g" CTRL-GEN-NUM UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    *> Only the newest generation can be checked on its own. ledgerbol-verify
+    *> covers the older ones.
+    IF WS-GEN = CTRL-GEN-NUM
+        CALL "SNAP-CHECK" USING WS-SNAP-DIR WS-EVID-STATE WS-EVID-REASON WS-MF-SEAL CTRL-REC
     END-IF
 
     IF WS-GEN > 0
@@ -218,41 +281,59 @@ RESOLVE-GENERATION.
     .
 
 LOAD-REPORT-DATA.
-    *> Summary scorecard
-    INITIALIZE SUMMARY-REC
+    *> Summary scorecard. Without one, nothing is known about the checks: the
+    *> figures print as question marks, never as zeros or as a pass.
+    MOVE SPACES TO SUMMARY-REC
     OPEN INPUT SUM-FILE
     IF WS-FSTAT = "00"
         READ SUM-FILE
+            AT END CONTINUE
+        END-READ
         CLOSE SUM-FILE
+    END-IF
+    IF SUM-GEN-NUM IS NUMERIC AND SUM-BUS-DATE IS NUMERIC
+        AND SUM-RECS-READ IS NUMERIC AND SUM-MNY-TRIAL-BAL IS NUMERIC
+        AND SUM-MNY-ESCROW-GL IS NUMERIC AND SUM-MNY-ESCROW-REG IS NUMERIC
+        MOVE 1 TO WS-SUM-OK
         MOVE SUM-BUS-DATE TO WS-BUS-DATE
     ELSE
-        MOVE CTRL-BUS-DATE TO WS-BUS-DATE
-        MOVE WS-GEN        TO SUM-GEN-NUM
-        MOVE "N"           TO SUM-DRY-RUN
-        MOVE "Y" TO SUM-INV-TXN-OK SUM-INV-TB-OK SUM-INV-ROLL-OK
-                    SUM-INV-CTRL-OK SUM-INV-ESCR-OK SUM-INV-HASH-OK
-                    SUM-INV-ZERO-OK
-        MOVE CTRL-MASTER-HASH TO SUM-MAST-HASH
-        MOVE CTRL-CHAIN-HASH  TO SUM-CHAIN-HASH
+        MOVE ALL "?" TO SUMMARY-REC
+        IF WS-GEN = CTRL-GEN-NUM
+            MOVE CTRL-BUS-DATE    TO WS-BUS-DATE
+            MOVE CTRL-MASTER-HASH TO SUM-MAST-HASH
+            MOVE CTRL-CHAIN-HASH  TO SUM-CHAIN-HASH
+        END-IF
     END-IF
 
-    STRING WS-BUS-DATE(1:4) "-" WS-BUS-DATE(5:2) "-" WS-BUS-DATE(7:2)
-        DELIMITED BY SIZE INTO WS-DATE-FMT
-    END-STRING
+    IF WS-BUS-DATE = 0
+        MOVE "UNKNOWN" TO WS-DATE-FMT
+    ELSE
+        STRING WS-BUS-DATE(1:4) "-" WS-BUS-DATE(5:2) "-" WS-BUS-DATE(7:2)
+            DELIMITED BY SIZE INTO WS-DATE-FMT
+        END-STRING
+    END-IF
 
     *> Load closing master
     MOVE 0 TO WS-ACCT-CNT WS-EOF
     OPEN INPUT CURR-MAST-FILE
     IF WS-FSTAT NOT = "00"
-        DISPLAY "REPORT ERROR: Cannot open " FUNCTION TRIM(WS-CURR-MAST-PATH)
-        MOVE 1 TO RETURN-CODE
+        DISPLAY "REPORT ERROR: Cannot open " FUNCTION TRIM(WS-CURR-MAST-PATH) UPON SYSERR
+        MOVE 4 TO RETURN-CODE
         STOP RUN
     END-IF
     PERFORM UNTIL WS-EOF = 1
         READ CURR-MAST-FILE
             AT END MOVE 1 TO WS-EOF
             NOT AT END
+                IF WS-ACCT-CNT = 256
+                    DISPLAY "REPORT ERROR: More than 256 accounts in " FUNCTION TRIM(WS-CURR-MAST-PATH) UPON SYSERR
+                    MOVE 4 TO RETURN-CODE
+                    STOP RUN
+                END-IF
                 ADD 1 TO WS-ACCT-CNT
+                ADD CM-BALANCE TO WS-MNY-TOT-CLOSE
+                    ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                END-ADD
                 MOVE CM-ACCT-ID      TO RA-ACCT-ID(WS-ACCT-CNT)
                 MOVE CM-AGENT-ID     TO RA-AGENT-ID(WS-ACCT-CNT)
                 MOVE CM-ACCT-NAME    TO RA-ACCT-NAME(WS-ACCT-CNT)
@@ -324,6 +405,14 @@ PRINT-SECTION-1-SUMMARY.
     MOVE ALL "-" TO WS-LINE-BUF
     PERFORM EMIT-LINE
 
+    IF WS-EVID-STATE NOT = SPACES AND WS-EVID-STATE NOT = "VERIFIED-MANIFEST"
+        MOVE SPACES TO WS-LINE-BUF
+        STRING "  *** NOT VERIFIED : " FUNCTION TRIM(WS-EVID-STATE) " (" FUNCTION TRIM(WS-EVID-REASON) ")"
+            DELIMITED BY SIZE INTO WS-LINE-BUF
+        END-STRING
+        PERFORM EMIT-LINE
+    END-IF
+
     MOVE SPACES TO WS-LINE-BUF
     STRING "  GENERATION       : g" WS-GEN-STR
            "        BUSINESS DATE : " WS-DATE-FMT
@@ -390,6 +479,17 @@ PRINT-SECTION-2-INVARIANTS.
     PERFORM EMIT-LINE
     MOVE ALL "-" TO WS-LINE-BUF
     PERFORM EMIT-LINE
+    IF WS-SUM-OK = 0
+        MOVE SPACES TO WS-LINE-BUF
+        STRING "  UNKNOWN: there is no readable " FUNCTION TRIM(WS-SUM-PATH) ", so the checks of this close cannot be shown"
+            DELIMITED BY SIZE INTO WS-LINE-BUF
+        END-STRING
+        IF WS-GEN = 0 MOVE "  NONE: this is the opening generation, no close has run" TO WS-LINE-BUF END-IF
+        PERFORM EMIT-LINE
+        MOVE SPACES TO WS-LINE-BUF
+        PERFORM EMIT-LINE
+        EXIT PARAGRAPH
+    END-IF
     MOVE "  #   INVARIANT CHECK                         EXPECTED                 ACTUAL                   STATUS"
         TO WS-LINE-BUF
     PERFORM EMIT-LINE
@@ -405,10 +505,14 @@ PRINT-SECTION-2-INVARIANTS.
     END-STRING
     PERFORM EMIT-LINE
 
-    MOVE SUM-MNY-TRIAL-BAL TO WS-MNY-FMT-IN
+    *> The sum of the accounts printed below, not the figure the close noted
+    MOVE WS-MNY-TOT-CLOSE TO WS-MNY-FMT-IN
     PERFORM FORMAT-MONEY
     MOVE WS-FMT-OUT TO WS-F1
     MOVE SUM-INV-TB-OK TO WS-INV-PASS-TXT
+    IF WS-MNY-TOT-CLOSE NOT = 0 OR WS-SIZE-ERR = 1 OR SUM-MNY-TRIAL-BAL NOT = 0
+        MOVE "N" TO WS-INV-PASS-TXT
+    END-IF
     PERFORM MAP-PASS-FAIL
     MOVE SPACES TO WS-LINE-BUF
     STRING "  2   GENERAL LEDGER TRIAL BALANCE                          0.00       "
@@ -827,8 +931,13 @@ FORMAT-MONEY.
     IF WS-MNY-FMT-IN = 0
         MOVE 0 TO WS-MNY-FMT-IN
     END-IF
-    MOVE WS-MNY-FMT-IN TO WS-FMT-EDIT
-    MOVE WS-FMT-EDIT   TO WS-FMT-OUT
+    IF WS-MNY-FMT-IN > 99999999999.99 OR WS-MNY-FMT-IN < -99999999999.99
+        MOVE WS-MNY-FMT-IN TO WS-FMT-LARGE
+        MOVE WS-FMT-LARGE  TO WS-FMT-OUT
+    ELSE
+        MOVE WS-MNY-FMT-IN TO WS-FMT-EDIT
+        MOVE WS-FMT-EDIT   TO WS-FMT-OUT
+    END-IF
     .
 
 MAP-PASS-FAIL.
@@ -841,28 +950,18 @@ MAP-PASS-FAIL.
 
 EMIT-PAGE-HEADER.
     ADD 1 TO WS-PAGE-NUM
-    IF WS-PAGE-NUM > 1
-        MOVE SPACES TO FD-RPT-GEN-LINE FD-RPT-CUR-LINE
-        MOVE WS-FF-CHAR TO FD-RPT-GEN-LINE(1:1) FD-RPT-CUR-LINE(1:1)
-        WRITE FD-RPT-GEN-LINE
-        WRITE FD-RPT-CUR-LINE
-    END-IF
-    MOVE ALL "=" TO FD-RPT-GEN-LINE FD-RPT-CUR-LINE
-    WRITE FD-RPT-GEN-LINE
-    WRITE FD-RPT-CUR-LINE
+    MOVE ALL "=" TO WS-HDR-BUF
+    PERFORM WRITE-LINE
 
     MOVE SPACES TO WS-HDR-BUF
     STRING "LEDGERBOL CORE BANKING SYSTEM  -  NIGHTLY GREENBAR AUDIT REPORT (132-COL)       GEN: "
            WS-GEN-STR "   DATE: " WS-DATE-FMT "          PAGE " WS-PAGE-NUM
         DELIMITED BY SIZE INTO WS-HDR-BUF
     END-STRING
-    MOVE WS-HDR-BUF TO FD-RPT-GEN-LINE FD-RPT-CUR-LINE
-    WRITE FD-RPT-GEN-LINE
-    WRITE FD-RPT-CUR-LINE
+    PERFORM WRITE-LINE
 
-    MOVE ALL "=" TO FD-RPT-GEN-LINE FD-RPT-CUR-LINE
-    WRITE FD-RPT-GEN-LINE
-    WRITE FD-RPT-CUR-LINE
+    MOVE ALL "=" TO WS-HDR-BUF
+    PERFORM WRITE-LINE
     MOVE 3 TO WS-LINE-CNT
     .
 
@@ -870,8 +969,25 @@ EMIT-LINE.
     IF WS-LINE-CNT >= 55
         PERFORM EMIT-PAGE-HEADER
     END-IF
-    MOVE WS-LINE-BUF TO FD-RPT-GEN-LINE FD-RPT-CUR-LINE
-    WRITE FD-RPT-GEN-LINE
-    WRITE FD-RPT-CUR-LINE
+    *> Printable ASCII only: other bytes in a memo can control the reader's terminal
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > 132
+        IF WS-LINE-BUF(WS-J:1) < " " OR WS-LINE-BUF(WS-J:1) > "~"
+            MOVE "?" TO WS-LINE-BUF(WS-J:1)
+        END-IF
+    END-PERFORM
+    MOVE WS-LINE-BUF TO WS-HDR-BUF
+    PERFORM WRITE-LINE
     ADD 1 TO WS-LINE-CNT
+    .
+
+WRITE-LINE.
+    ADD 1 TO WS-OUT-RECS
+    ADD FUNCTION LENGTH(FUNCTION TRIM(WS-HDR-BUF TRAILING)) TO WS-OUT-BYTES
+    MOVE WS-HDR-BUF TO FD-RPT-GEN-LINE FD-RPT-CUR-LINE
+    MOVE WS-RPT-GEN-PATH TO WS-OUT-PATH
+    WRITE FD-RPT-GEN-LINE
+    IF WS-FSTAT NOT = "00" PERFORM STOP-NOT-WRITTEN END-IF
+    MOVE "reports/greenbar.txt" TO WS-OUT-PATH
+    WRITE FD-RPT-CUR-LINE
+    IF WS-FSTAT NOT = "00" PERFORM STOP-NOT-WRITTEN END-IF
     .

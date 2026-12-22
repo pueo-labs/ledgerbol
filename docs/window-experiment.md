@@ -104,9 +104,36 @@ The method and the predictions below were committed before the experiment was wr
 - **When a loop is noticed late, limits matter more than the delay.** At 6 hours instant posting with limits lost 424.62, and the batch without limits lost 1,063.75.
 - **Limits hurt valid work during a fault.** A loop eats the daily cap: noticed after 12 hours, 20% of the valid payments were refused under `INSTANT+LIMITS`.
 - **A slow leak below every limit gets through all four arms** until someone notices it.
-- **A payment sent again in a new file posts again.** Batch numbers stop a repeated file, not a repeated payment.
+- **A payment sent again in a new file posts again.** Batch numbers stop a repeated file, not a repeated payment. This was true for the version measured here. The second run below shows the rule that closed it.
 
 These figures describe the traces above. Other amounts, limits or times of day give other figures; the ranking between limits and window at a given detection time depends on them.
+
+## Second run: one reference, one payment
+
+The first run showed that a payment sent again under a new file number posts again. From v5.5.0 the close refuses a reference that the same agent used for a payment in the last 30 generations (`E035`, [architecture.md](architecture.md), section 4.4). The same 200 seeds are run again with that rule. The rule and these predictions were committed before the code was written.
+
+1. **`RETRY` without limits:** no repeated payment posts, in either arm, at any detection time. The mean loss falls from 243.64 to 0.00, and 100% of the trials lose nothing.
+2. **`RETRY` with limits:** almost the same, but not exactly. A payment that was refused the first time, because of the daily cap, was never paid. Its repeat may post, and the score counts that as wrong money. The mean stays below 5.00, down from 153.71, and at least 95% of the trials lose nothing.
+3. **Every other fault:** the same figures as in the first run, byte for byte. These agents use a new reference for every payment, so the rule cannot help. A loop that makes up new references is still stopped only by limits or by a person.
+4. **Valid payments:** none is refused with `E035`.
+
+### Results of the second run
+
+Run on Dec 21, 2026, 200 seeds, after the code. All figures are in [data/window-2026-12-21-references.csv](data/window-2026-12-21-references.csv).
+
+| Wrong money per trial, `RETRY` | Before | With the rule |
+|---|---:|---:|
+| Without limits, noticed after 24 hours | 243.64 | 0.00 |
+| With limits, noticed after 24 hours | 153.71 | 0.00 |
+
+| # | Verdict | What happened |
+|---|---|---|
+| 1 | Held | 0.00 in all 12 cells without limits, and 100% of the trials lost nothing |
+| 2 | Held | 0.00 with limits as well. The case described there does occur: a payment refused by the daily limit was sent again, and the repeat was let in. But all of these were above the approval limit, so they waited for a person and did not post |
+| 3 | Held | The 100 rows of the other traces are the same, byte for byte |
+| 4 | Held | Without limits every valid payment posted. With limits a few more post than before, because repeats no longer use up the daily limit |
+
+This does not make retries free of risk. The rule knows a payment only by its reference. An agent that forgets its references and makes up new ones pays twice, and only its limits stop it.
 
 ## Run it again
 

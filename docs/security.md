@@ -19,12 +19,20 @@ ledgerbol treats every AI agent inbox file as **untrusted input**. Because there
 | Non-operator privilege escalation (`APR`/`REJ`/`FRZ`/`UFR`/`OPN`/`LIM`/`CLS`/`REV`) | Restricted strictly to `OPERATOR` inbox | `E031` |
 | Bypassing single-txn, daily velocity, HITL or overdraft limits via `CMP` or `SPL` | `HANDLE-CMP-GROUP` and `HANDLE-SPL-GROUP` aggregate debits and enforce `MAST-TXN-LIMIT`, `MAST-DAILY-LIMIT`, `MAST-HITL-LIMIT` and `MAST-CREDIT-LIMIT` | `E018` |
 | Closing an account with non-zero balance, active escrow holds, or system ownership | `HANDLE-CLS` requires zero balance, zero open holds, and non-`SYSTEM` owner | `E032` |
-| Reversing period-end close entries or double-reversing in one batch | `HANDLE-REV` blocks `CLSE` reversals and tracks reversed refs per batch | `E012` / `E021` |
+| Reversing period-end close entries or double-reversing in one batch | `HANDLE-REV` blocks `CLSE` reversals and tracks reversed payments per batch | `E012` / `E021` |
+| Reversal that takes in the payment of another agent with the same reference | `HANDLE-REV` reverses the entries of one agent, and asks for the name of the agent if there are several | `E033` |
+| References chosen so that every lookup of a close crawls | The table of used references is keyed with the chain seal of the last close and the clock | None needed |
+| Capture or approval after the last day, when nights were skipped | `HANDLE-CAP` and `HANDLE-APR` compare the dates themselves | `E020` / `E030` |
+| Emptied or shortened journal that would make its references free again | Every close compares the last 30 journals with the row count in their summary | Exit `2` |
 | Nested COBOL arithmetic inside `ON SIZE ERROR` silently hijacking `END-*` scope | Static auditor Rule 7 (`RULE-SCOPE`) fails the build on any nested verb | Build fails |
 | Bypassing single-txn, daily velocity or HITL limits via `HLD` | `HANDLE-HLD` enforces all per-account caps and capacity limits before locking funds | `E014` / `E015` / `E021` |
 | Escrow capture hijacking | `HANDLE-CAP` permits capture only by the hold owner or `OPERATOR` | `E022` |
 | Stale HITL approval on a newly frozen account | `HANDLE-APR` re-verifies debit account status `A` and sufficient funds at approval time | `E011` / `E016` |
 | Approval given for other details than the held item, or reused for a later item with the same reference | `HANDLE-APR` requires the SHA-256 of the exact held row, dates included | `E034` |
+| Restarted agent that sends its payments again under a new file number | `CHECK-REFERENCE` refuses a reference the agent used in the last 30 generations, or that waits for approval. An item that waited since before v5.5.0 is covered from its approval on. The search for `E035` ends after 30 generations. An agent that makes up a new reference each time is not covered, only its limits stop it | `E035` |
+| One agent filling the register of holds or approvals for everyone | 64 open items per agent, of 256 | `E021` |
+| Holds, approvals or file numbers changed between two closes | The opening generation must match its manifest | Exit `2` |
+| Two programs writing at the same time | One lock, held by the process until it ends | Exit `3` |
 | Missing, forged, truncated, or leaf-replayed PQ signature, or one of another algorithm | `VERIFY-AGENT-PQ-SIG` enforces a known algorithm name, exact length, monotonic leaf binding (`leaf = seq - 1`), and a match with the registered value against `schedules/pq-keys.dat` | `E040` |
 | Single compromised operator key or duplicate-signer replay | `VERIFY-OPERATOR-QUORUM` requires `M` distinct valid operator signatures matching `schedules/quorum.dat`, where no operator and no key may be listed twice | `E041` |
 | Spelling mistake or unreadable file switching off a quorum, policy, key or revocation | Every row must be valid, and only a file that does not exist may be left out | Exit `2` |
@@ -51,4 +59,4 @@ A checkpoint from before v5.4.0 covers accounts and journals only. A list of ref
 
 ## 4. Non-goals and scope limits
 
-ledgerbol is an experimental research framework and deterministic batch settlement simulator using non-monetary units. Its pure-COBOL `SHA-256`, LMS and `L-LMS-SHA256` implementations are not FIPS-140 validated, are not hardened against timing or power side channels, do not encrypt files at rest, and must never be used to custody real funds or protect regulated assets. See [DISCLAIMER.md](DISCLAIMER.md).
+ledgerbol is an experimental research framework and deterministic batch settlement simulator using non-monetary units. Its pure-COBOL `SHA-256`, LMS and `L-LMS-SHA256` implementations are not FIPS-140 validated, are not hardened against timing or power side channels, do not encrypt files at rest, and must never be used to custody real funds or protect regulated assets. See [DISCLAIMER.md](../DISCLAIMER.md).

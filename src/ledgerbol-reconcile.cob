@@ -7,10 +7,18 @@ PROGRAM-ID. LEDGERBOL-RECONCILE.
 *> classifies each swap into FINAL, REFUNDED, or UNRESOLVED, and emits a secret-free
 *> human or schema-versioned --json dual receipt.
 *>
+*> FINAL and REFUNDED need two different ledgers, each with a VERIFIED-MANIFEST newest
+*> generation, and exactly one hold and one hashlock for the swap in each. Everything
+*> else is UNRESOLVED. History before the newest generation is not replayed: run
+*> ledgerbol-verify on both nodes for that.
+*>
 *> Usage:
 *>   bin/ledgerbol-reconcile <node-a> <unit-a> <node-b> <unit-b> <swap-id> [--json]
 
 ENVIRONMENT DIVISION.
+CONFIGURATION SECTION.
+SPECIAL-NAMES.
+    CLASS PLAIN-TEXT IS " " THRU "!" "#" THRU "[" "]" THRU "~".
 INPUT-OUTPUT SECTION.
 FILE-CONTROL.
     SELECT CTRL-FILE ASSIGN TO WS-CTRL-PATH
@@ -23,6 +31,9 @@ FILE-CONTROL.
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
     SELECT HTLC-FILE ASSIGN TO WS-HTLC-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT SUM-FILE ASSIGN TO WS-SUM-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
 
@@ -40,6 +51,9 @@ FD  HOLD-FILE.
 FD  HTLC-FILE.
 01  FD-HTLC-REC               PIC X(80).
 
+FD  SUM-FILE.
+COPY "summary-rec.cpy".
+
 WORKING-STORAGE SECTION.
 COPY "hold-rec.cpy".
 
@@ -49,7 +63,8 @@ COPY "hold-rec.cpy".
 01  WS-NODE-B                 PIC X(192) VALUE SPACES.
 01  WS-UNIT-B                 PIC X(16) VALUE SPACES.
 01  WS-SWAP-ID                PIC X(12) VALUE SPACES.
-01  WS-OPT                    PIC X(16) VALUE SPACES.
+01  WS-LONG-ARG               PIC X(4096) VALUE SPACES.
+01  WS-MAX                    PIC 9(4) COMP-5 VALUE 0.
 01  WS-JSON-MODE              PIC 9 VALUE 0.
 
 01  WS-CUR-DIR                PIC X(192) VALUE SPACES.
@@ -57,8 +72,21 @@ COPY "hold-rec.cpy".
 01  WS-MAST-PATH              PIC X(256) VALUE SPACES.
 01  WS-HOLD-PATH              PIC X(256) VALUE SPACES.
 01  WS-HTLC-PATH              PIC X(256) VALUE SPACES.
+01  WS-SUM-PATH               PIC X(256) VALUE SPACES.
 01  WS-FSTAT                  PIC XX VALUE SPACES.
-01  WS-EOF                    PIC 9 VALUE 0.
+01  WS-SNAP-STATE             PIC X(24) VALUE SPACES.
+01  WS-SNAP-REASON            PIC X(32) VALUE SPACES.
+01  WS-SNAP-SEAL              PIC X(64) VALUE SPACES.
+01  WS-CTRL                   PIC X(160) VALUE SPACES.
+01  WS-ROWS                   PIC 9(9) COMP-5 VALUE 0.
+01  WS-LOW-GEN                PIC 9(4) VALUE 0.
+01  WS-LOW-SEAL               PIC X(64) VALUE SPACES.
+01  WS-SAME-LEDGER            PIC 9 VALUE 0.
+01  WS-HEX-MODE               PIC X(1) VALUE "D".
+01  WS-HEX-BYTES              PIC X(4096) VALUE SPACES.
+01  WS-HEX-LEN                PIC 9(4) COMP-5 VALUE 32.
+01  WS-HEX-TEXT               PIC X(8192) VALUE SPACES.
+01  WS-HEX-ERR                PIC 9 VALUE 0.
 01  WS-SIZE-ERR               PIC 9 VALUE 0.
 
 *> Per-node inspected state
@@ -69,6 +97,7 @@ COPY "hold-rec.cpy".
 01  WS-G-MNY-AMT              PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-G-LOCK                 PIC X(64) VALUE SPACES.
 01  WS-G-OK                   PIC 9 VALUE 0.
+01  WS-G-NOTE                 PIC X(80) VALUE SPACES.
 
 01  WS-A-GEN                  PIC 9(4) VALUE 0.
 01  WS-A-SEAL                 PIC X(64) VALUE SPACES.
@@ -77,6 +106,7 @@ COPY "hold-rec.cpy".
 01  WS-A-MNY-AMT              PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-A-LOCK                 PIC X(64) VALUE SPACES.
 01  WS-A-OK                   PIC 9 VALUE 0.
+01  WS-A-NOTE                 PIC X(80) VALUE SPACES.
 
 01  WS-B-GEN                  PIC 9(4) VALUE 0.
 01  WS-B-SEAL                 PIC X(64) VALUE SPACES.
@@ -85,6 +115,7 @@ COPY "hold-rec.cpy".
 01  WS-B-MNY-AMT              PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-B-LOCK                 PIC X(64) VALUE SPACES.
 01  WS-B-OK                   PIC 9 VALUE 0.
+01  WS-B-NOTE                 PIC X(80) VALUE SPACES.
 
 01  WS-VERDICT                PIC X(16) VALUE "UNRESOLVED".
 01  WS-REASON                 PIC X(96) VALUE SPACES.
@@ -105,24 +136,35 @@ MAIN-PARA.
         MOVE 2 TO RETURN-CODE
         STOP RUN
     END-IF
-    ACCEPT WS-NODE-A  FROM ARGUMENT-VALUE
-    ACCEPT WS-UNIT-A  FROM ARGUMENT-VALUE
-    ACCEPT WS-NODE-B  FROM ARGUMENT-VALUE
-    ACCEPT WS-UNIT-B  FROM ARGUMENT-VALUE
-    ACCEPT WS-SWAP-ID FROM ARGUMENT-VALUE
+    MOVE 192 TO WS-MAX
+    PERFORM TAKE-ARGUMENT
+    MOVE WS-LONG-ARG TO WS-NODE-A
+    MOVE 16 TO WS-MAX
+    PERFORM TAKE-ARGUMENT
+    MOVE WS-LONG-ARG TO WS-UNIT-A
+    MOVE 192 TO WS-MAX
+    PERFORM TAKE-ARGUMENT
+    MOVE WS-LONG-ARG TO WS-NODE-B
+    MOVE 16 TO WS-MAX
+    PERFORM TAKE-ARGUMENT
+    MOVE WS-LONG-ARG TO WS-UNIT-B
+    MOVE 12 TO WS-MAX
+    PERFORM TAKE-ARGUMENT
+    MOVE WS-LONG-ARG TO WS-SWAP-ID
     IF WS-ARGC = 6
-        ACCEPT WS-OPT FROM ARGUMENT-VALUE
-        IF FUNCTION UPPER-CASE(FUNCTION TRIM(WS-OPT)) = "--JSON"
+        MOVE SPACES TO WS-LONG-ARG
+        ACCEPT WS-LONG-ARG FROM ARGUMENT-VALUE
+        IF FUNCTION UPPER-CASE(WS-LONG-ARG) = "--JSON"
             MOVE 1 TO WS-JSON-MODE
         ELSE
-            DISPLAY "RECONCILE USAGE ERROR: Unknown option " FUNCTION TRIM(WS-OPT) UPON SYSERR
+            DISPLAY "RECONCILE USAGE ERROR: Unknown option " FUNCTION TRIM(WS-LONG-ARG) UPON SYSERR
             MOVE 2 TO RETURN-CODE
             STOP RUN
         END-IF
     END-IF
 
     *> Inspect Node A independently (per-asset conservation for UNIT-A)
-    MOVE FUNCTION TRIM(WS-NODE-A) TO WS-CUR-DIR
+    MOVE WS-NODE-A TO WS-CUR-DIR
     PERFORM INSPECT-ONE-NODE
     MOVE WS-G-GEN     TO WS-A-GEN
     MOVE WS-G-SEAL    TO WS-A-SEAL
@@ -131,9 +173,10 @@ MAIN-PARA.
     MOVE WS-G-MNY-AMT TO WS-A-MNY-AMT
     MOVE WS-G-LOCK    TO WS-A-LOCK
     MOVE WS-G-OK      TO WS-A-OK
+    MOVE WS-G-NOTE    TO WS-A-NOTE
 
     *> Inspect Node B independently (per-asset conservation for UNIT-B)
-    MOVE FUNCTION TRIM(WS-NODE-B) TO WS-CUR-DIR
+    MOVE WS-NODE-B TO WS-CUR-DIR
     PERFORM INSPECT-ONE-NODE
     MOVE WS-G-GEN     TO WS-B-GEN
     MOVE WS-G-SEAL    TO WS-B-SEAL
@@ -142,6 +185,7 @@ MAIN-PARA.
     MOVE WS-G-MNY-AMT TO WS-B-MNY-AMT
     MOVE WS-G-LOCK    TO WS-B-LOCK
     MOVE WS-G-OK      TO WS-B-OK
+    MOVE WS-G-NOTE    TO WS-B-NOTE
 
     *> Classify dual-ledger settlement verdict (never auto-credits unresolved leg!)
     MOVE "UNRESOLVED" TO WS-VERDICT
@@ -149,14 +193,21 @@ MAIN-PARA.
     IF WS-A-LOCK NOT = SPACES AND WS-A-LOCK = WS-B-LOCK
         MOVE "true" TO WS-LOCK-MATCH
     END-IF
+    IF WS-A-OK = 1 AND WS-B-OK = 1 PERFORM CHECK-DIFFERENT-LEDGERS END-IF
 
     EVALUATE TRUE
         WHEN WS-SIZE-ERR NOT = 0
             MOVE "UNRESOLVED" TO WS-VERDICT
             MOVE "Arithmetic overflow detected while computing per-asset trial balance" TO WS-REASON
-        WHEN WS-A-OK = 0 OR WS-B-OK = 0
+        WHEN WS-A-OK = 0
             MOVE "UNRESOLVED" TO WS-VERDICT
-            MOVE "One or both offline node snapshots are unreadable or missing" TO WS-REASON
+            STRING "Node A: " FUNCTION TRIM(WS-A-NOTE) DELIMITED BY SIZE INTO WS-REASON
+        WHEN WS-B-OK = 0
+            MOVE "UNRESOLVED" TO WS-VERDICT
+            STRING "Node B: " FUNCTION TRIM(WS-B-NOTE) DELIMITED BY SIZE INTO WS-REASON
+        WHEN WS-SAME-LEDGER = 1
+            MOVE "UNRESOLVED" TO WS-VERDICT
+            MOVE "Both nodes are the same ledger or copies of it, so one leg would count twice" TO WS-REASON
         WHEN WS-A-MNY-TB NOT = 0 OR WS-B-MNY-TB NOT = 0
             MOVE "UNRESOLVED" TO WS-VERDICT
             MOVE "Per-asset trial balance violation on one or both nodes" TO WS-REASON
@@ -223,10 +274,61 @@ MAIN-PARA.
     END-IF
     STOP RUN.
 
+*> An argument that is cut names another ledger or swap. A quote, a backslash or a
+*> control character in a unit or swap ID would break the JSON.
+TAKE-ARGUMENT.
+    MOVE SPACES TO WS-LONG-ARG
+    ACCEPT WS-LONG-ARG FROM ARGUMENT-VALUE
+    IF WS-LONG-ARG(1:1) = SPACE OR WS-LONG-ARG(WS-MAX + 1:) NOT = SPACES
+        OR (WS-MAX < 192 AND WS-LONG-ARG IS NOT PLAIN-TEXT)
+        DISPLAY "RECONCILE USAGE ERROR: a node path has 1 to 192 characters, a unit 1 to 16 and a "
+                "swap ID 1 to 12. None begins with a space, and units and swap IDs are plain ASCII "
+                "without quotes or backslashes" UPON SYSERR
+        MOVE 2 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    .
+
+*> The seal of a generation binds everything before it. If both nodes have the same seal
+*> at the newest generation that both reached, one is a copy of the other. Generation 0
+*> cannot tell: every ledger that starts on the same date has the same one.
+CHECK-DIFFERENT-LEDGERS.
+    MOVE SPACES TO WS-SUM-PATH
+    IF WS-A-GEN <= WS-B-GEN
+        MOVE WS-A-GEN  TO WS-LOW-GEN
+        MOVE WS-A-SEAL TO WS-LOW-SEAL
+        STRING FUNCTION TRIM(WS-NODE-B) "/master/summary.g" WS-LOW-GEN DELIMITED BY SIZE INTO WS-SUM-PATH
+    ELSE
+        MOVE WS-B-GEN  TO WS-LOW-GEN
+        MOVE WS-B-SEAL TO WS-LOW-SEAL
+        STRING FUNCTION TRIM(WS-NODE-A) "/master/summary.g" WS-LOW-GEN DELIMITED BY SIZE INTO WS-SUM-PATH
+    END-IF
+    MOVE SPACES TO SUM-CHAIN-HASH
+    OPEN INPUT SUM-FILE
+    IF WS-FSTAT = "00"
+        READ SUM-FILE END-READ
+        IF WS-FSTAT NOT = "00" MOVE SPACES TO SUM-CHAIN-HASH END-IF
+        CLOSE SUM-FILE
+    END-IF
+    EVALUATE TRUE
+        WHEN SUM-CHAIN-HASH = WS-LOW-SEAL
+            MOVE 1 TO WS-SAME-LEDGER
+        WHEN SUM-CHAIN-HASH = SPACES AND WS-A-GEN <= WS-B-GEN
+            MOVE 0 TO WS-B-OK
+            MOVE "an older summary that shows it is another ledger cannot be read" TO WS-B-NOTE
+        WHEN SUM-CHAIN-HASH = SPACES
+            MOVE 0 TO WS-A-OK
+            MOVE "an older summary that shows it is another ledger cannot be read" TO WS-A-NOTE
+    END-EVALUATE
+    .
+
+*> WS-G-OK is 1 only for verified evidence with exactly one hold and one hashlock for
+*> the swap. Else WS-G-NOTE has the reason. Of unverified evidence no figure is used.
 INSPECT-ONE-NODE.
     MOVE 0 TO WS-G-OK WS-G-GEN WS-G-MNY-TB WS-G-MNY-AMT
     MOVE "?" TO WS-G-HSTAT
-    MOVE SPACES TO WS-G-SEAL WS-G-LOCK
+    MOVE SPACES TO WS-G-SEAL WS-G-LOCK WS-CTRL
+    MOVE "the control file cannot be read" TO WS-G-NOTE
 
     MOVE SPACES TO WS-CTRL-PATH
     STRING FUNCTION TRIM(WS-CUR-DIR) "/master/control.dat" DELIMITED BY SIZE INTO WS-CTRL-PATH
@@ -239,60 +341,81 @@ INSPECT-ONE-NODE.
             CLOSE CTRL-FILE
             EXIT PARAGRAPH
     END-READ
+    MOVE CTRL-REC TO WS-CTRL
     CLOSE CTRL-FILE
-    MOVE CTRL-GEN-NUM    TO WS-G-GEN
-    MOVE CTRL-CHAIN-HASH TO WS-G-SEAL
+    CALL "SNAP-CHECK" USING WS-CUR-DIR WS-SNAP-STATE WS-SNAP-REASON WS-SNAP-SEAL WS-CTRL
+    IF WS-SNAP-STATE NOT = "VERIFIED-MANIFEST"
+        MOVE SPACES TO WS-G-NOTE
+        STRING FUNCTION TRIM(WS-SNAP-STATE) " (" FUNCTION TRIM(WS-SNAP-REASON) ")"
+            DELIMITED BY SIZE INTO WS-G-NOTE
+        EXIT PARAGRAPH
+    END-IF
+    MOVE WS-CTRL(1:4)   TO WS-G-GEN
+    MOVE WS-CTRL(77:64) TO WS-G-SEAL
 
     MOVE SPACES TO WS-MAST-PATH WS-HOLD-PATH WS-HTLC-PATH
     STRING FUNCTION TRIM(WS-CUR-DIR) "/master/master.g" WS-G-GEN DELIMITED BY SIZE INTO WS-MAST-PATH
     STRING FUNCTION TRIM(WS-CUR-DIR) "/master/holds.g"  WS-G-GEN DELIMITED BY SIZE INTO WS-HOLD-PATH
     STRING FUNCTION TRIM(WS-CUR-DIR) "/master/htlc.g"   WS-G-GEN DELIMITED BY SIZE INTO WS-HTLC-PATH
 
+    MOVE "a ledger file cannot be read" TO WS-G-NOTE
     OPEN INPUT MAST-FILE
-    IF WS-FSTAT NOT = "00"
-        EXIT PARAGRAPH
-    END-IF
-    MOVE 0 TO WS-EOF
-    PERFORM UNTIL WS-EOF = 1
+    PERFORM UNTIL WS-FSTAT NOT = "00"
         READ MAST-FILE
-            AT END MOVE 1 TO WS-EOF
             NOT AT END
                 ADD MAST-BALANCE TO WS-G-MNY-TB
                     ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
                 END-ADD
         END-READ
     END-PERFORM
+    IF WS-FSTAT NOT = "10" EXIT PARAGRAPH END-IF
     CLOSE MAST-FILE
-    MOVE 1 TO WS-G-OK
 
+    MOVE 0 TO WS-ROWS
     OPEN INPUT HOLD-FILE
-    IF WS-FSTAT = "00"
-        MOVE 0 TO WS-EOF
-        PERFORM UNTIL WS-EOF = 1
-            READ HOLD-FILE INTO HOLD-REC
-                AT END MOVE 1 TO WS-EOF
-                NOT AT END
-                    IF FUNCTION TRIM(HOLD-ID) = FUNCTION TRIM(WS-SWAP-ID)
-                        MOVE HOLD-STATUS TO WS-G-HSTAT
+    PERFORM UNTIL WS-FSTAT NOT = "00"
+        READ HOLD-FILE INTO HOLD-REC
+            NOT AT END
+                IF HOLD-ID = WS-SWAP-ID
+                    ADD 1 TO WS-ROWS
+                    MOVE HOLD-STATUS TO WS-G-HSTAT
+                    IF HOLD-AMOUNT IS NUMERIC
                         MOVE HOLD-AMOUNT TO WS-G-MNY-AMT
+                    ELSE
+                        MOVE "?" TO WS-G-HSTAT
                     END-IF
-            END-READ
-        END-PERFORM
-        CLOSE HOLD-FILE
+                END-IF
+        END-READ
+    END-PERFORM
+    IF WS-FSTAT NOT = "10" EXIT PARAGRAPH END-IF
+    CLOSE HOLD-FILE
+    IF WS-ROWS NOT = 1 OR (WS-G-HSTAT NOT = "O" AND WS-G-HSTAT NOT = "C"
+        AND WS-G-HSTAT NOT = "R" AND WS-G-HSTAT NOT = "E")
+        MOVE "?" TO WS-G-HSTAT
+        MOVE 0 TO WS-G-MNY-AMT
+        MOVE "it needs exactly one well-formed hold for this swap" TO WS-G-NOTE
+        EXIT PARAGRAPH
     END-IF
 
+    MOVE 0 TO WS-ROWS WS-HEX-ERR
     OPEN INPUT HTLC-FILE
-    IF WS-FSTAT = "00"
-        MOVE 0 TO WS-EOF
-        PERFORM UNTIL WS-EOF = 1
-            READ HTLC-FILE
-                AT END MOVE 1 TO WS-EOF
-                NOT AT END
-                    IF FUNCTION TRIM(FD-HTLC-REC(1:12)) = FUNCTION TRIM(WS-SWAP-ID)
-                        MOVE FD-HTLC-REC(13:64) TO WS-G-LOCK
-                    END-IF
-            END-READ
-        END-PERFORM
-        CLOSE HTLC-FILE
+    PERFORM UNTIL WS-FSTAT NOT = "00"
+        READ HTLC-FILE
+            NOT AT END
+                IF FD-HTLC-REC(1:12) = WS-SWAP-ID
+                    ADD 1 TO WS-ROWS
+                    MOVE FD-HTLC-REC(13:64) TO WS-G-LOCK WS-HEX-TEXT
+                    CALL "HEX-CODEC" USING WS-HEX-MODE WS-HEX-BYTES WS-HEX-LEN WS-HEX-TEXT WS-HEX-ERR
+                    IF FD-HTLC-REC(77:) NOT = SPACES MOVE 1 TO WS-HEX-ERR END-IF
+                END-IF
+        END-READ
+    END-PERFORM
+    IF WS-FSTAT NOT = "10" EXIT PARAGRAPH END-IF
+    CLOSE HTLC-FILE
+    IF WS-ROWS NOT = 1 OR WS-HEX-ERR NOT = 0
+        MOVE SPACES TO WS-G-LOCK
+        MOVE "it needs exactly one well-formed hashlock for this swap" TO WS-G-NOTE
+        EXIT PARAGRAPH
     END-IF
+    MOVE 1 TO WS-G-OK
     .

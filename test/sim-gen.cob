@@ -126,6 +126,8 @@ COPY "jrn-rec.cpy".
 01  RV-N                      PIC 9(4) COMP-5 VALUE 0.
 01  RV-TBL.
     05 RV-REF                 PIC X(12) OCCURS 500 TIMES.
+01  RV-AGENT-TBL.
+    05 RV-AGENT               PIC X(12) OCCURS 500 TIMES.
 *> Last HLD, CAP, REL and long CMP reference of the night before
 01  RV-ODD-TBL.
     05 RV-ODD                 PIC X(12) OCCURS 4 TIMES VALUE SPACES.
@@ -167,9 +169,9 @@ COPY "jrn-rec.cpy".
 01  WS-FROZEN-AX              PIC 9(4) COMP-5 VALUE 0.
 
 *> Planned items: every one is given to some live agent every night
-78  IT-N                      VALUE 26.
+78  IT-N                      VALUE 27.
 01  IT-TBL.
-    05 IT-OWNER               PIC 9(4) COMP-5 OCCURS 26 TIMES.
+    05 IT-OWNER               PIC 9(4) COMP-5 OCCURS 27 TIMES.
 01  WS-ITEM                   PIC 9(4) COMP-5 VALUE 0.
 
 *> File being built
@@ -480,6 +482,7 @@ CONSIDER-REVERSAL.
     IF RV-N < 500
         ADD 1 TO RV-N
         MOVE JRN-TXN-REF TO RV-REF(RV-N)
+        MOVE JRN-AGENT-ID TO RV-AGENT(RV-N)
     END-IF
     .
 
@@ -583,6 +586,15 @@ BUILD-OPERATOR-FILE.
     PERFORM OPERATOR-REVERSALS
     PERFORM OPERATOR-MONEY
     PERFORM OPERATOR-LONG-CMP
+    *> The same payment every night: made on night 1, E035 for 30 nights, made
+    *> again on night 32
+    MOVE "XFR" TO WS-TXN
+    PERFORM START-DTL
+    MOVE "NIGHTLY" TO DTL-TXN-REF
+    MOVE 51000000 TO DTL-DR-ACCT
+    MOVE 20000001 TO DTL-CR-ACCT
+    MOVE 0.01 TO DTL-AMOUNT
+    PERFORM ADD-DTL
     PERFORM SEND-HOLD-ACTIONS
     PERFORM WRITE-FILE
     .
@@ -1008,7 +1020,8 @@ SEND-ITEM.
             PERFORM START-DTL
             PERFORM ADD-DTL
         WHEN 15
-            *> One hold ID sent twice: the second is E021
+            *> One hold ID sent twice: the second is E035, or E021 when another
+            *> agent's hold has the ID
             PERFORM SEND-HLD
             PERFORM ADD-DTL
         WHEN 16
@@ -1024,8 +1037,7 @@ SEND-ITEM.
             PERFORM ADD-DTL
         WHEN 17  PERFORM SEND-CLOSED-PAYEE
         WHEN 18
-            *> One transfer reference sent twice. Only hold and pending IDs
-            *> must be unique, so both post.
+            *> One transfer reference sent twice: one payment, then E035
             PERFORM SEND-XFR
             PERFORM ADD-DTL
         WHEN 19
@@ -1072,9 +1084,37 @@ SEND-ITEM.
             MOVE 0.40 TO DTL-AMOUNT
             COMPUTE DTL-EXPIRY-DATE = FUNCTION DATE-OF-INTEGER(WS-DAY-INT + 1)
             PERFORM ADD-DTL
+        WHEN 26  PERFORM SEND-OLD-REFS
         *> Last, because it uses up the account's daily cap
-        WHEN 26  PERFORM SEND-OVER-DAILY
+        WHEN 27  PERFORM SEND-OVER-DAILY
     END-EVALUATE
+    .
+
+*> References of the night before again. One of this agent's own is E035, as a
+*> transfer and as both legs of a CMP. One of another agent is not a repeat.
+SEND-OLD-REFS.
+    MOVE 0 TO WS-J
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > RV-N
+        IF RV-AGENT(WS-I) = WS-AGENT
+            MOVE WS-I TO WS-J
+        END-IF
+    END-PERFORM
+    PERFORM SEND-XFR
+    IF RV-N > 0 AND RV-AGENT(1) NOT = WS-AGENT
+        MOVE RV-REF(1) TO DTL-TXN-REF
+        PERFORM ADD-DTL
+    END-IF
+    IF WS-J = 0
+        EXIT PARAGRAPH
+    END-IF
+    MOVE RV-REF(WS-J) TO DTL-TXN-REF
+    PERFORM ADD-DTL
+    MOVE "CMP" TO DTL-TXN-CODE
+    MOVE "NONE" TO DTL-FEE-CODE
+    MOVE "D" TO DTL-DC-FLAG
+    PERFORM ADD-DTL
+    MOVE "C" TO DTL-DC-FLAG
+    PERFORM ADD-DTL
     .
 
 SEND-XFR.
