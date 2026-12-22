@@ -2269,11 +2269,8 @@ run_ledger_corpus() {
     echo "PASS: $n ledgers have the expected verdict for the expected reason"
 }
 
-# One reference, one payment (#24), and what a close checks before it starts (#23)
-run_reference_tests() {
-    echo "=== Running one payment per reference, shares, and the checks before a close (#24, #23) ==="
-    local work i a f got
-    work="$(mktemp -d /tmp/ledgerbol-refs.XXXXXX)"
+# Functions for tests that write a ledger in $work, night by night
+ledger_helpers() {
     # Usage: bank <dir> ; send <agent> <file-number> <date> <account> ; night <date>
     bank() {
         mkdir -p "$work/$1/inbox" "$work/$1/master" "$work/$1/schedules" "$work/$1/reports/advice"; cd "$work/$1"
@@ -2298,11 +2295,208 @@ run_reference_tests() {
     refused() {
         local want="$1" text="$2" rc=0 before
         shift 2
-        before="$(cat master/control.dat; ls master)"
+        before="$(cat master/control.dat 2>&1; ls master)"
         "$@" > night.log 2>&1 || rc=$?
         [ "$rc" -eq "$want" ] && grep -qF "$text" night.log || { echo "FAIL: $* returned $rc, expected $want and '$text'"; cat night.log; exit 1; }
-        [ "$before" = "$(cat master/control.dat; ls master)" ] || { echo "FAIL: $* changed the ledger"; exit 1; }
+        [ "$before" = "$(cat master/control.dat 2>&1; ls master)" ] || { echo "FAIL: $* changed the ledger"; exit 1; }
     }
+}
+
+# What the hunt before v5.5.0 found in the batch and in init: each check here failed on v5.4.0
+run_batch_hardening_tests() {
+    echo "=== Running the checks of the batch engine and init from the v5.5.0 review ==="
+    local work i a f got
+    work="$(mktemp -d /tmp/ledgerbol-hard.XXXXXX)"
+    ledger_helpers
+    # Usage: raw <agent> <file-number> <date> <account> ; writes records that 'inbox BUILD' would refuse
+    raw() {
+        python3 -c '
+import sys
+agent, seq, date, acct = sys.argv[1:]
+rows = [l.rstrip("\n").split("|") for l in sys.stdin]
+num = lambda x: int(x) if x.isdigit() else 0
+print(("H%-12s%06d%s%s" % (agent, int(seq), date, acct)).ljust(128))
+for r in rows:
+    print(("D%-12s%-3s%8s%8s%1s%015d%08d%-4s%s" % (r[1], r[2], r[3].zfill(8), r[4].zfill(8), r[5], int(r[6]), int(r[7]), r[8], r[9])).ljust(128))
+print(("T%06d%015d%016d" % (len(rows), sum(int(r[6]) for r in rows), sum(num(r[3]) + num(r[4]) for r in rows))).ljust(128))
+' "$@" > "inbox/$1.txn"
+    }
+    has() { grep -qF -- "$2" "$1" || { echo "FAIL: $1 lacks '$2'"; cat "$1"; exit 1; }; }
+    (
+        # init
+        bank i
+        cp -r . ../i0
+        refused 3 "a ledger is never replaced" "$ROOT_DIR/bin/ledgerbol-init" 20261201
+        rm master/control.dat
+        refused 3 "a ledger is never replaced" "$ROOT_DIR/bin/ledgerbol-init" 20261201
+        diff -r schedules ../i0/schedules
+        mkdir ../n; cd ../n
+        for a in 20261301 20260229 2026120 202612011 today "20261201 20261202" "--help"; do
+            i=0; mkdir -p master schedules
+            # shellcheck disable=SC2086
+            "$ROOT_DIR/bin/ledgerbol-init" $a > out 2>&1 || i=$?
+            [ "$i" -eq 2 ] && [ -z "$(ls master schedules | grep dat)" ] || { echo "FAIL: init $a gave $i"; cat out; exit 1; }
+        done
+        rm -r master schedules; i=0; "$ROOT_DIR/bin/ledgerbol-init" > out 2>&1 || i=$?
+        [ "$i" -eq 1 ]; has out "mkdir -p"
+        mkdir master; i=0; "$ROOT_DIR/bin/ledgerbol-init" > out 2>&1 || i=$?
+        [ "$i" -eq 1 ] && [ ! -e master/control.dat ]; has out "cannot write schedules/rates.dat"
+        rm -r master; mkdir -p master schedules; cp ../i0/schedules/rates.dat schedules; sed -i 1d schedules/rates.dat; cp schedules/rates.dat keep
+        "$ROOT_DIR/bin/ledgerbol-init" >/dev/null; cmp keep schedules/rates.dat
+        echo "PASS: init takes one real date, never replaces a ledger or a schedule, and says what it cannot write"
+    )
+    (
+        # A dry run beside a close uses files of its own
+        bank d
+        echo 'D|P-1|XFR|20000001|20000002| |5.00|0|NONE|PAY' | send RESEARCHER 1 20261202 20000001
+        echo mine > master/jrn-unsorted.tmp; echo mine > master/sort.wrk
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 DRY-RUN >/dev/null
+        [ "$(cat master/jrn-unsorted.tmp master/sort.wrk)" = "$(printf 'mine\nmine')" ] || { echo "FAIL: a dry run wrote the working files of the close"; exit 1; }
+        night 20261202
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        echo "PASS: a dry run does not touch the working files of a close"
+
+        # An emptied journal balances, but it is not the one that was sealed
+        night 20261203; night 20261204
+        for f in ": >" "grep -v P-1 ../d/master/journal.g0001 >"; do
+            rm -rf ../e; cp -r . ../e; cd ../e; eval "$f master/journal.g0001"
+            refused 2 "is missing or damaged" "$ROOT_DIR/bin/ledgerbol-batch" 20261205
+            cd ../d
+        done
+        echo "PASS: an emptied journal among the last 30 stops the close"
+    )
+    (
+        # One word used by two agents, and reversals of more than 64 payments
+        bank r
+        echo 'D|LUNCH|XFR|20000001|20000003| |5.00|0|NONE|A' | send RESEARCHER 1 20261202 20000001
+        printf '%s\n' 'D|LUNCH|XFR|20000002|20000003| |7.00|0|NONE|B' 'D|LONGNAME-1|XFR|20000002|20000003| |1.00|0|NONE|C' 'D|LONGNAME-2|XFR|20000002|20000003| |2.00|0|NONE|C' | send CODER 1 20261202 20000002
+        night 20261202; rm inbox/*.txn; cp -r . ../r2
+        echo 'D|LUNCH|REV|0|0| |0.00|0|NONE|WHOSE' | send OPERATOR 1 20261203 12000000
+        night 20261203
+        code g0002 OPERATOR LUNCH E033
+        cd ../r2
+        printf '%s\n' 'D|LUNCH|REV|20000002|0| |0.00|0|NONE|CODER' 'D|LUNCH|REV|20000002|0| |0.00|0|NONE|AGAIN' 'D|LUNCH|REV|20000001|0| |0.00|0|NONE|THE OTHER' \
+            'D|LONGNAME-1|REV|0|0| |0.00|0|NONE|ONE' 'D|LONGNAME-2|REV|0|0| |0.00|0|NONE|TWO' | send OPERATOR 1 20261203 12000000
+        night 20261203
+        code g0002 OPERATOR LUNCH E021; code g0002 OPERATOR LONGNAME-2 ''
+        [ "$(grep -c 'REV-LUN.*+0*700REVS' master/journal.g0002)" -eq 1 ] && [ "$(grep -c 'REV-LUN.*+0*500REVS' master/journal.g0002)" -eq 1 ] || { echo "FAIL: reversals of LUNCH"; grep REV- master/journal.g0002; exit 1; }
+        [ "$(grep -o 'REV-LONG[^ ]*' master/journal.g0002 | sort -u | wc -l)" -eq 2 ] || { echo "FAIL: two reversals share one name"; exit 1; }
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        rm inbox/*
+        # 80 payments, each reversed once
+        { for i in $(seq 101 180); do echo "D|N$i|XFR|51000000|20000003| |1.00|0|NONE|MANY"; done; } | send OPERATOR 2 20261204 12000000
+        night 20261204
+        { for i in $(seq 101 180) 180; do echo "D|N$i|REV|0|0| |0.00|0|NONE|MANY"; done; } | send OPERATOR 3 20261205 12000000
+        night 20261205
+        code g0004 OPERATOR N180 E021
+        echo "PASS: a reversal names one payment of one agent, and none is made twice"
+    )
+    (
+        # Schedules with rows that say something else than was meant
+        bank c
+        while IFS='~' read -r f a; do
+            rm -rf ../x; cp -r . ../x; cd ../x
+            sed -i "$a" "schedules/$f.dat"
+            i=0; "$ROOT_DIR/bin/ledgerbol-batch" 20261202 > out 2>&1 || i=$?
+            [ "$i" -eq 2 ] && cmp -s ../c/master/control.dat master/control.dat || { echo "FAIL: $f with $a gave $i"; cat out; exit 1; }
+            has out "schedules/$f.dat"
+            cd ../c
+        done <<'IN'
+rates~1s/0035000/0.03500/
+rates~1s/OPERC/OPERX/
+rates~1s/50000000/50000009/
+fees~1s/^\(XFR\).\{15\}/\1           0.05/
+fees~1s/40000000/40000009/
+standing~1s/DAILY /WEEKLY/
+standing~1s/51000000/5100000X/
+standing~1s/$/ AND SO ON AND SO ON AND SO ON AND SO ON AND SO ON AND SO ON AND SO ON AND SO ON/
+IN
+        night 20261202
+        echo "PASS: a schedule row that cannot be read as meant stops the close"
+
+        # A standing order stops at the credit limit. ROGUE-BOT has 500.00 and no credit.
+        printf '%-12s%-8s%s%s%015d%s\n' STND-000001 DAILY 20000007 20000001 30000 RENT > schedules/standing.dat
+        night 20261203; code g0002 SYSTEM STND-000001 ''
+        night 20261204; code g0003 SYSTEM STND-000001 E016
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        echo "PASS: a standing order does not take an agent past its credit limit"
+    )
+    (
+        # Dates of holds and approvals
+        bank h
+        printf '%s\n' 'D|H-OK|HLD|20000001|20000002| |5.00|20261210|NONE|ON THE DAY' 'D|H-LATE|HLD|20000001|20000002| |5.00|20261209|NONE|A DAY BEFORE' \
+            'D|BIG|XFR|20000001|20000002| |310.00|0|NONE|WAITS' | send RESEARCHER 1 20261202 20000001
+        night 20261202; rm inbox/*
+        "$ROOT_DIR/bin/ledgerbol" pending | sed -n 's/^  \(D|BIG|APR.*\)/\1/p' > apr
+        { cat apr; for i in H-OK H-LATE; do echo "D|$i|CAP|20000001|20000002| |5.00|0|NONE|CAPTURE"; done; } | send OPERATOR 1 20261210 12000000
+        night 20261210
+        code g0002 OPERATOR BIG E030; code g0002 OPERATOR H-LATE E020; code g0002 OPERATOR H-OK ''
+        rm inbox/OPERATOR.txn
+        raw RESEARCHER 2 20261211 20000001 <<'IN'
+D|H-BAD1|HLD|20000001|20000002| |500|20261131|NONE|NO SUCH DAY
+D|H-BAD2|HLD|20000001|20000002| |500|99999999|NONE|NO SUCH DAY
+D|H-EVER|HLD|20000001|20000002| |500|0|NONE|NO LAST DAY
+IN
+        night 20261211
+        code g0003 RESEARCHER H-BAD1 E008; code g0003 RESEARCHER H-BAD2 E008; code g0003 RESEARCHER H-EVER ''
+        raw RESEARCHER 3 2026121X 20000001 <<< 'D|LOST|XFR|20000001|20000002| |500|0|NONE|DATE'
+        night 20261212; code g0004 RESEARCHER HEADER E001
+        raw RESEARCHER 3 20261213 2000000X <<< 'D|LOST|XFR|20000001|20000002| |500|0|NONE|ACCOUNT'
+        night 20261213; code g0005 RESEARCHER HEADER E001
+        echo "PASS: nothing is captured or approved after its last day, also when nights were skipped"
+    )
+    (
+        # New accounts: limits that are not digits, and the 65th agent
+        bank o
+        { for i in $(seq -w 1 55); do printf 'D|OPN-%s|OPN|200001%s|0| |0|0|NONE|%-12s%-24s%-4s%8s%8s%8s\n' "$i" "$i" "AGENT-$i" NEW OPER 00001000 "" ""; done; } | raw OPERATOR 1 20261202 12000000
+        night 20261202
+        code g0001 OPERATOR OPN-55 ''
+        { printf 'D|A|OPN|20000201|0| |0|0|NONE|%-12s%-24s%-4s%8s%8s%8s\n' AGENT-56 NEW OPER "" "" 1,000.00
+          printf 'D|B|OPN|20000202|0| |0|0|NONE|%-12s%-24s%-4s%8s%8s%8s\n' AGENT-56 NEW OPER 00001000 "" ""
+          printf 'D|C|OPN|20000203|0| |0|0|NONE|%-12s%-24s%-4s\n' AGENT-57 NEW OPER
+          printf 'D|D|OPN|20000204|0| |0|0|NONE|%-12s%-24s%-4s\n' AGENT-56 SECOND OPER; } | raw OPERATOR 2 20261203 12000000
+        night 20261203
+        code g0002 OPERATOR A E008; code g0002 OPERATOR B ''; code g0002 OPERATOR C E008; code g0002 OPERATOR D ''
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        echo "PASS: an account opens with readable limits, and only for an agent whose files a close can read"
+    )
+    (
+        # A group that is paid from two accounts: the funds of each count, not those of both
+        bank g
+        raw RESEARCHER 1 20261202 20000001 <<'IN'
+D|BOTH|CMP|21000001|20000003|D|30000|0|NONE|FROM THE RESERVE
+D|BOTH|CMP|20000001|20000003|D|29000|0|NONE|FROM OPERATING
+D|BOTH|CMP|20000001|20000003|C|59000|0|NONE|TO REVIEWER
+D|OVER|CMP|21000002|20000003|D|100|0|NONE|NOT THE OWNER
+D|OVER|CMP|21000002|20000003|C|100|0|NONE|NOT THE OWNER
+IN
+        night 20261202; code g0001 RESEARCHER BOTH ''; code g0001 RESEARCHER OVER E018E018
+        raw RESEARCHER 2 20261203 20000001 <<'IN'
+D|TWICE|CMP|21000001|20000003|D|15000|0|NONE|FROM THE RESERVE
+D|TWICE|CMP|21000001|20000003|D|15000|0|NONE|FROM THE RESERVE
+D|TWICE|CMP|20000001|20000003|C|30000|0|NONE|MORE THAN IT HAS
+IN
+        night 20261203; code g0002 RESEARCHER TWICE E018E018E018
+        echo "PASS: a group is checked against the limits and funds of each account that pays"
+    )
+    (
+        # The end of the calendar
+        mkdir -p "$work/z/inbox" "$work/z/master" "$work/z/schedules" "$work/z/reports/advice"; cd "$work/z"
+        "$ROOT_DIR/bin/ledgerbol-init" 99991231 >/dev/null
+        cp master/control.dat before; i=0; "$ROOT_DIR/bin/ledgerbol-batch" > out 2>&1 || i=$?
+        [ "$i" -eq 2 ] && cmp -s before master/control.dat || { echo "FAIL: close after 99991231 gave $i"; cat out; exit 1; }
+        has out "no business date after"
+        echo "PASS: no close after the last date of the calendar"
+    )
+    rm -rf "$work"
+}
+
+# One reference, one payment (#24), and what a close checks before it starts (#23)
+run_reference_tests() {
+    echo "=== Running one payment per reference, shares, and the checks before a close (#24, #23) ==="
+    local work i a f got
+    work="$(mktemp -d /tmp/ledgerbol-refs.XXXXXX)"
+    ledger_helpers
     (
         bank a
         pay() { cat <<'IN'
@@ -3263,13 +3457,13 @@ PYEOF
         sed -i 's/^0003/9999/' bare/master/control.dat; refused 1 timeout 100 bash -c 'cd bare && "$0"' "$B/ledgerbol-verify"
 
         # The number of errors is chosen by whoever writes the files. 9999 and one more
-        # must not be none.
+        # must not be none. The rows are in order, or the verifier stops at the first one.
         cp -r fork flood
         flood() {
             cp fork/master/journal.g0002 flood/master/journal.g0002
             python3 -I -c 'import sys
 row = "000220261203%06dFLOOD       XFRX           %08d20000001+%015d%-4s"
-open("flood/master/journal.g0002", "a").write("".join(row % (i, 30000000 + i, 1, "INBX") + "\n" for i in range(int(sys.argv[1]))))' "$1"
+open("flood/master/journal.g0002", "a").write("".join(row % (i, 60000000 + i, 1, "INBX") + "\n" for i in range(int(sys.argv[1]))))' "$1"
             refused 1 check flood
         }
         flood 10500; n="$(grep -c 'VERIFY FAIL' out.log)"
@@ -3322,6 +3516,7 @@ run_tests() {
     run_recovery_tests
     run_approval_tests
     run_reference_tests
+    run_batch_hardening_tests
     run_hostile_inbox_tests
     run_model_tests
     run_window_smoke

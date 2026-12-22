@@ -1119,6 +1119,10 @@ DO-HLD.
         MOVE "E017" TO WS-CODE
         EXIT PARAGRAPH
     END-IF
+    IF DTL-EXPIRY-DATE NOT = 0 AND FUNCTION TEST-DATE-YYYYMMDD(DTL-EXPIRY-DATE) NOT = 0
+        MOVE "E008" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
     PERFORM FIND-HOLD
     IF WS-HX > 0
         MOVE "E021" TO WS-CODE
@@ -1209,6 +1213,11 @@ DO-CAP.
         MOVE "E020" TO WS-CODE
         EXIT PARAGRAPH
     END-IF
+    *> Skipped nights: the hold ended before this one
+    IF HL-EXPIRY(WS-HX) > 0 AND HL-EXPIRY(WS-HX) < WS-BUS-DATE
+        MOVE "E020" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
     MOVE HL-PAYER(WS-HX) TO WS-FA-ID
     PERFORM FIND-ACCT
     IF HL-LOCK(WS-HX) NOT = SPACES
@@ -1289,6 +1298,10 @@ DO-APR.
         MOVE "E030" TO WS-CODE
         EXIT PARAGRAPH
     END-IF
+    IF PD-EXPIRY(WS-HX) < WS-BUS-DATE
+        MOVE "E030" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
     *> The model has no hash. The generator sends a wrong digest only as zeros
     *> or blanks, and any other must be the right one.
     IF DTL-MEMO = SPACES OR DTL-MEMO(1:64) = ALL "0"
@@ -1363,12 +1376,18 @@ DO-FRZ-UFR.
 *> single-transaction cap, and every tier but RSRV being stored as OPER.
 DO-OPN.
     IF DTL-DR-ACCT < 20000001 OR DTL-DR-ACCT > 21999999
-        OR DTL-MEMO(1:12) = SPACES OR DTL-MEMO(1:12) = "SYSTEM"
         MOVE "E008" TO WS-CODE
         EXIT PARAGRAPH
     END-IF
     IF WS-DR-IX > 0
         MOVE "E021" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
+    IF DTL-MEMO(1:12) = SPACES OR DTL-MEMO(1:12) = "SYSTEM" OR DTL-MEMO(1:12) = "OPERATOR"
+        OR (DTL-MEMO(41:8) NOT = SPACES AND DTL-MEMO(41:8) IS NOT NUMERIC)
+        OR (DTL-MEMO(49:8) NOT = SPACES AND DTL-MEMO(49:8) IS NOT NUMERIC)
+        OR (DTL-MEMO(57:8) NOT = SPACES AND DTL-MEMO(57:8) IS NOT NUMERIC)
+        MOVE "E008" TO WS-CODE
         EXIT PARAGRAPH
     END-IF
     ADD 1 TO AC-N

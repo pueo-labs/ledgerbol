@@ -34,6 +34,8 @@ account-removed             |FAIL|5 |[g0004]:
 escrow-released             |FAIL|6 |Escrow conservation mismatch
 escrow-blank-hold           |FAIL|6 |[g0002]: Hold record that is blank or damaged
 escrow-total-in-summary     |FAIL|6 |[g0002]: Summary has other digests or another escrow total
+summary-row-count           |FAIL|4 |[g0002]: Summary has another number of journal rows
+summary-rounding-balance    |FAIL|5 |[g0002]: Summary has another number of journal rows or rounding balance
 journal-changed             |FAIL|7 |[g0002]: Chain seal mismatch
 merkle-root-wrong           |FAIL|8 |Merkle Sum Root mismatch
 merkle-old-format-later     |FAIL|8 |[g0003]: Merkle Sum Root mismatch
@@ -52,6 +54,7 @@ evidence-missing-placeholder|FAIL|8 |[g0002]: Cannot read master/rejects.g0002
 tip-master-other            |FAIL|9 |Tip master hash != control.dat
 tip-set-back                |FAIL|9 |VERIFY FAIL
 tip-count-wrong             |FAIL|9 |ACCOUNT_COUNT_MISMATCH
+tip-count-no-evidence       |FAIL|9 |Number of accounts or open holds != control.dat
 tip-invariant-failed        |FAIL|3 |INVARIANT_FAILED
 tip-dry-run                 |FAIL|3 |SUMMARY_MISMATCH
 checkpoint-of-a-fork        |FAIL|10|Fork/rewrite detected

@@ -234,6 +234,8 @@ r = [x for x in l.get("holds.g0004").split(b"\n") if x[:12].rstrip() == b"OPEN"]
 l.edit("holds.g0004", r, r[:59] + b"R" + r[60:]); l.reseal(4); l.edit("control.dat", b"000001000001OK" if b"000001000001OK" in l.get("control.dat") else b"000001000000OK", b"000000000001OK" if b"000001000001OK" in l.get("control.dat") else b"000000000000OK")
 l = case("escrow-blank-hold", "FAIL", "6", "[g0002]: Hold record that is blank or damaged"); l.put("holds.g0002", b"\n" + l.get("holds.g0002")); l.reseal(2)
 summary(case("escrow-total-in-summary", "FAIL", "6", "[g0002]: Summary has other digests or another escrow total"), 2, 96, b"+000000000000001")
+summary(case("summary-row-count", "FAIL", "4", "[g0002]: Summary has another number of journal rows"), 2, 67, b"000001")
+summary(case("summary-rounding-balance", "FAIL", "5", "[g0002]: Summary has another number of journal rows or rounding balance"), 2, 128, b"+000000000000001")
 # Rule 7
 l = case("journal-changed", "FAIL", "7", "[g0002]: Chain seal mismatch"); l.edit("journal.g0002", b"LUNCH ", b"DINNER", 2)
 # Rule 8
@@ -262,6 +264,8 @@ seal = sha(b"|".join([b"MF-V1", f[1][1], f[2][1], f[3][1], f[4][1]] + [y[2] for 
 l = case("tip-master-other", "FAIL", "9", "Tip master hash != control.dat"); c = l.get("control.dat"); l.put("control.dat", flip(c, 12) if c[12:13] not in b"9" else flip(c, 13))
 l = case("tip-set-back", "FAIL", "9", "VERIFY FAIL"); l.edit("control.dat", b"0004", b"0003")
 l = case("tip-count-wrong", "FAIL", "9", "ACCOUNT_COUNT_MISMATCH"); c = l.get("control.dat"); l.put("control.dat", c[:140] + b"%06d" % (int(c[140:146]) + 1) + c[146:])
+l = case("tip-count-no-evidence", "FAIL", "9", "Number of accounts or open holds != control.dat"); c = l.get("control.dat"); l.put("control.dat", c[:146] + b"%06d" % (int(c[146:152]) + 1) + c[152:])
+for g in range(1, TIP + 1): os.remove(l.path("manifest.g%04d" % g)); os.remove(l.path("merkle.g%04d" % g))
 l = case("tip-invariant-failed", "FAIL", "3", "INVARIANT_FAILED"); s = l.get("summary.g0004"); l.put("summary.g0004", s[:75] + b"N" + s[76:]); l.reseal(4)
 l = case("tip-dry-run", "FAIL", "3", "SUMMARY_MISMATCH"); s = l.get("summary.g0004"); l.put("summary.g0004", s[:12] + b"Y" + s[13:]); l.reseal(4)
 # Rule 10

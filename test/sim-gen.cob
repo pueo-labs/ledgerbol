@@ -171,7 +171,7 @@ COPY "jrn-rec.cpy".
 *> Planned items: every one is given to some live agent every night
 78  IT-N                      VALUE 27.
 01  IT-TBL.
-    05 IT-OWNER               PIC 9(4) COMP-5 OCCURS 26 TIMES.
+    05 IT-OWNER               PIC 9(4) COMP-5 OCCURS 27 TIMES.
 01  WS-ITEM                   PIC 9(4) COMP-5 VALUE 0.
 
 *> File being built

@@ -142,7 +142,11 @@ An agent's `XFR`, `CMP`, `SPL` or `HLD` with reference `R` in generation `g` MUS
 - a journal of the generations `g-30` to `g-1` has a row of this agent with reference `R` and one of the codes `XFR`, `CMP`, `SPL`, `HLD` or `APR`, or generation `g` has already posted one;
 - an item of this agent with reference `R` waits for approval.
 
-All legs of a `CMP` or `SPL` group in one file are one payment. References of other agents, and payments that were refused, denied or expired, do not count.
+All legs of a `CMP` or `SPL` group in one file are one payment. References of other agents do not count, and neither do payments that were refused, denied or expired: they were never made.
+
+This rule is not the only one about references. The reference of an `HLD` is the ID of the hold, and that of a payment that waits for approval is the ID of the item. These IDs are shared by all agents. As long as `holds` or `pending` of the previous generation lists an ID, open or not, a new one with the same ID is refused with `E021`. An agent SHOULD use references that no other agent uses, for example with its own name in front.
+
+A close that finds one of these journals missing, not balanced or with another number of rows than its summary says MUST stop.
 
 ## 7. Conformance & Security Reason Codes (v3.0 Extensions)
 
@@ -170,15 +174,16 @@ All legs of a `CMP` or `SPL` group in one file are one payment. References of ot
 
 ## 9. Verifying a Ledger
 
-A verifier reads only the files in `master/` and answers `PASS` or `FAIL`. It MUST answer `FAIL` if any rule below is broken, or if it cannot evaluate one, for example because a file is missing or unreadable. One change can break several rules. The ledgers in [vectors/ledgers/](vectors/ledgers/) have the expected answer and one broken rule for each.
+A verifier reads only the files in `master/` and answers `PASS` or `FAIL`. It MUST answer `FAIL` if any rule below is broken, or if it cannot evaluate one, for example because a file is missing or unreadable. One change can break several rules, and a wrong column of the summary breaks the rule that compares it. The ledgers in [vectors/ledgers/](vectors/ledgers/) have the expected answer and one broken rule for each. For worked values, `valid-with-checkpoint` holds a history hash and `valid-old-merkle-format` a root of format 1.
 
 ### 9.1 Reading the files
 
 - **Digests** are SHA-256 over the raw bytes of a file, written as 64 lowercase hexadecimal digits.
 - **`g`** is the number of a generation. In file names, lines and hashed text it always has 4 digits.
 - **`master.gNNNN`** has records of 115 bytes without separators. A file size that is not a multiple of 115, or zero, breaks rule 2 or 5. `S9(13)V99 COMP-3` is 8 bytes: 15 decimal digits in 15 half bytes, most significant first, then a sign half byte. `C` and `F` are positive, `D` is negative, anything else is a failure. The value counts cents. Zero with the sign `D` is a failure.
-- **All other files** are lines that end with one line feed. Spaces at the end of a line are not written, so a short line stands for one filled with spaces. Column numbers begin at 1. `journal` and `holds` have no carriage return, no zero byte and no line of spaces only, and an empty file is allowed.
-- **Signed amounts in text** are 16 characters: `+` or `-` and 15 digits of cents.
+- **All other files** are lines that end with one line feed, the last line too. Spaces at the end of a line are not written, so a short line stands for one filled with spaces. A verifier accepts such spaces if they are there. Column numbers begin at 1. `journal` and `holds` have no carriage return, no zero byte and no line of spaces only, and an empty file is allowed.
+- **Files that only have a digest.** The rules look into `pending` only for the count of rule 9. `rejects`, `htlc`, `pq-keys`, `replay` and all other uses of `pending` are covered by the digest in the manifest alone.
+- **Signed amounts in text** are 16 characters: `+` or `-` and 15 digits of cents. Zero has `+` in every hashed text and in `merkle.g`. A close writes no other zero either, but a verifier takes `-` before fifteen zeros as zero in a journal row and in the summary.
 - **Files with one form only.** `summary.g`, `merkle.g` and `manifest.g` must be, byte for byte, the lines described here, without spaces at the end, carriage returns or further lines. The simplest check is to build the text from values the verifier has computed and to compare.
 
 | File | Columns that the rules use |
@@ -188,22 +193,22 @@ A verifier reads only the files in `master/` and answers `PASS` or `FAIL`. It MU
 | `journal.gNNNN` | 1-4 generation, 5-12 business date, 13-18 entry number, 46-53 account, 62 sign, 63-77 amount in cents |
 | `holds.gNNNN` | 29-43 amount in cents, 60 status (`O` is open) |
 | `pending.gNNNN` | 72 status (`P` waits for approval) |
-| `summary.gNNNN` | one line of 400: 1-4 generation, 5-12 business date, 13 dry run, 14-73 ten counts of 6 digits, 74-80 seven invariant flags, 81-96 trial balance, 97-112 escrow balance with its sign turned around, 113-128 sum of open holds, 129-144 balance of the rounding account, 145-208 `CHAIN(g-1)`, 209-272 digest of the master, 273-336 digest of the journal, 337-400 `CHAIN(g)` |
+| `summary.gNNNN` | one line of 400: 1-4 generation, 5-12 business date, 13 dry run, 14-73 ten counts of 6 digits (the tenth, 68-73, is the number of journal rows), 74-80 seven invariant flags, 81-96 trial balance, 97-112 escrow balance with its sign turned around, 113-128 sum of open holds, 129-144 balance of the rounding account `39990000`, 145-208 `CHAIN(g-1)`, 209-272 digest of the master, 273-336 digest of the journal, 337-400 `CHAIN(g)` |
 | `merkle.gNNNN` | one line of 103: `MST-RTV2\|` or `MST-ROOT\|`, generation, `\|`, depth (2 digits), `\|`, number of accounts (4 digits), `\|`, sum (16, always `+000000000000000`), `\|`, root |
 
-The ten counts and the balance of the rounding account in the summary must be digits, but no rule compares them with anything.
+The first nine counts in the summary must be digits (rule 3), but no rule compares them with anything. Dates are 8 digits and are not looked up in a calendar.
 
 ### 9.2 Rules
 
 `CHAIN(g)` is the chain seal of generation `g`. `DATE` is the business date in `summary.g`.
 
 1. **Control.** `control.dat` is one line of 160 characters with digits in the generation, the date and the three counts, and `OK` at the end. Its generation is the tip `G`.
-2. **Opening generation.** `master.g0000` has 1 to 256 records with digits as account, strictly ascending, and its balances add up to zero. The business date of `g0000` is the opening date of the first record. `CHAIN(0)` is `SHA256("GENESIS|0000|" || OPENING-DATE || "|" || MASTER-DIGEST)`. No file but `control.dat` stores it.
+2. **Opening generation.** `master.g0000` has 1 to 256 records with digits as account, strictly ascending, and its balances add up to zero. The business date of `g0000` is the opening date of the first record, 8 digits. `CHAIN(0)` is `SHA256("GENESIS|0000|" || OPENING-DATE || "|" || MASTER-DIGEST)`. There is no `summary.g0000`: the seal is in `control.dat` while `G` is 0, and after that in `summary.g0001` and `manifest.g0001`.
 
    Rules 3 to 8 hold for every generation `g` from 1 to `G`.
 3. **Files and summary.** `master.g`, `journal.g`, `holds.g` and `summary.g` exist. `summary.g` has its fixed form, with the generation `g`, `N` as dry run, seven times `Y` and a trial balance of zero. `DATE` is 8 digits and not before the date of `g-1`.
-4. **Journal.** Every row has the generation `g` and the business date `DATE`, digits in the entry number, the account and the amount, and `+` or `-` as its sign. Rows are strictly ascending by account and then entry number. All amounts with their signs add up to zero.
-5. **Balances.** For every account, the balance in `master.g-1` plus its journal rows gives the balance in `master.g`. An account that was not there before begins at zero, and none disappears. Every account in the journal is in `master.g`. Records are strictly ascending by account, at most 256, and all balances add up to zero.
+4. **Journal.** Every row has the generation `g` and the business date `DATE`, digits in the entry number, the account and the amount, and `+` or `-` as its sign. Rows are strictly ascending by account and then entry number. Gaps in the entry numbers are not a failure. The number of rows is the tenth count in the summary. All amounts with their signs add up to zero.
+5. **Balances.** For every account, the balance in `master.g-1` plus its journal rows gives the balance in `master.g`. An account that was not there before begins at zero, and none disappears. Every account in the journal is in `master.g`. Records have digits as account and are strictly ascending by account, at most 256, and all balances add up to zero. The balance of account `39990000`, or zero if there is no such account, is the one in the summary.
 6. **Escrow.** The balance of account `29000000` with its sign turned around, or zero if there is no such account, is the sum of all open holds in `holds.g`. Both are the values in the summary.
 7. **Chain seal.** `CHAIN(g)` is `SHA256(CHAIN(g-1) || "|" || g || "|" || DATE || "|" || MASTER-DIGEST || "|" || JOURNAL-DIGEST)`. The summary has this seal, `CHAIN(g-1)` and both digests.
 8. **Merkle root and manifest.**
@@ -211,8 +216,8 @@ The ten counts and the balance of the rounding account in the summary must be di
    - `manifest.g` has exactly the 17 lines `MF-VER|1`, `MF-LEDGER|LEDGERBOL-SYNTHETIC-V3`, `MF-GEN|g`, `MF-DATE|DATE`, `MF-PARENT|CHAIN(g-1)`, ten lines `MF-SHA|NAME|DIGEST`, `MF-CHAIN|CHAIN(g)` and `MF-SEAL|SEAL`. The names are, in this order, `MASTER`, `JOURNAL`, `HOLDS`, `PENDING`, `REJECTS`, `HTLC`, `MERKLE`, `PQKEYS`, `REPLAY`, `SUMMARY`, for the files `master`, `journal`, `holds`, `pending`, `rejects`, `htlc`, `merkle`, `pq-keys`, `replay` and `summary` of `g`. Each file exists and has this digest.
    - The seal is `SHA256("MF-V1|LEDGERBOL-SYNTHETIC-V3|" || g || "|" || DATE || "|" || CHAIN(g-1) || "|" || DIGEST-1 || "|" || ... || DIGEST-10 || "|" || CHAIN(g))`.
    - A generation without `merkle.g` or without `manifest.g` is allowed only if no earlier generation had that file. The verifier SHOULD name the generations without a manifest. A generation with a manifest has a `merkle.g`, because the manifest lists it.
-9. **Tip.** The master digest, the chain seal and the business date of `G` are those in `control.dat`. If `G` has a manifest, the numbers of accounts, open holds and waiting approvals (`P`) are those in `control.dat`.
-10. **Checkpoint.** With a checkpoint from outside (section 8) for generation `c`: it is exactly one well-formed line, `c` is not greater than `G`, and the chain seal of `c`, for version 2 also the date and the history hash, are the same.
+9. **Tip.** The master digest, the chain seal and the business date of `G` are those in `control.dat`. If `G` is greater than 0, so are the numbers of accounts and open holds, and if `G` has a manifest, the number of waiting approvals (`P`).
+10. **Checkpoint.** With a checkpoint from outside (section 8) for generation `c`: it is exactly one well-formed line, with or without the line feed at its end, `c` is not greater than `G`, and the chain seal of `c`, for version 2 also the date and the history hash, are the same.
 
 ### 9.3 What `PASS` does not say
 

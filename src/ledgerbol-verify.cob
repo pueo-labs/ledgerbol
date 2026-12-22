@@ -242,6 +242,10 @@ COPY "hold-rec.cpy".
 01  WS-FIND-IDX               PIC 9(4) COMP-5 VALUE 0.
 01  WS-MNY-TRIAL-BAL          PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-MNY-TXN-SUM            PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-JRN-ROWS               PIC 9(9) COMP-5 VALUE 0.
+01  WS-OPEN-HOLDS             PIC 9(9) COMP-5 VALUE 0.
+01  WS-TIP-ACCTS              PIC 9(6) VALUE 0.
+01  WS-TIP-HOLDS              PIC 9(6) VALUE 0.
 01  WS-MNY-LEG                PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-MNY-ESCR-GL            PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-MNY-ESCR-REG           PIC S9(13)V99 COMP-3 VALUE 0.
@@ -317,6 +321,8 @@ MAIN-PARA.
 
     MOVE CTRL-GEN-NUM     TO WS-TIP-GEN
     MOVE CTRL-MASTER-HASH TO WS-TIP-MAST-HASH
+    MOVE CTRL-ACCT-COUNT TO WS-TIP-ACCTS
+    MOVE CTRL-HOLD-COUNT TO WS-TIP-HOLDS
     MOVE CTRL-CHAIN-HASH  TO WS-TIP-CHAIN-HASH
 
     IF WS-CHK-IN NOT = SPACES AND WS-TIP-GEN < WS-CHK-GEN
@@ -380,6 +386,11 @@ MAIN-PARA.
     END-IF
     IF WS-CHAIN-HASH NOT = WS-TIP-CHAIN-HASH
         DISPLAY "VERIFY FAIL: Tip chain seal != control.dat"
+        PERFORM COUNT-FAILURE
+    END-IF
+
+    IF WS-TIP-GEN > 0 AND (WS-TIP-ACCTS NOT = WS-ACCT-CNT OR WS-TIP-HOLDS NOT = WS-OPEN-HOLDS)
+        DISPLAY "VERIFY FAIL: Number of accounts or open holds != control.dat"
         PERFORM COUNT-FAILURE
     END-IF
 
@@ -977,7 +988,7 @@ VERIFY-GENERATION.
         PERFORM COUNT-FAILURE
         EXIT PARAGRAPH
     END-IF
-    MOVE 0 TO WS-EOF WS-MNY-TXN-SUM
+    MOVE 0 TO WS-EOF WS-MNY-TXN-SUM WS-JRN-ROWS
     MOVE SPACES TO WS-PREV-KEY
     PERFORM UNTIL WS-EOF = 1
         READ JRN-FILE INTO JRN-REC
@@ -1007,6 +1018,7 @@ VERIFY-GENERATION.
                     PERFORM COUNT-FAILURE
                     EXIT PERFORM
                 END-IF
+                ADD 1 TO WS-JRN-ROWS
                 MOVE JRN-ACCT-ID   TO WS-PREV-KEY(1:8)
                 MOVE JRN-REC(13:6) TO WS-PREV-KEY(9:6)
                 MOVE JRN-AMOUNT TO WS-MNY-LEG
@@ -1140,7 +1152,7 @@ VERIFY-GENERATION.
     END-IF
 
     *> Verify Escrow Conservation against holds.gNNNN
-    MOVE 0 TO WS-MNY-ESCR-REG
+    MOVE 0 TO WS-MNY-ESCR-REG WS-OPEN-HOLDS
     OPEN INPUT HOLD-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -1155,6 +1167,7 @@ VERIFY-GENERATION.
                         EXIT PERFORM
                     END-IF
                     IF HOLD-STATUS = "O"
+                        ADD 1 TO WS-OPEN-HOLDS
                         ADD HOLD-AMOUNT TO WS-MNY-ESCR-REG
                             ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
                         END-ADD
@@ -1207,6 +1220,16 @@ VERIFY-GENERATION.
         OR SUM-JRN-HASH NOT = WS-JRN-HASH
         OR SUM-MNY-ESCROW-GL NOT = WS-MNY-ESCR-GL OR SUM-MNY-ESCROW-REG NOT = WS-MNY-ESCR-REG
         DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Summary has other digests or another escrow total"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+    END-IF
+    *> A close counts the rows of old journals against this number
+    MOVE 0 TO WS-MNY-LEG
+    PERFORM VARYING WS-FIND-IDX FROM 1 BY 1 UNTIL WS-FIND-IDX > WS-ACCT-CNT
+        IF VA-ACCT-ID(WS-FIND-IDX) = 39990000 MOVE VA-MNY-EXP-BAL(WS-FIND-IDX) TO WS-MNY-LEG END-IF
+    END-PERFORM
+    IF SUM-JRN-LEGS NOT = WS-JRN-ROWS OR SUM-MNY-ROUND-BAL NOT = WS-MNY-LEG
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Summary has another number of journal rows or rounding balance"
         MOVE 0 TO WS-GEN-OK
         PERFORM COUNT-FAILURE
     END-IF

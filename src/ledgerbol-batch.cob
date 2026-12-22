@@ -435,6 +435,9 @@ COPY "sched-rec.cpy".
     05 WS-REF-P2              USAGE BINARY-LONG UNSIGNED.
     05 WS-REF-P3              USAGE BINARY-LONG UNSIGNED.
     05 WS-REF-P4              USAGE BINARY-SHORT UNSIGNED.
+*> From the chain seal, so they are new every night. Fixed ones let an agent choose
+*> references that all start at one slot, and every close would crawl for 30 nights.
+01  WS-REF-MULT               PIC 9(9) COMP-5 OCCURS 4 TIMES VALUE 1.
 01  WS-REF-HASH               PIC 9(18) COMP-5 VALUE 0.
 01  WS-REF-QUOT               PIC 9(18) COMP-5 VALUE 0.
 01  WS-REF-AT                 PIC 9(6) COMP-5 VALUE 0.
@@ -749,8 +752,14 @@ COPY "sched-rec.cpy".
 01  WS-REV-CNT                PIC 9(4) COMP-5 VALUE 0.
 01  WS-REV-BAD                PIC 9 VALUE 0.
 01  WS-REV-EOF                PIC 9 VALUE 0.
+01  WS-OPN-AGENTS             PIC 9(4) COMP-5 VALUE 0.
+*> One for each record that fits in the operator's file
 01  WS-REV-SEEN-CNT           PIC 9(3) COMP-5 VALUE 0.
-01  WS-REV-SEEN-REF           PIC X(12) OCCURS 64 TIMES.
+01  WS-REV-SEEN-ITEM OCCURS 256 TIMES.
+    05 WS-REV-SEEN-REF        PIC X(12).
+    05 WS-REV-SEEN-AGENT      PIC X(12).
+01  WS-REV-AGENT              PIC X(12) VALUE SPACES.
+01  WS-REV-TAG                PIC 9(3) VALUE 0.
 01  WS-REV-TBL.
     05 WS-REV-ITEM OCCURS 64 TIMES.
        10 WRV-ACCT            PIC 9(8).
@@ -1184,6 +1193,11 @@ LOAD-CONTROL-AND-VERIFY-OPENING.
     IF WS-BUS-DATE = 0
         COMPUTE WS-DATE-INT = FUNCTION INTEGER-OF-DATE(CTRL-BUS-DATE) + 1
         COMPUTE WS-BUS-DATE = FUNCTION DATE-OF-INTEGER(WS-DATE-INT)
+        IF WS-BUS-DATE < CTRL-BUS-DATE
+            DISPLAY "BATCH REFUSED: there is no business date after " CTRL-BUS-DATE UPON SYSERR
+            MOVE 1 TO WS-ABORT-FLAG
+            EXIT PARAGRAPH
+        END-IF
     END-IF
 
     MOVE WS-PREV-GEN TO WS-PREV-GEN-STR
@@ -1256,8 +1270,8 @@ BUILD-OUTPUT-PATHS.
             MOVE "master/dryrun.pqkeys"   TO WS-NEW-PQSNAP-PATH
             MOVE "master/dryrun.manifest" TO WS-NEW-MANIF-PATH
             MOVE "master/dryrun.metrics"  TO WS-NEW-METRIC-PATH
-            MOVE "master/jrn-unsorted.tmp" TO WS-JRN-UNSORT-PATH
-            MOVE "master/sort.wrk"         TO WS-SORT-WRK-PATH
+            MOVE "master/dryrun.unsort" TO WS-JRN-UNSORT-PATH
+            MOVE "master/dryrun.sort" TO WS-SORT-WRK-PATH
         END-IF
     ELSE
         STRING "master/master.g"   WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-MAST-PATH
@@ -1343,6 +1357,11 @@ BUILD-AGENT-LIST.
                     EXIT PERFORM
                 END-IF
             END-PERFORM
+            *> OPN allows no more, but a ledger from before v5.5.0 can have them
+            IF WS-K = 0 AND WS-AGENT-CNT = 64
+                DISPLAY "BATCH WARNING: the files of agent " FUNCTION TRIM(WA-AGENT-ID(WS-I))
+                        " are not read. A close serves 64 agents" UPON SYSERR
+            END-IF
             IF WS-K = 0 AND WS-AGENT-CNT < 64
                 ADD 1 TO WS-AGENT-CNT
                 MOVE WA-AGENT-ID(WS-I) TO WAGT-ID(WS-AGENT-CNT)
@@ -1443,7 +1462,7 @@ REFUSE-CONFIG-ROW.
     MOVE 1 TO WS-ABORT-FLAG
     .
 
-*> For the key, quorum, policy and revocation files. WS-CFG-CH is the first
+*> For all files in schedules/. WS-CFG-CH is the first
 *> character. WS-CFG-SKIP is 1 for a comment, which may be longer than the record
 *> (status 06) and then comes in pieces. A longer row is not valid.
 NEXT-CONFIG-LINE.
@@ -1514,18 +1533,23 @@ CHECK-CONFIG-OPEN.
 LOAD-SCHEDULES.
     MOVE 0 TO WS-RATE-CNT
     MOVE 0 TO WS-CFG-LINES
+    MOVE "schedules/rates.dat" TO WS-OUT-NAME
     OPEN INPUT RATE-FILE
+    PERFORM CHECK-CONFIG-OPEN
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
         PERFORM UNTIL WS-EOF = 1
             READ RATE-FILE INTO RATE-SCHED-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    PERFORM COUNT-CONFIG-LINE
+                    MOVE RATE-SCHED-REC(1:1) TO WS-CFG-CH
+                    PERFORM NEXT-CONFIG-LINE
                     IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
-                    IF RATE-TIER NOT = SPACES
+                    IF WS-CFG-SKIP = 1 EXIT PERFORM CYCLE END-IF
+                    IF RATE-SCHED-REC NOT = SPACES
+                        PERFORM CHECK-RATE-ROW
+                        IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                         IF WS-RATE-CNT = 32
-                            MOVE "schedules/rates.dat" TO WS-OUT-NAME
                             PERFORM REFUSE-LONG-CONFIG
                             EXIT PERFORM
                         END-IF
@@ -1542,18 +1566,23 @@ LOAD-SCHEDULES.
 
     MOVE 0 TO WS-FSCHED-CNT
     MOVE 0 TO WS-CFG-LINES
+    MOVE "schedules/fees.dat" TO WS-OUT-NAME
     OPEN INPUT FEE-FILE
+    PERFORM CHECK-CONFIG-OPEN
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
         PERFORM UNTIL WS-EOF = 1
             READ FEE-FILE INTO FEE-SCHED-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    PERFORM COUNT-CONFIG-LINE
+                    MOVE FEE-SCHED-REC(1:1) TO WS-CFG-CH
+                    PERFORM NEXT-CONFIG-LINE
                     IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
-                    IF FEE-TXN-CODE NOT = SPACES
+                    IF WS-CFG-SKIP = 1 EXIT PERFORM CYCLE END-IF
+                    IF FEE-SCHED-REC NOT = SPACES
+                        PERFORM CHECK-FEE-ROW
+                        IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                         IF WS-FSCHED-CNT = 16
-                            MOVE "schedules/fees.dat" TO WS-OUT-NAME
                             PERFORM REFUSE-LONG-CONFIG
                             EXIT PERFORM
                         END-IF
@@ -1576,18 +1605,23 @@ LOAD-SCHEDULES.
 
     MOVE 0 TO WS-STND-CNT
     MOVE 0 TO WS-CFG-LINES
+    MOVE "schedules/standing.dat" TO WS-OUT-NAME
     OPEN INPUT STND-FILE
+    PERFORM CHECK-CONFIG-OPEN
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
         PERFORM UNTIL WS-EOF = 1
             READ STND-FILE INTO STND-SCHED-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    PERFORM COUNT-CONFIG-LINE
+                    MOVE STND-SCHED-REC(1:1) TO WS-CFG-CH
+                    PERFORM NEXT-CONFIG-LINE
                     IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
-                    IF STND-ID NOT = SPACES
+                    IF WS-CFG-SKIP = 1 EXIT PERFORM CYCLE END-IF
+                    IF STND-SCHED-REC NOT = SPACES
+                        PERFORM CHECK-STND-ROW
+                        IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                         IF WS-STND-CNT = 64
-                            MOVE "schedules/standing.dat" TO WS-OUT-NAME
                             PERFORM REFUSE-LONG-CONFIG
                             EXIT PERFORM
                         END-IF
@@ -1603,6 +1637,53 @@ LOAD-SCHEDULES.
         END-PERFORM
         CLOSE STND-FILE
     END-IF
+    .
+
+*> A number with a decimal point or spaces would be read as another number
+CHECK-RATE-ROW.
+    MOVE 1 TO WS-FIND-IDX
+    IF RATE-OFFSET-ACCT IS NUMERIC
+        MOVE RATE-OFFSET-ACCT TO WS-FIND-ACCT
+        PERFORM FIND-ACCOUNT
+    END-IF
+    IF RATE-TIER = SPACES OR (RATE-BAL-SIDE NOT = "C" AND RATE-BAL-SIDE NOT = "D")
+        OR RATE-ANNUAL IS NOT NUMERIC OR RATE-OFFSET-ACCT IS NOT NUMERIC OR WS-FIND-IDX = 0
+        PERFORM REFUSE-CONFIG-ROW
+    END-IF
+    .
+
+CHECK-FEE-ROW.
+    MOVE 0 TO WS-CFG-KNOWN
+    IF FEE-FLAT-AMT IS NUMERIC AND FEE-BPS-RATE IS NUMERIC AND FEE-MIN-AMT IS NUMERIC
+        AND FEE-MAX-AMT IS NUMERIC AND FEE-SPLIT-CNT IS NUMERIC AND FEE-SPLIT-CNT >= 1
+        AND FEE-SPLIT-CNT <= 3
+        MOVE 1 TO WS-CFG-KNOWN
+        PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > FEE-SPLIT-CNT
+            IF FEE-SPLIT-ACCT(WS-I) IS NOT NUMERIC OR FEE-SPLIT-WT(WS-I) IS NOT NUMERIC
+                MOVE 0 TO WS-CFG-KNOWN
+            ELSE
+                MOVE FEE-SPLIT-ACCT(WS-I) TO WS-FIND-ACCT
+                PERFORM FIND-ACCOUNT
+                IF WS-FIND-IDX = 0 MOVE 0 TO WS-CFG-KNOWN END-IF
+            END-IF
+        END-PERFORM
+    END-IF
+    IF WS-CFG-KNOWN = 0 PERFORM REFUSE-CONFIG-ROW END-IF
+    .
+
+CHECK-STND-ROW.
+    MOVE 0 TO WS-CFG-KNOWN
+    IF STND-RULE = "DAILY" AND STND-DR-ACCT IS NUMERIC AND STND-CR-ACCT IS NUMERIC
+        AND STND-AMOUNT IS NUMERIC
+        MOVE STND-DR-ACCT TO WS-FIND-ACCT
+        PERFORM FIND-ACCOUNT
+        IF WS-FIND-IDX > 0
+            MOVE STND-CR-ACCT TO WS-FIND-ACCT
+            PERFORM FIND-ACCOUNT
+        END-IF
+        IF WS-FIND-IDX > 0 MOVE 1 TO WS-CFG-KNOWN END-IF
+    END-IF
+    IF WS-CFG-KNOWN = 0 PERFORM REFUSE-CONFIG-ROW END-IF
     .
 
 PROCESS-ALL-AGENT-INBOXES.
@@ -1767,6 +1848,14 @@ STAGE-INBOX-LINE.
                 MOVE "HEADER" TO WS-REJ-REF-W
                 MOVE 1 TO WS-REJ-REC-W
                 MOVE "Non-numeric batch sequence in header" TO WS-REJ-DTL-W
+                PERFORM REFUSE-FILE
+                EXIT PARAGRAPH
+            END-IF
+            IF HDR-BUS-DATE IS NOT NUMERIC OR HDR-PRIMARY-ACCT IS NOT NUMERIC
+                MOVE "E001" TO WS-REJ-CODE-W
+                MOVE "HEADER" TO WS-REJ-REF-W
+                MOVE 1 TO WS-REJ-REC-W
+                MOVE "Non-numeric date or account in header" TO WS-REJ-DTL-W
                 PERFORM REFUSE-FILE
                 EXIT PARAGRAPH
             END-IF
@@ -1978,7 +2067,8 @@ CHECK-REFERENCE.
 *> Sets WS-REF-AT to the slot of WS-REF-KEY, or to the free slot where it belongs
 FIND-REFERENCE.
     MOVE 0 TO WS-REF-USED
-    COMPUTE WS-REF-HASH = WS-REF-P1 + WS-REF-P2 * 65599 + WS-REF-P3 * 2147001 + WS-REF-P4 * 7919
+    COMPUTE WS-REF-HASH = WS-REF-P1 * WS-REF-MULT(1) + WS-REF-P2 * WS-REF-MULT(2)
+        + WS-REF-P3 * WS-REF-MULT(3) + WS-REF-P4 * WS-REF-MULT(4)
     DIVIDE WS-REF-HASH BY WS-REF-SLOTS GIVING WS-REF-QUOT REMAINDER WS-REF-AT
     ADD 1 TO WS-REF-AT
     PERFORM UNTIL WRF-ITEM(WS-REF-AT) = SPACES
@@ -2009,6 +2099,15 @@ NOTE-REFERENCE.
 *> The payments of the last 30 generations, newest first, for E035. Also what
 *> earlier closes for the same business date already took from the daily limits.
 LOAD-PAST-JOURNALS.
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 4
+        MOVE 0 TO WS-REF-HASH
+        PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > 16
+            COMPUTE WS-REF-HASH = WS-REF-HASH * 131
+                + FUNCTION ORD(WS-PREV-CHAIN-HASH((WS-I - 1) * 16 + WS-J:1))
+            COMPUTE WS-REF-HASH = FUNCTION MOD(WS-REF-HASH, WS-REF-SLOTS - 1)
+        END-PERFORM
+        COMPUTE WS-REF-MULT(WS-I) = WS-REF-HASH + 1
+    END-PERFORM
     MOVE WS-PREV-GEN TO WS-PAST-GEN
     MOVE 1 TO WS-PAST-SAME-DAY
     PERFORM VARYING WS-PAST-BACK FROM 1 BY 1
@@ -2039,12 +2138,36 @@ READ-PAST-JOURNAL.
         END-IF
     END-PERFORM
     CLOSE PAST-JRN-FILE
-    *> Every journal balances, so one that was cut off is noticed
+    PERFORM CHECK-PAST-COUNT
     IF WS-ABORT-FLAG = 1 OR WS-MNY-PAST-NET NOT = 0
         DISPLAY "BATCH FATAL: " FUNCTION TRIM(WS-PAST-PATH)
                 " is missing or damaged. Run ledgerbol-verify" UPON SYSERR
         MOVE 1 TO WS-ABORT-FLAG
     END-IF
+    .
+
+*> An emptied journal balances too, and its payments could then be made again. The
+*> summary has the number of legs. Checking the digests of 30 journals here would take
+*> longer than the close, so a changed reference is left to ledgerbol-verify.
+CHECK-PAST-COUNT.
+    MOVE SPACES TO WS-PAST-PATH
+    STRING "master/summary.g" WS-PAST-GEN DELIMITED BY SIZE INTO WS-PAST-PATH
+    MOVE SPACES TO FD-PAST-JRN-REC
+    OPEN INPUT PAST-JRN-FILE
+    IF WS-FSTAT = "00"
+        READ PAST-JRN-FILE END-READ
+        CLOSE PAST-JRN-FILE
+    END-IF
+    *> Generation in 1 to 4, SUM-JRN-LEGS in 68 to 73
+    IF FD-PAST-JRN-REC(1:4) NOT = WS-PAST-GEN OR FD-PAST-JRN-REC(68:6) IS NOT NUMERIC
+        MOVE 1 TO WS-ABORT-FLAG
+    ELSE
+        IF FUNCTION NUMVAL(FD-PAST-JRN-REC(68:6)) NOT = WS-PAST-ROWS
+            MOVE 1 TO WS-ABORT-FLAG
+        END-IF
+    END-IF
+    MOVE SPACES TO WS-PAST-PATH
+    STRING "master/journal.g" WS-PAST-GEN DELIMITED BY SIZE INTO WS-PAST-PATH
     .
 
 TAKE-PAST-ROW.
@@ -2318,9 +2441,17 @@ HANDLE-CMP-GROUP.
                             AND WA-AGENT-ID(WS-FIND-IDX) NOT = WS-CUR-AGENT
                             MOVE 1 TO WS-CMP-BAD
                         END-IF
-                        ADD WSG-MNY-AMT(WS-J) TO WS-MNY-CMP-DR-TOT
-                            ON SIZE ERROR MOVE 1 TO WS-CMP-BAD
-                        END-ADD
+                        *> What this account pays in the group so far
+                        MOVE 0 TO WS-MNY-CMP-DR-TOT
+                        PERFORM VARYING WS-K FROM WS-I BY 1 UNTIL WS-K > WS-J
+                            IF WSG-DONE(WS-K) = 0 AND WSG-TXN-CODE(WS-K) = "CMP"
+                                AND WSG-TXN-REF(WS-K) = WS-CMP-REF AND WSG-DC-FLAG(WS-K) = "D"
+                                AND WSG-DR-ACCT(WS-K) = WSG-DR-ACCT(WS-J)
+                                ADD WSG-MNY-AMT(WS-K) TO WS-MNY-CMP-DR-TOT
+                                    ON SIZE ERROR MOVE 1 TO WS-CMP-BAD
+                                END-ADD
+                            END-IF
+                        END-PERFORM
                         IF WS-CUR-AGENT NOT = "OPERATOR"
                             IF WA-MNY-TXN-LIMIT(WS-FIND-IDX) > 0
                                 AND WS-MNY-CMP-DR-TOT > WA-MNY-TXN-LIMIT(WS-FIND-IDX)
@@ -2428,6 +2559,18 @@ HANDLE-HLD.
     MOVE 1 TO WSG-DONE(WS-I)
     IF WSG-MNY-AMT(WS-I) <= 0
         PERFORM REJECT-CURR-E017
+        EXIT PARAGRAPH
+    END-IF
+
+    *> A date that does not exist never comes, or comes on another day than meant
+    IF WSG-EXPIRY-DATE(WS-I) NOT = 0
+        AND FUNCTION TEST-DATE-YYYYMMDD(WSG-EXPIRY-DATE(WS-I)) NOT = 0
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E008" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Expiry date of the hold is not a date" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
         EXIT PARAGRAPH
     END-IF
 
@@ -2719,6 +2862,16 @@ HANDLE-CAP.
         PERFORM RECORD-REJECT
         EXIT PARAGRAPH
     END-IF
+    *> Expiry runs after the files. If nights were skipped, the hold ended before this one.
+    IF WH-EXPIRY-DATE(WS-HOLD-IDX) > 0 AND WH-EXPIRY-DATE(WS-HOLD-IDX) < WS-BUS-DATE
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E020" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Escrow hold expired before this business date" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
     MOVE WH-PAYER-ACCT(WS-HOLD-IDX) TO WS-FIND-ACCT
     PERFORM FIND-ACCOUNT
     MOVE SPACES TO WS-PAYER-OWNER
@@ -2883,6 +3036,16 @@ HANDLE-APR.
         MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
         MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
         MOVE "Pending HITL approval ID not found or not pending" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
+    IF WP-EXPIRY-DATE(WS-PEND-IDX) < WS-BUS-DATE
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E030" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Approval came after the item expired" TO WS-REJ-DTL-W
         PERFORM RECORD-REJECT
         EXIT PARAGRAPH
     END-IF
@@ -3103,6 +3266,29 @@ HANDLE-OPN.
         EXIT PARAGRAPH
     END-IF
 
+    *> A limit that cannot be read would become no limit
+    IF (WSG-MEMO(WS-I)(41:8) NOT = SPACES AND WSG-MEMO(WS-I)(41:8) IS NOT NUMERIC)
+        OR (WSG-MEMO(WS-I)(49:8) NOT = SPACES AND WSG-MEMO(WS-I)(49:8) IS NOT NUMERIC)
+        OR (WSG-MEMO(WS-I)(57:8) NOT = SPACES AND WSG-MEMO(WS-I)(57:8) IS NOT NUMERIC)
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E008" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "A limit in the OPN memo is not 8 digits" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM COUNT-AGENTS
+    IF WS-OPN-AGENTS >= 64
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E008" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "A close serves 64 agents with OPERATOR, and this would be one more" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
     *> Find sorted insertion index WS-OPN-POS
     COMPUTE WS-OPN-POS = WS-ACCT-CNT + 1
     PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-ACCT-CNT
@@ -3171,6 +3357,23 @@ HANDLE-OPN.
     MOVE WS-BUS-DATE              TO WA-OPEN-DATE(WS-OPN-POS)
                                      WA-LAST-POST-DATE(WS-OPN-POS)
     ADD 1 TO WS-RECS-POSTED
+    .
+
+*> Agents with an account, and OPERATOR. 0 if the agent of this OPN is one of them.
+COUNT-AGENTS.
+    MOVE 1 TO WS-OPN-AGENTS
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-ACCT-CNT
+        IF WA-AGENT-ID(WS-J) = WSG-MEMO(WS-I)(1:12)
+            MOVE 0 TO WS-OPN-AGENTS
+            EXIT PARAGRAPH
+        END-IF
+        IF WA-AGENT-ID(WS-J) NOT = "SYSTEM" AND WA-AGENT-ID(WS-J) NOT = "OPERATOR"
+            PERFORM VARYING WS-K FROM 1 BY 1 UNTIL WS-K >= WS-J
+                IF WA-AGENT-ID(WS-K) = WA-AGENT-ID(WS-J) EXIT PERFORM END-IF
+            END-PERFORM
+            IF WS-K >= WS-J ADD 1 TO WS-OPN-AGENTS END-IF
+        END-IF
+    END-PERFORM
     .
 
 HANDLE-LIM.
@@ -3419,29 +3622,34 @@ HANDLE-REV.
         EXIT PARAGRAPH
     END-IF
     MOVE 0 TO WS-REV-CNT WS-REV-BAD WS-REV-EOF WS-REV-REFUSE
-    *> Block duplicate reversal of the same TXN-REF in one batch
-    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-REV-SEEN-CNT
-        IF WS-REV-SEEN-REF(WS-J) = WSG-TXN-REF(WS-I)
-            ADD 1 TO WS-RECS-REJECTED
-            MOVE "E021" TO WS-REJ-CODE-W
-            MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
-            MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
-            MOVE "Duplicate reversal of same TXN-REF in one batch" TO WS-REJ-DTL-W
-            PERFORM RECORD-REJECT
+    MOVE SPACES TO WS-REV-AGENT
+    *> Two agents may use one reference. The payer account in the record tells whose
+    *> payment is meant. Without it, only a reference of a single agent is reversed.
+    IF WSG-DR-ACCT(WS-I) > 0
+        MOVE WSG-DR-ACCT(WS-I) TO WS-FIND-ACCT
+        PERFORM FIND-ACCOUNT
+        IF WS-FIND-IDX = 0
+            PERFORM REJECT-CURR-E010
             EXIT PARAGRAPH
         END-IF
-    END-PERFORM
+        MOVE WA-AGENT-ID(WS-FIND-IDX) TO WS-REV-AGENT
+    END-IF
     OPEN INPUT PREV-JRN-FILE
     IF WS-FSTAT = "00"
         PERFORM UNTIL WS-REV-EOF = 1
             READ PREV-JRN-FILE INTO JRN-REC
                 AT END MOVE 1 TO WS-REV-EOF
                 NOT AT END
-                    IF JRN-TXN-REF = WSG-TXN-REF(WS-I)
-                        AND (JRN-ACCT-ID = 29000000 OR WS-REV-CNT = 64)
+                    IF JRN-TXN-REF NOT = WSG-TXN-REF(WS-I) EXIT PERFORM CYCLE END-IF
+                    IF WS-REV-AGENT = SPACES MOVE JRN-AGENT-ID TO WS-REV-AGENT END-IF
+                    IF JRN-AGENT-ID NOT = WS-REV-AGENT
+                        IF WSG-DR-ACCT(WS-I) = 0 MOVE 2 TO WS-REV-REFUSE END-IF
+                        EXIT PERFORM CYCLE
+                    END-IF
+                    IF (JRN-ACCT-ID = 29000000 OR WS-REV-CNT = 64) AND WS-REV-REFUSE = 0
                         MOVE 1 TO WS-REV-REFUSE
                     END-IF
-                    IF JRN-TXN-REF = WSG-TXN-REF(WS-I) AND WS-REV-CNT < 64
+                    IF WS-REV-CNT < 64
                         IF JRN-SOURCE = "CLSE"
                             MOVE 1 TO WS-REV-BAD
                         END-IF
@@ -3456,6 +3664,20 @@ HANDLE-REV.
         END-PERFORM
         CLOSE PREV-JRN-FILE
     END-IF
+    *> Block duplicate reversal of the same payment in one batch
+    MOVE 0 TO WS-REV-TAG
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-REV-SEEN-CNT
+        IF WS-REV-SEEN-REF(WS-J) = WSG-TXN-REF(WS-I) AND WS-REV-SEEN-AGENT(WS-J) = WS-REV-AGENT
+            ADD 1 TO WS-RECS-REJECTED
+            MOVE "E021" TO WS-REJ-CODE-W
+            MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+            MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+            MOVE "Duplicate reversal of same TXN-REF in one batch" TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+            EXIT PARAGRAPH
+        END-IF
+        IF WS-REV-SEEN-REF(WS-J)(1:8) = WSG-TXN-REF(WS-I)(1:8) MOVE WS-J TO WS-REV-TAG END-IF
+    END-PERFORM
     IF WS-REV-CNT = 0
         ADD 1 TO WS-RECS-REJECTED
         MOVE "E033" TO WS-REJ-CODE-W
@@ -3463,6 +3685,15 @@ HANDLE-REV.
         MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
         MOVE "Reversal target TXN-REF not found in previous generation journal"
             TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-REV-REFUSE = 2
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E033" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Several agents used this reference: put the payer account in the record" TO WS-REJ-DTL-W
         PERFORM RECORD-REJECT
         EXIT PARAGRAPH
     END-IF
@@ -3494,7 +3725,12 @@ HANDLE-REV.
     END-IF
     PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-REV-CNT
         MOVE SPACES TO WS-P-REF
-        STRING "REV-" WSG-TXN-REF(WS-I)(1:8) DELIMITED BY SIZE INTO WS-P-REF
+        *> The name holds 8 characters. A second one that would be the same gets a number.
+        IF WS-REV-TAG = 0
+            STRING "REV-" WSG-TXN-REF(WS-I)(1:8) DELIMITED BY SIZE INTO WS-P-REF
+        ELSE
+            STRING "REV-" WSG-TXN-REF(WS-I)(1:4) "#" WS-REV-TAG DELIMITED BY SIZE INTO WS-P-REF
+        END-IF
         MOVE "REV"               TO WS-P-CODE
         MOVE "OPERATOR"          TO WS-P-AGENT
         MOVE "REVS"              TO WS-P-SRC
@@ -3512,10 +3748,9 @@ HANDLE-REV.
         END-STRING
         PERFORM EMIT-JOURNAL-LEG
     END-PERFORM
-    IF WS-REV-SEEN-CNT < 64
-        ADD 1 TO WS-REV-SEEN-CNT
-        MOVE WSG-TXN-REF(WS-I) TO WS-REV-SEEN-REF(WS-REV-SEEN-CNT)
-    END-IF
+    ADD 1 TO WS-REV-SEEN-CNT
+    MOVE WSG-TXN-REF(WS-I) TO WS-REV-SEEN-REF(WS-REV-SEEN-CNT)
+    MOVE WS-REV-AGENT      TO WS-REV-SEEN-AGENT(WS-REV-SEEN-CNT)
     ADD 1 TO WS-RECS-POSTED
     .
 
@@ -3597,6 +3832,10 @@ PROCESS-STANDING-ORDERS.
             IF WS-DR-IDX > 0 AND WS-CR-IDX > 0
                 AND WA-STATUS(WS-DR-IDX) = "A"
                 AND WA-STATUS(WS-CR-IDX) = "A"
+                PERFORM CHECK-STANDING-FUNDS
+                IF WS-MNY-PROJ-BAL > WA-MNY-CREDIT-LIMIT(WS-DR-IDX) AND WA-CLASS(WS-DR-IDX) = 2
+                    EXIT PERFORM CYCLE
+                END-IF
                 MOVE WST-ID(WS-I)      TO WS-P-REF
                 MOVE "STD"             TO WS-P-CODE
                 MOVE "SYSTEM"          TO WS-P-AGENT
@@ -3616,6 +3855,22 @@ PROCESS-STANDING-ORDERS.
             END-IF
         END-IF
     END-PERFORM
+    .
+
+*> An order must not take an agent past its credit limit, night after night
+CHECK-STANDING-FUNDS.
+    ADD WA-MNY-WORK-BAL(WS-DR-IDX) WST-MNY-AMT(WS-I) GIVING WS-MNY-PROJ-BAL
+        ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
+    END-ADD
+    IF WA-CLASS(WS-DR-IDX) = 2 AND WS-MNY-PROJ-BAL > WA-MNY-CREDIT-LIMIT(WS-DR-IDX)
+        *> Not in the count of refused records, which covers what the inbox files hold
+        MOVE "SYSTEM" TO WS-CUR-AGENT
+        MOVE "E016" TO WS-REJ-CODE-W
+        MOVE WST-ID(WS-I) TO WS-REJ-REF-W
+        MOVE 0 TO WS-REJ-REC-W
+        MOVE "Insufficient funds or credit limit exceeded for standing order" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+    END-IF
     .
 
 EXPIRE-HOLDS-AND-PENDING.
@@ -3860,6 +4115,11 @@ READ-NEXT-JRN.
         AT END
             MOVE 1 TO WS-JR-EOF
             MOVE 99999999 TO JRN-ACCT-ID
+        NOT AT END
+            IF JRN-GEN NOT = WS-NEXT-GEN OR JRN-BUS-DATE NOT = WS-BUS-DATE
+                DISPLAY "BATCH FATAL: another program changed the working files of this close" UPON SYSERR
+                MOVE 1 TO WS-ABORT-FLAG
+            END-IF
     END-READ
     .
 
