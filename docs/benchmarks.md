@@ -101,6 +101,8 @@ All five repetitions of a profile committed identical bytes. A close killed befo
   | 30 | 75 (65 to 88) | 84 (82 to 88) |
   | 90 | 82 (75 to 97) | 99 (89 to 109) |
 
+  The checks added after this run (row counts of the old journals, a stronger table of references) cost about 10% more: 313 to 354 ms at the median for 30 nights with 2,018 legs each, 5 runs.
+
   The extra work stops growing at 30 nights. The table of references takes about 9 MB more memory (8 MB before, 17 MB now). Raw rows: [bench-2026-12-21-references.csv](data/bench-2026-12-21-references.csv).
 - **Full replay grows with history**, and faster than history between 30 and 90 nights. Each generation carries the register that recognizes retried batches (`replay.gNNNN`). It gains one row per agent per night until its cap of 256 rows, which this fixture reaches at night 52. From then on each night adds a constant amount to hash.
 - **A checkpoint does not shorten replay.** At depth 90 with a checkpoint held at night 30, replay took 3,683 ms (2,789 to 5,143) with it and 4,660 ms (3,072 to 4,848) without. Both replayed all 91 generations and agreed; the difference is within the spread. What the checkpoint adds is detection: a complete substitute history passed plain replay and was refused with the checkpoint. One damaged byte in night 1 was refused in both modes.

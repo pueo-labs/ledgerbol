@@ -27,7 +27,7 @@ ledgerbol is a deterministic, replayable gate between untrusted agent proposals 
 
 | Wave | Outcome |
 |---|---|
-| 31. Ledger corpus and a second verifier ([#18](https://github.com/pueo-labs/ledgerbol/issues/18)) | **Complete, except for a public home of the second verifier:** [vectors/ledgers/](vectors/ledgers/) has 65 small ledgers with their verdict and the rule they break. A second verifier in another language was written from [SPEC.md](SPEC.md) alone, without the source here. It gives the same verdict and names the same rule for all 65, and agreed on 1,200 ledgers with random changes. On the way it found 13 differences and more than 25 unclear points. The text now answers them, and `ledgerbol-verify` became stricter about file form, order, dates and counts. |
+| 31. Ledger corpus and a second verifier ([#18](https://github.com/pueo-labs/ledgerbol/issues/18)) | **Complete, except for a public home of the second verifier:** [vectors/ledgers/](vectors/ledgers/) has 65 small ledgers with their verdict and the rule they break. A second verifier in another language was written from [SPEC.md](SPEC.md) alone, without the source here. It gives the same verdict and names the same rule for all 65, and agreed on 1,800 ledgers with random changes. On the way it found 13 differences and more than 25 unclear points. The text now answers them, and `ledgerbol-verify` became stricter about file form, order, dates and counts. |
 
 ## Wave 32: one payment per reference (complete in v5.5.0)
 
