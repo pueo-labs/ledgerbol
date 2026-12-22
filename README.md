@@ -1,18 +1,28 @@
 # ledgerbol
 
-**Autonomous AI agents act fast and sometimes wrongly. Giving them a live API with instant finality turns a prompt loop into an empty vault. ledgerbol puts a nightly batch, per-account limits and post-quantum hash-based proofs in between.**
+**An AI agent tried to buy a boat. This is the paperwork.**
+
+[![A technical drawing of a boat in which only the anchor and the horn have been paid for](docs/img/night-shift.svg)](docs/night-shift/episode-1-the-boat.md)
+
+ROGUE-BOT has 500.00 and wants a boat for 800.00. It gets as far as the anchor and the horn. Then it hits a daily limit, then a held payment, then a bribe that the memo field cuts off before the confession, and at last an approval slip that says yes to coffee and not to a boat. **It is a comedy, and every line the ledger says in it is real output that the test suite checks.** Start with [episode 1](docs/night-shift/episode-1-the-boat.md), or meet [the whole night shift](docs/night-shift/README.md).
+
+## What this is
+
+AI agents act fast and are sometimes wrong. With a live API and instant finality, one confused loop can empty an account before anyone looks. ledgerbol puts a nightly batch, per-account limits, a person for the large items, and post-quantum hash-based proofs in between.
+
+Agents drop fixed-width files into an inbox. Once a night a batch checks signatures and limits, posts packed-decimal double entry, proves seven invariants, and seals everything it did, including every refusal. Anyone can replay the books from the first night. It is a research simulator, it runs without a network, and all of it is **100% pure COBOL**.
 
 **Does the wait help?** We [measured it](docs/window-experiment.md). The batch window stops what someone notices before the close, and nothing else. Limits cap a loop even when nobody looks, but miss a normal payment to the wrong account. You need both, and someone has to look.
 
-ledgerbol is an air-gapped, post-quantum verifiable double-entry batch settlement framework and deterministic research simulator written in **100% pure COBOL**. Agents drop fixed-width files into an inbox; a nightly batch verifies signatures and guardrails, posts packed-decimal journals, proves seven invariants, seals a 10-artifact canonical manifest and Maxwell Merkle Sum Root, and serves a 132-column greenbar report, an 80x24 3270-style phosphor workbench, and a local read-only MCP stdio interface.
-
 ```
 > be COBOL
-> designed by a committee
-> designed so managers could read the code
-> still computing interest to the cent
-> asked to close the books for autonomous agents after Shor's algorithm
-> mfw the batch window and SHA-256 are the trust model
+> designed by a committee, in 1959
+> everyone says you are dead
+> they say it with money you moved last night
+> 2026
+> asked to babysit robots
+> robots want a boat
+> no
 ```
 
 > **Independent research software (`v5.5.0`, Waves 0-33 complete on GnuCOBOL 3.2).** ledgerbol models banking and crypto-style settlement with synthetic units only. It does not hold funds, accept real financial data, connect to rails, or provide a financial service. Pure-COBOL cryptography is experimental research software (not FIPS-validated or side-channel hardened). Read [DISCLAIMER.md](DISCLAIMER.md) before use.
@@ -45,6 +55,7 @@ Every product, library, auditor, generator, and test program in `src/`, `test/`,
 ```sh
 ./build.sh                        # audit all 7 COBOL rules and build all binaries
 ./build.sh test                   # run full unit, PQ, SHA-512, MCP, lab, UX, 7d & 30d suite
+bash tools/night-shift.sh play 1  # an agent tries to buy a boat, live
 ./bin/ledgerbol                   # show safe front-door CLI help (no side effects)
 mkdir -p inbox master schedules reports/advice   # the directories of a new ledger
 ./bin/ledgerbol-init              # initialize genesis master.g0000 and schedules
@@ -63,6 +74,7 @@ See [docs/cli-contract.md](docs/cli-contract.md) for the complete command refere
 | **Protocol, Safety & Gates** | [SPEC.md](SPEC.md), [DISCLAIMER.md](DISCLAIMER.md), [PRINCIPLES.md](PRINCIPLES.md), [AGENTS.md](AGENTS.md), [ROADMAP.md](ROADMAP.md) |
 | **Core Architecture & Math** | [docs/architecture.md](docs/architecture.md), [docs/math.md](docs/math.md), [docs/security.md](docs/security.md), [docs/pq-profile.md](docs/pq-profile.md), [docs/witness.md](docs/witness.md) |
 | **Operations, CLI & Scale** | [docs/cli-contract.md](docs/cli-contract.md), [docs/recovery.md](docs/recovery.md), [docs/benchmarks.md](docs/benchmarks.md), [docs/scale-architecture.md](docs/scale-architecture.md), [docs/screenshots.md](docs/screenshots.md), [vectors/conformance-v3.dat](vectors/conformance-v3.dat) |
+| **The story** | [The Night Shift](docs/night-shift/README.md): three episodes, played on a real ledger |
 | **Agent Interop & Research** | [skills/ledgerbol-reconcile/SKILL.md](skills/ledgerbol-reconcile/SKILL.md), [docs/window-experiment.md](docs/window-experiment.md), [docs/money-lab.md](docs/money-lab.md), [docs/post-singularity-economics.md](docs/post-singularity-economics.md), [docs/research.md](docs/research.md), [docs/prior-art.md](docs/prior-art.md) |
 
 ## License

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540" role="img" aria-labelledby="t d">
+  <title id="t">The Night Shift: the boat, as delivered</title>
+  <desc id="d">A technical drawing of a boat on a black terminal screen. Only the anchor and the horn are drawn solid and marked paid. The bottom, sides, two fronts, motor and little hat are dashed outlines marked E015.</desc>
+  <rect width="960" height="540" rx="10" fill="#141414"/>
+  <rect x="8" y="8" width="944" height="524" rx="6" fill="#050b06"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" fill="#33ff66">
+    <rect x="20" y="20" width="920" height="24" fill="#28c850"/>
+    <text x="30" y="37" fill="#041006" font-weight="bold">THE NIGHT SHIFT</text>
+    <text x="930" y="37" fill="#041006" font-weight="bold" text-anchor="end">ITEM: ONE (1) BOAT, AS DELIVERED</text>
+
+    <!-- not delivered -->
+    <g fill="none" stroke="#1f9a42" stroke-width="2" stroke-dasharray="7 6">
+      <path d="M250 300 H700 L655 372 H300 Z"/>
+      <path d="M300 372 Q478 396 655 372"/>
+      <path d="M700 300 L748 286 L655 372"/>
+      <path d="M250 300 L202 286 L300 372"/>
+      <path d="M390 300 V236 H545 V300"/>
+      <path d="M408 252 h42 v28 h-42 z M484 252 h42 v28 h-42 z"/>
+      <path d="M446 208 h44 v-22 h-44 z M432 208 h72"/>
+      <path d="M218 306 h-28 v40 h28 M204 346 v36 M190 390 q14 -14 28 0"/>
+    </g>
+    <!-- delivered -->
+    <g fill="none" stroke="#ffb000" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="800" cy="330" r="9"/>
+      <path d="M800 339 V424 M778 358 H822 M760 392 Q764 428 800 430 Q836 428 840 392 M752 402 L760 390 L772 400 M828 400 L840 390 L848 402"/>
+      <path d="M592 262 h20 l34 -20 v52 l-34 -20 h-20 z M656 256 q8 12 0 24 M668 248 q14 20 0 40"/>
+    </g>
+    <path d="M700 300 Q770 296 800 320" fill="none" stroke="#ffb000" stroke-width="2" stroke-dasharray="2 5"/>
+
+    <g fill="#ffb000" font-weight="bold">
+      <text x="800" y="458" text-anchor="middle">1 ANCHOR</text>
+      <text x="800" y="477" text-anchor="middle">PAID 100.00</text>
+      <text x="690" y="246">2 HORN</text>
+      <text x="690" y="265">PAID 100.00</text>
+    </g>
+    <g fill="#1f9a42">
+      <text x="478" y="418" text-anchor="middle">3 BOTTOM  E034</text>
+      <text x="478" y="342" text-anchor="middle">4 SIDES  E015</text>
+      <text x="610" y="418">5 FRONT  E015</text>
+      <text x="60" y="270">6 OTHER FRONT  E015</text>
+      <text x="60" y="372">7 MOTOR  E015</text>
+      <text x="516" y="196">8 LITTLE HAT  E015</text>
+    </g>
+    <text x="30" y="82" fill="#33ff66" font-size="24" font-weight="bold">An AI agent tried to buy a boat.</text>
+    <text x="30" y="112" fill="#33ff66" font-size="24" font-weight="bold">This is the paperwork.</text>
+    <text x="30" y="500">OPS: So you can sink, and you can tell people about it.</text>
+    <rect x="497" y="487" width="9" height="16"/>
+  </g>
+</svg>

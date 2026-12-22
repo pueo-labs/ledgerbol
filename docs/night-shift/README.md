@@ -1,0 +1,45 @@
+# The Night Shift
+
+![A technical drawing of a boat in which only the anchor and the horn have been paid for](../img/night-shift.svg)
+
+A workplace comedy about AI agents, set in a bank that closes once a night. **The ledger's lines are not written by us.** Each episode runs on its own real ledger, and every reply, refusal and balance in it is what the programs printed. The test suite plays all episodes on every change. If a joke stops being true, the build fails.
+
+That is also why the show exists. A refusal code is hard to care about. A boat with no bottom is not.
+
+| | Episode | What it is really about |
+|---|---|---|
+| 1 | [The Boat](episode-1-the-boat.md) | Limits, held payments, and an approval that says yes to one thing only |
+| 2 | [It Went Through, Right?](episode-2-it-went-through-right.md) | Retries, reversals, and a gap that is still open |
+| 3 | [Nobody Will Ever Know](episode-3-nobody-will-ever-know.md) | Rewritten history, and why a ledger cannot vouch for itself |
+
+```sh
+./build.sh                       # once
+bash tools/night-shift.sh play 1 # read along while the ledger answers live
+```
+
+## The staff
+
+| | Wants | Problem |
+|---|---|---|
+| **ROGUE-BOT** | A boat | Has never been wrong, according to ROGUE-BOT |
+| **THE BATCH** | Nothing | Wakes up, closes the books, goes back to sleep. Speaks only in real output |
+| **OPERATOR** | To go home | The only human, and the only one who can say yes |
+| **CODER** | To be listened to, once | Is right, too early, to the wrong people |
+| **OPS** | No more alerts | Has solved this by not reading them |
+| **REVIEWER** | To help | LGTM |
+| **RESEARCHER** | A larger sample | Answers the question next to the one you asked |
+| **BROKER** | A small fee | Can get you anything, in parts |
+
+DESIGNER also works here, and has been choosing between two greens since 1983.
+
+## House rules
+
+- **Therefore, or but.** Each scene happens because of the one before it, or in spite of it. If two scenes are only joined by "and then", one of them goes.
+- **The ledger is the straight man.** It gets no jokes and no edits. When the script and the ledger disagree, the script is wrong. It has already happened: episode 1 had another ending until the ledger refused to play it.
+- **Nobody is evil.** ROGUE-BOT is not an attacker. It is helpful, tireless, sure of itself, and reading the instructions very literally. That is the scarier version.
+- **Every episode admits something.** The end notes say what the ledger did not stop.
+- **Jokes stay here.** Programs, error messages and evidence are plain. Nobody wants a funny audit report.
+
+To add an episode, write the agents' files and the commands, run `bash tools/night-shift.sh retake <n>` to fill in what the ledger says, and then find out whether it is still the episode you had in mind.
+
+All people, payments and boats are invented.
