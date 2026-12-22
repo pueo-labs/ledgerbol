@@ -285,6 +285,11 @@ COPY "sched-rec.cpy".
 01  WS-DRY-RUN                PIC X(1) VALUE "N".
 01  WS-LOCK-STAT              PIC XX VALUE SPACES.
 01  WS-LOCK-HELD              PIC 9 VALUE 0.
+01  WS-MUTEX                  PIC 9 VALUE 0.
+01  WS-MUTEX-OP               PIC X(1) VALUE "T".
+01  WS-END-RC                 PIC S9(4) COMP-5 VALUE 0.
+01  WS-OPEN-OK                PIC 9 VALUE 0.
+01  WS-OPEN-WHY               PIC X(64) VALUE SPACES.
 01  WS-SORT-WRK-PATH          PIC X(256) VALUE "master/sort.wrk".
 01  WS-OLD-REPLAY-PATH        PIC X(256) VALUE SPACES.
 01  WS-NEW-REPLAY-PATH        PIC X(256) VALUE SPACES.
@@ -793,14 +798,14 @@ MAIN-PARA.
     IF WS-ABORT-FLAG = 1
         PERFORM RELEASE-LOCK-ABORT
         MOVE 2 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
 
     PERFORM LOAD-OPENING-MASTER
     IF WS-ABORT-FLAG = 1
         PERFORM RELEASE-LOCK-ABORT
         MOVE 2 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     PERFORM BUILD-AGENT-LIST
     PERFORM LOAD-HOLDS-AND-PENDING
@@ -811,7 +816,7 @@ MAIN-PARA.
     IF WS-ABORT-FLAG = 1
         PERFORM RELEASE-LOCK-ABORT
         MOVE 2 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     PERFORM BUILD-OUTPUT-PATHS
     MOVE FUNCTION CURRENT-DATE TO WS-T-LOAD
@@ -826,7 +831,7 @@ MAIN-PARA.
             UPON SYSERR
         PERFORM RELEASE-LOCK-ABORT
         MOVE 2 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
 
     PERFORM PROCESS-ALL-AGENT-INBOXES
@@ -847,7 +852,7 @@ MAIN-PARA.
             UPON SYSERR
         PERFORM RELEASE-LOCK-ABORT
         MOVE 2 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
 
     PERFORM SORT-AND-MERGE-MASTER
@@ -881,7 +886,7 @@ MAIN-PARA.
         DISPLAY "  INV-7 ZERO    =" WS-INV-ZERO-OK
         PERFORM RELEASE-LOCK-ABORT
         MOVE 1 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
 
     PERFORM COMPUTE-SEALS-AND-COMMIT
@@ -889,7 +894,7 @@ MAIN-PARA.
         DISPLAY "BATCH FATAL: Commit/seal I/O error; run ledgerbol-recover before retry"
             UPON SYSERR
         MOVE 4 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     MOVE FUNCTION CURRENT-DATE TO WS-T-COMMIT
     PERFORM READ-PEAK-MEMORY
@@ -906,7 +911,16 @@ MAIN-PARA.
             " Legs=" WS-JRN-SEQ
     DISPLAY "  Chain Seal: " WS-NEW-CHAIN-HASH
     MOVE 0 TO RETURN-CODE
-    STOP RUN.
+    PERFORM END-RUN.
+
+*> RETURN-CODE would be lost in the CALL
+END-RUN.
+    MOVE RETURN-CODE TO WS-END-RC
+    MOVE "R" TO WS-MUTEX-OP
+    CALL "WRITER-MUTEX" USING WS-MUTEX-OP WS-MUTEX
+    MOVE WS-END-RC TO RETURN-CODE
+    STOP RUN
+    .
 
 PARSE-COMMAND-LINE.
     ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
@@ -924,7 +938,7 @@ PARSE-COMMAND-LINE.
                     DISPLAY "BATCH USAGE ERROR: --out-dir requires a directory path"
                         UPON SYSERR
                     MOVE 2 TO RETURN-CODE
-                    STOP RUN
+                    PERFORM END-RUN
                 END-IF
                 MOVE FUNCTION TRIM(WS-ARG-VAL) TO WS-OUT-DIR
                 MOVE 0 TO WS-EXPECT-OUTDIR
@@ -933,7 +947,7 @@ PARSE-COMMAND-LINE.
                     DISPLAY "BATCH USAGE ERROR: Duplicate --out-dir option"
                         UPON SYSERR
                     MOVE 2 TO RETURN-CODE
-                    STOP RUN
+                    PERFORM END-RUN
                 END-IF
                 MOVE 1 TO WS-EXPECT-OUTDIR
             WHEN WS-ARG-UP = "DRY-RUN"
@@ -941,7 +955,7 @@ PARSE-COMMAND-LINE.
                     DISPLAY "BATCH USAGE ERROR: Duplicate DRY-RUN argument"
                         UPON SYSERR
                     MOVE 2 TO RETURN-CODE
-                    STOP RUN
+                    PERFORM END-RUN
                 END-IF
                 MOVE 1 TO WS-DRY-SEEN
                 MOVE "Y" TO WS-DRY-RUN
@@ -951,14 +965,14 @@ PARSE-COMMAND-LINE.
                     DISPLAY "BATCH USAGE ERROR: Duplicate business date argument"
                         UPON SYSERR
                     MOVE 2 TO RETURN-CODE
-                    STOP RUN
+                    PERFORM END-RUN
                 END-IF
                 MOVE WS-ARG-VAL(1:8) TO WS-BUS-DATE
                 IF FUNCTION TEST-DATE-YYYYMMDD(WS-BUS-DATE) NOT = 0
                     DISPLAY "BATCH USAGE ERROR: Invalid calendar date " WS-BUS-DATE
                         UPON SYSERR
                     MOVE 2 TO RETURN-CODE
-                    STOP RUN
+                    PERFORM END-RUN
                 END-IF
                 MOVE 1 TO WS-DATE-SEEN
             WHEN OTHER
@@ -968,7 +982,7 @@ PARSE-COMMAND-LINE.
                 DISPLAY "USAGE: ledgerbol-batch [YYYYMMDD] [DRY-RUN [--out-dir <dir>]]"
                     UPON SYSERR
                 MOVE 2 TO RETURN-CODE
-                STOP RUN
+                PERFORM END-RUN
         END-EVALUATE
     END-PERFORM
 
@@ -976,13 +990,13 @@ PARSE-COMMAND-LINE.
         DISPLAY "BATCH USAGE ERROR: Missing value after --out-dir"
             UPON SYSERR
         MOVE 2 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     IF WS-OUT-DIR NOT = SPACES AND WS-DRY-RUN NOT = "Y"
         DISPLAY "BATCH USAGE ERROR: --out-dir is only permitted with DRY-RUN"
             UPON SYSERR
         MOVE 2 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     .
 
@@ -1012,13 +1026,24 @@ ACQUIRE-WRITER-LOCK.
     IF WS-DRY-RUN = "Y"
         EXIT PARAGRAPH
     END-IF
+    CALL "WRITER-MUTEX" USING WS-MUTEX-OP WS-MUTEX
+    IF WS-MUTEX = 1
+        DISPLAY "BATCH REFUSED: another program is writing to this ledger" UPON SYSERR
+        MOVE 3 TO RETURN-CODE
+        PERFORM END-RUN
+    END-IF
+    IF WS-MUTEX = 2
+        DISPLAY "BATCH FATAL: Cannot create master/writer.lock" UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        PERFORM END-RUN
+    END-IF
     MOVE "Q" TO WS-COMMIT-OP
     CALL "COMMIT-CONTROL" USING WS-COMMIT-OP WS-COMMIT-REC WS-COMMIT-ERR
     IF WS-COMMIT-ERR NOT = 0
         DISPLAY "BATCH REFUSED: an interrupted commit was never finished; use ledgerbol-recover"
             UPON SYSERR
         MOVE 3 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     OPEN INPUT LOCK-FILE
     IF WS-LOCK-STAT = "00"
@@ -1035,7 +1060,7 @@ ACQUIRE-WRITER-LOCK.
             DISPLAY "  If no close is running, use ledgerbol-recover to find and restore the standing generation"
                 UPON SYSERR
             MOVE 3 TO RETURN-CODE
-            STOP RUN
+            PERFORM END-RUN
         END-IF
     END-IF
     *> The lock names the generation this close started from, so recovery can
@@ -1054,7 +1079,7 @@ ACQUIRE-WRITER-LOCK.
         DISPLAY "BATCH FATAL: Cannot create master/batch.lock (status=" WS-LOCK-STAT ")"
             UPON SYSERR
         MOVE 4 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     MOVE SPACES TO FD-LOCK-REC
     STRING "LOCKED|START=" WS-T-START(1:16) "|WRITER=LEDGERBOL-BATCH|OPEN="
@@ -1072,7 +1097,7 @@ ACQUIRE-WRITER-LOCK.
     IF WS-OUT-ERR NOT = 0
         DISPLAY "FATAL: Cannot write master/batch.lock (disk full?)" UPON SYSERR
         MOVE 4 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     MOVE 1 TO WS-LOCK-HELD
     *> A leftover control.next must never describe an earlier commit
@@ -1082,7 +1107,7 @@ ACQUIRE-WRITER-LOCK.
         DISPLAY "BATCH FATAL: Cannot remove master/control.next" UPON SYSERR
         PERFORM RELEASE-LOCK-ABORT
         MOVE 4 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     .
 
@@ -1185,6 +1210,13 @@ LOAD-CONTROL-AND-VERIFY-OPENING.
         DISPLAY "  Actual  : " WS-CHECK-MAST-HASH
         MOVE 1 TO WS-ABORT-FLAG
         EXIT PARAGRAPH
+    END-IF
+    CALL "OPEN-CHECK" USING CTRL-REC WS-OPEN-OK WS-OPEN-WHY
+    IF WS-OPEN-OK = 0
+        MOVE "N" TO WS-INV-HASH-OK
+        DISPLAY "BATCH FATAL [INV-6]: g" WS-PREV-GEN-STR " does not match its manifest ("
+                FUNCTION TRIM(WS-OPEN-WHY) "). Nothing was closed" UPON SYSERR
+        MOVE 1 TO WS-ABORT-FLAG
     END-IF
     .
 
@@ -2154,6 +2186,20 @@ HANDLE-XFR.
                 EXIT PERFORM
             END-IF
         END-PERFORM
+        *> One agent must not fill the register that all agents share
+        MOVE 0 TO WS-OWN-OPEN
+        PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-PEND-CNT
+            IF WP-STATUS(WS-J) = "P" AND WP-AGENT-ID(WS-J) = WS-CUR-AGENT ADD 1 TO WS-OWN-OPEN END-IF
+        END-PERFORM
+        IF WS-OWN-OPEN >= WS-SHARE
+            ADD 1 TO WS-RECS-REJECTED
+            MOVE "E021" TO WS-REJ-CODE-W
+            MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+            MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+            MOVE "This agent already has 64 items waiting for approval" TO WS-REJ-DTL-W
+            PERFORM RECORD-REJECT
+            EXIT PARAGRAPH
+        END-IF
         IF WS-CMP-DUP = 0 AND WS-PEND-CNT >= 256
             PERFORM DROP-OLDEST-CLOSED-PENDING
         END-IF
@@ -2420,6 +2466,15 @@ HANDLE-HLD.
         EXIT PARAGRAPH
     END-IF
     PERFORM COUNT-OPEN-HOLDS
+    IF WS-CUR-AGENT NOT = "OPERATOR" AND WS-OWN-OPEN >= WS-SHARE
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E021" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "This agent already has 64 open holds" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
     IF WS-OPEN-NOW >= 256
         ADD 1 TO WS-RECS-REJECTED
         MOVE "E021" TO WS-REJ-CODE-W
@@ -2590,10 +2645,11 @@ HANDLE-HLD.
     .
 
 COUNT-OPEN-HOLDS.
-    MOVE 0 TO WS-OPEN-NOW
+    MOVE 0 TO WS-OPEN-NOW WS-OWN-OPEN
     PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-HOLD-CNT
         IF WH-STATUS(WS-J) = "O"
             ADD 1 TO WS-OPEN-NOW
+            IF WH-AGENT-ID(WS-J) = WS-CUR-AGENT ADD 1 TO WS-OWN-OPEN END-IF
         END-IF
     END-PERFORM
     .

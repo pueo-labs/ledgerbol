@@ -319,6 +319,13 @@ GENERATE-FIVE-AGENT-RING.
             STRING "BN-" WR-PFX(WS-RING-IDX) "-" WS-I5
                 DELIMITED BY SIZE INTO DTL-TXN-REF
             END-STRING
+            *> A new night is new payments, so it needs new references (E035)
+            IF WS-PROFILE = "CHAIN"
+                MOVE WS-I TO WS-I4
+                STRING WR-PFX(WS-RING-IDX) WS-SEQ(3:4) "-" WS-I4
+                    DELIMITED BY SIZE INTO DTL-TXN-REF
+                END-STRING
+            END-IF
             MOVE "XFR"                    TO DTL-TXN-CODE
             MOVE WR-DR-ACCT(WS-RING-IDX)  TO DTL-DR-ACCT
             MOVE WS-CR-ACCT               TO DTL-CR-ACCT

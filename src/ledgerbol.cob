@@ -815,6 +815,8 @@ DO-EXPLAIN.
             DISPLAY "E033: Entry cannot be reversed: not in the previous generation, an escrow entry, or over 64 legs."
         WHEN "E034"
             DISPLAY "E034: Approval digest missing or for other details. Look at the item again (ledgerbol pending)."
+        WHEN "E035"
+            DISPLAY "E035: This agent already used the reference for a payment (last 30 closes) or it waits for approval. Look it up before sending again."
         WHEN "E040"
             DISPLAY "E040: Missing or invalid post-quantum signature, unknown algorithm or leaf-index mismatch."
         WHEN "E041"

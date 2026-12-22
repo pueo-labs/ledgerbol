@@ -197,6 +197,11 @@ COPY "hold-rec.cpy".
 01  WS-NEW-MANIF-PATH         PIC X(64) VALUE SPACES.
 01  WS-LOCK-STAT              PIC XX VALUE SPACES.
 01  WS-LOCK-OPEN              PIC X(4) VALUE SPACES.
+01  WS-MUTEX                  PIC 9 VALUE 0.
+01  WS-MUTEX-OP               PIC X(1) VALUE "T".
+01  WS-END-RC                 PIC S9(4) COMP-5 VALUE 0.
+01  WS-OPEN-OK                PIC 9 VALUE 0.
+01  WS-OPEN-WHY               PIC X(64) VALUE SPACES.
 01  WS-COMMIT-OP              PIC X(1) VALUE SPACES.
 01  WS-COMMIT-REC             PIC X(160) VALUE SPACES.
 01  WS-COMMIT-ERR             PIC 9 VALUE 0.
@@ -299,7 +304,7 @@ MAIN-PARA.
         DISPLAY "CLOSE USAGE ERROR: Too many arguments (expected optional YYYYMMDD)"
             UPON SYSERR
         MOVE 2 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     IF WS-ARGC = 1
         ACCEPT WS-ARG-VAL FROM ARGUMENT-VALUE
@@ -308,25 +313,36 @@ MAIN-PARA.
             DISPLAY "CLOSE USAGE ERROR: Invalid date argument: " FUNCTION TRIM(WS-ARG-VAL)
                 UPON SYSERR
             MOVE 2 TO RETURN-CODE
-            STOP RUN
+            PERFORM END-RUN
         END-IF
         MOVE WS-ARG-VAL(1:8) TO WS-BUS-DATE
         IF FUNCTION TEST-DATE-YYYYMMDD(WS-BUS-DATE) NOT = 0
             DISPLAY "CLOSE USAGE ERROR: Invalid calendar date: " WS-BUS-DATE
                 UPON SYSERR
             MOVE 2 TO RETURN-CODE
-            STOP RUN
+            PERFORM END-RUN
         END-IF
     END-IF
 
     *> Acquire single-writer lock
+    CALL "WRITER-MUTEX" USING WS-MUTEX-OP WS-MUTEX
+    IF WS-MUTEX = 1
+        DISPLAY "CLOSE REFUSED: another program is writing to this ledger" UPON SYSERR
+        MOVE 3 TO RETURN-CODE
+        PERFORM END-RUN
+    END-IF
+    IF WS-MUTEX = 2
+        DISPLAY "CLOSE FATAL: Cannot create master/writer.lock" UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        PERFORM END-RUN
+    END-IF
     MOVE "Q" TO WS-COMMIT-OP
     CALL "COMMIT-CONTROL" USING WS-COMMIT-OP WS-COMMIT-REC WS-COMMIT-ERR
     IF WS-COMMIT-ERR NOT = 0
         DISPLAY "CLOSE REFUSED: an interrupted commit was never finished; use ledgerbol-recover"
             UPON SYSERR
         MOVE 3 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     OPEN INPUT LOCK-FILE
     IF WS-LOCK-STAT = "00"
@@ -339,7 +355,7 @@ MAIN-PARA.
             DISPLAY "  If no close is running, use ledgerbol-recover to find and restore the standing generation"
                 UPON SYSERR
             MOVE 3 TO RETURN-CODE
-            STOP RUN
+            PERFORM END-RUN
         END-IF
     END-IF
     *> The lock names the generation this close started from, so recovery can
@@ -357,7 +373,7 @@ MAIN-PARA.
     IF WS-LOCK-STAT NOT = "00"
         DISPLAY "CLOSE FATAL: Cannot create master/batch.lock" UPON SYSERR
         MOVE 4 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     MOVE SPACES TO FD-LOCK-REC
     STRING "LOCKED|WRITER=LEDGERBOL-CLOSE|OPEN=" WS-LOCK-OPEN
@@ -374,7 +390,7 @@ MAIN-PARA.
     IF WS-OUT-ERR NOT = 0
         DISPLAY "FATAL: Cannot write master/batch.lock (disk full?)" UPON SYSERR
         MOVE 4 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     *> A leftover control.next must never describe an earlier commit
     MOVE "E" TO WS-COMMIT-OP
@@ -383,7 +399,7 @@ MAIN-PARA.
         DISPLAY "CLOSE FATAL: Cannot remove master/control.next" UPON SYSERR
         PERFORM RELEASE-LOCK-ABORT
         MOVE 4 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
 
     OPEN INPUT CTRL-FILE
@@ -391,7 +407,7 @@ MAIN-PARA.
         DISPLAY "CLOSE FATAL: Cannot open master/control.dat"
         PERFORM RELEASE-LOCK-ABORT
         MOVE 1 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     READ CTRL-FILE
         AT END
@@ -399,7 +415,7 @@ MAIN-PARA.
             CLOSE CTRL-FILE
             PERFORM RELEASE-LOCK-ABORT
             MOVE 1 TO RETURN-CODE
-            STOP RUN
+            PERFORM END-RUN
     END-READ
     CLOSE CTRL-FILE
 
@@ -411,14 +427,14 @@ MAIN-PARA.
         DISPLAY "CLOSE FATAL: Another close committed while this one started" UPON SYSERR
         PERFORM RELEASE-LOCK-ABORT
         MOVE 1 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     IF WS-BUS-DATE < CTRL-BUS-DATE
         DISPLAY "CLOSE REFUSED: business date " WS-BUS-DATE
                 " is before the committed date " CTRL-BUS-DATE UPON SYSERR
         PERFORM RELEASE-LOCK-ABORT
         MOVE 2 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     MOVE CTRL-MASTER-HASH TO WS-PREV-MAST-HASH
     MOVE CTRL-CHAIN-HASH  TO WS-PREV-CHAIN-HASH
@@ -428,7 +444,7 @@ MAIN-PARA.
         DISPLAY "CLOSE FATAL: Generation ceiling g9999 reached" UPON SYSERR
         PERFORM RELEASE-LOCK-ABORT
         MOVE 2 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     COMPUTE WS-NEXT-GEN = WS-PREV-GEN + 1
     MOVE WS-NEXT-GEN TO WS-NEXT-STR
@@ -465,7 +481,16 @@ MAIN-PARA.
         DISPLAY "CLOSE FATAL [INV-6]: Opening master SHA-256 mismatch!"
         PERFORM RELEASE-LOCK-ABORT
         MOVE 2 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
+    END-IF
+
+    CALL "OPEN-CHECK" USING CTRL-REC WS-OPEN-OK WS-OPEN-WHY
+    IF WS-OPEN-OK = 0
+        DISPLAY "CLOSE FATAL [INV-6]: g" WS-PREV-STR " does not match its manifest ("
+                FUNCTION TRIM(WS-OPEN-WHY) "). Nothing was closed" UPON SYSERR
+        PERFORM RELEASE-LOCK-ABORT
+        MOVE 2 TO RETURN-CODE
+        PERFORM END-RUN
     END-IF
 
     PERFORM GENERATE-CLOSING-JOURNAL
@@ -476,7 +501,7 @@ MAIN-PARA.
         DISPLAY "CLOSE FATAL: Post-closing invariant failure! TB=" WS-MNY-TB
         PERFORM RELEASE-LOCK-ABORT
         MOVE 1 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
 
     PERFORM SEAL-AND-COMMIT
@@ -491,7 +516,16 @@ MAIN-PARA.
             " legs=" WS-JRN-SEQ
     DISPLAY "  Chain Seal: " WS-NEW-CHAIN-HASH
     MOVE 0 TO RETURN-CODE
-    STOP RUN.
+    PERFORM END-RUN.
+
+*> RETURN-CODE would be lost in the CALL
+END-RUN.
+    MOVE RETURN-CODE TO WS-END-RC
+    MOVE "R" TO WS-MUTEX-OP
+    CALL "WRITER-MUTEX" USING WS-MUTEX-OP WS-MUTEX
+    MOVE WS-END-RC TO RETURN-CODE
+    STOP RUN
+    .
 
 GENERATE-CLOSING-JOURNAL.
     OPEN INPUT OLD-MAST-FILE
@@ -1096,7 +1130,7 @@ SEAL-AND-COMMIT.
         DISPLAY "CLOSE FATAL: Commit I/O error; run ledgerbol-recover before retry"
             UPON SYSERR
         MOVE 4 TO RETURN-CODE
-        STOP RUN
+        PERFORM END-RUN
     END-IF
     MOVE "E" TO WS-COMMIT-OP
     CALL "COMMIT-CONTROL" USING WS-COMMIT-OP WS-COMMIT-REC WS-COMMIT-ERR
@@ -1299,5 +1333,5 @@ ABORT-SEAL-FAIL.
         UPON SYSERR
     PERFORM RELEASE-LOCK-ABORT
     MOVE 4 TO RETURN-CODE
-    STOP RUN
+    PERFORM END-RUN
     .

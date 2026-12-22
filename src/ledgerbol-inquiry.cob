@@ -989,7 +989,7 @@ RENDER-HELP.
     MOVE "    E014-E016 : Single-txn cap, daily velocity cap, or insufficient funds" TO WS-LINE(11)
     MOVE "    E018      : Multi-leg CMP/SPL entry unbalanced or violates limits" TO WS-LINE(12)
     MOVE "    E020-E022 : Escrow hold missing, duplicate, or unauthorized" TO WS-LINE(13)
-    MOVE "    E030-E034 : HITL/Operator error, close (E032), REV, approval digest (E034)" TO WS-LINE(14)
+    MOVE "    E030-E035 : HITL/Operator, close (E032), approval digest (E034), used ref (E035)" TO WS-LINE(14)
     MOVE "    H001      : Routed to HITL pending approval suspense queue" TO WS-LINE(15)
     MOVE "    E040-E043 : PQ signature, M-of-N quorum, HTLC preimage, or ROT error" TO WS-LINE(16)
     MOVE "  PLAY MONEY ONLY - NOT FINANCIAL, ACCOUNTING, OR LEGAL ADVICE." TO WS-LINE(17)
