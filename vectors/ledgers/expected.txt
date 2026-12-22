@@ -23,8 +23,11 @@ journal-unbalanced          |FAIL|4 |Journal legs do not sum to 0.00
 journal-row-from-elsewhere  |FAIL|4 |Journal row that is damaged or from another generation
 journal-row-other-date      |FAIL|4 |Journal row that is damaged or from another generation
 journal-not-in-order        |FAIL|4 |[g0002]: Journal rows not in order
+journal-cut-last-line       |FAIL|4 |master/journal.g0002 is not lines
 master-not-in-order         |FAIL|5 |[g0004]: Master record that is damaged or not in order
 balance-bad-sign            |FAIL|5 |[g0004]: Master record that is damaged or not in order
+master-extra-bytes          |FAIL|5 |[g0004]: Master is not whole records
+escrow-account-twice        |FAIL|5 |[g0004]: Master record that is damaged or not in order
 balance-negative-zero       |FAIL|5 |[g0004]: Master record that is damaged or not in order
 balance-moved               |FAIL|5 |Roll-forward mismatch acct 20000002
 account-removed             |FAIL|5 |[g0004]: 
@@ -45,6 +48,7 @@ merkle-count-wrong          |FAIL|8 |[g0002]: Merkle record is not in the fixed 
 merkle-second-line          |FAIL|8 |[g0002]: Merkle record is not in the fixed form
 manifest-other-order        |FAIL|8 |[g0002]: Manifest is not in the fixed form
 manifest-carriage-return    |FAIL|8 |[g0002]: Manifest 
+evidence-missing-placeholder|FAIL|8 |[g0002]: Cannot read master/rejects.g0002
 tip-master-other            |FAIL|9 |Tip master hash != control.dat
 tip-set-back                |FAIL|9 |VERIFY FAIL
 tip-count-wrong             |FAIL|9 |ACCOUNT_COUNT_MISMATCH

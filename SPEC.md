@@ -176,8 +176,8 @@ A verifier reads only the files in `master/` and answers `PASS` or `FAIL`. It MU
 
 - **Digests** are SHA-256 over the raw bytes of a file, written as 64 lowercase hexadecimal digits.
 - **`g`** is the number of a generation. In file names, lines and hashed text it always has 4 digits.
-- **`master.gNNNN`** has records of 115 bytes without separators. A file size that is not a multiple of 115 breaks rule 2 or 5. `S9(13)V99 COMP-3` is 8 bytes: 15 decimal digits in 15 half bytes, most significant first, then a sign half byte. `C` and `F` are positive, `D` is negative, anything else is a failure. The value counts cents. Zero with the sign `D` is a failure.
-- **All other files** are lines that end with one line feed. Spaces at the end of a line are not written, so a short line stands for one filled with spaces. Column numbers begin at 1. In `journal` and `holds` a line of spaces only is a failure.
+- **`master.gNNNN`** has records of 115 bytes without separators. A file size that is not a multiple of 115, or zero, breaks rule 2 or 5. `S9(13)V99 COMP-3` is 8 bytes: 15 decimal digits in 15 half bytes, most significant first, then a sign half byte. `C` and `F` are positive, `D` is negative, anything else is a failure. The value counts cents. Zero with the sign `D` is a failure.
+- **All other files** are lines that end with one line feed. Spaces at the end of a line are not written, so a short line stands for one filled with spaces. Column numbers begin at 1. `journal` and `holds` have no carriage return, no zero byte and no line of spaces only, and an empty file is allowed.
 - **Signed amounts in text** are 16 characters: `+` or `-` and 15 digits of cents.
 - **Files with one form only.** `summary.g`, `merkle.g` and `manifest.g` must be, byte for byte, the lines described here, without spaces at the end, carriage returns or further lines. The simplest check is to build the text from values the verifier has computed and to compare.
 

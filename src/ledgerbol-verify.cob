@@ -254,6 +254,16 @@ COPY "hold-rec.cpy".
 01  WS-TXT-PTR                PIC 9(6) COMP-5 VALUE 1.
 01  WS-TXT-HASH               PIC X(64) VALUE SPACES.
 01  WS-TXT-SAME               PIC 9 VALUE 0.
+01  WS-BLK-OP                 PIC X(1) VALUE "O".
+01  WS-BLK-PATH               PIC X(512) VALUE SPACES.
+01  WS-BLK-BUF                PIC X(4096) VALUE SPACES.
+01  WS-BLK-LEN                PIC 9(6) COMP-5 VALUE 0.
+01  WS-BLK-ERR                PIC 9 VALUE 0.
+01  WS-FILE-BYTES             PIC 9(9) COMP-5 VALUE 0.
+01  WS-MAST-RECS              PIC 9(9) COMP-5 VALUE 0.
+01  WS-FILE-ODD               PIC 9(9) COMP-5 VALUE 0.
+01  WS-FILE-LAST              PIC X(1) VALUE SPACE.
+01  WS-NIBBLE                 PIC 9(4) COMP-5 VALUE 0.
 01  WS-MERK-DEPTH-D           PIC 9(2) VALUE 0.
 01  WS-MERK-COUNT-D           PIC 9(4) VALUE 0.
 
@@ -812,6 +822,8 @@ VERIFY-GENESIS.
     END-PERFORM
     CLOSE MAST-FILE
 
+    MOVE WS-ACCT-CNT TO WS-MAST-RECS
+    PERFORM CHECK-MASTER-SIZE
     IF WS-MNY-TRIAL-BAL NOT = 0
         DISPLAY "VERIFY FAIL [g0000]: Genesis trial balance nonzero"
         PERFORM COUNT-FAILURE
@@ -843,14 +855,54 @@ VERIFY-GENESIS.
 
 *> Digits, a value with one valid sign, strictly ascending accounts. Zero has one form.
 CHECK-MASTER-REC.
+    *> GnuCOBOL accepts more half bytes as a sign than C, D and F
+    COMPUTE WS-NIBBLE = FUNCTION MOD(FUNCTION ORD(MAST-REC(58:1)) - 1, 16)
     IF MAST-ACCT-ID IS NOT NUMERIC OR MAST-ACCT-ID <= WS-PREV-ACCT
-        OR MAST-BALANCE IS NOT NUMERIC
+        OR MAST-BALANCE IS NOT NUMERIC OR (WS-NIBBLE NOT = 12 AND WS-NIBBLE NOT = 13 AND WS-NIBBLE NOT = 15)
         OR (MAST-BALANCE = 0 AND MAST-REC(58:1) = X"0D")
         DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Master record that is damaged or not in order"
         MOVE 0 TO WS-GEN-OK
         PERFORM COUNT-FAILURE
     END-IF
     MOVE MAST-ACCT-ID TO WS-PREV-ACCT
+    .
+
+*> Bytes, carriage returns and zero bytes, and the last byte of WS-BLK-PATH. A record
+*> READ does not tell that the file ended in the middle, and a line READ hides bytes.
+SCAN-FILE.
+    MOVE 0 TO WS-FILE-BYTES WS-FILE-ODD
+    MOVE X"0A" TO WS-FILE-LAST
+    MOVE "O" TO WS-BLK-OP
+    CALL "FILE-BLOCK" USING WS-BLK-OP WS-BLK-PATH WS-BLK-BUF WS-BLK-LEN WS-BLK-ERR
+    MOVE "N" TO WS-BLK-OP
+    PERFORM UNTIL WS-BLK-ERR NOT = 0
+        CALL "FILE-BLOCK" USING WS-BLK-OP WS-BLK-PATH WS-BLK-BUF WS-BLK-LEN WS-BLK-ERR
+        IF WS-BLK-LEN = 0 OR WS-BLK-ERR NOT = 0 EXIT PERFORM END-IF
+        ADD WS-BLK-LEN TO WS-FILE-BYTES
+        INSPECT WS-BLK-BUF(1:WS-BLK-LEN) TALLYING WS-FILE-ODD FOR ALL X"0D" ALL X"00"
+        MOVE WS-BLK-BUF(WS-BLK-LEN:1) TO WS-FILE-LAST
+    END-PERFORM
+    .
+
+*> WS-MAST-RECS records were read from the master WS-MAST-PATH
+CHECK-MASTER-SIZE.
+    MOVE WS-MAST-PATH TO WS-BLK-PATH
+    PERFORM SCAN-FILE
+    IF WS-BLK-ERR NOT = 0 OR WS-FILE-BYTES = 0 OR WS-FILE-BYTES NOT = WS-MAST-RECS * 115
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Master is not whole records of 115 bytes"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+    END-IF
+    .
+
+CHECK-LINES.
+    PERFORM SCAN-FILE
+    IF WS-BLK-ERR NOT = 0 OR WS-FILE-ODD > 0 OR WS-FILE-LAST NOT = X"0A"
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: " FUNCTION TRIM(WS-BLK-PATH)
+                " is not lines that end with a line feed"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+    END-IF
     .
 
 *> Is the file WS-MF-PATH exactly the text in WS-TXT, WS-TXT-PTR - 1 bytes?
@@ -999,6 +1051,8 @@ VERIFY-GENERATION.
         END-IF
     END-PERFORM
     CLOSE JRN-FILE
+    MOVE WS-JRN-PATH TO WS-BLK-PATH
+    PERFORM CHECK-LINES
 
     IF WS-MNY-TXN-SUM NOT = 0
         DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Journal legs do not sum to 0.00"
@@ -1071,6 +1125,8 @@ VERIFY-GENERATION.
     END-PERFORM
     CLOSE MAST-FILE
 
+    MOVE WS-I TO WS-MAST-RECS
+    PERFORM CHECK-MASTER-SIZE
     IF WS-I NOT = WS-ACCT-CNT
         DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Master account count mismatch (read=" WS-I " expected=" WS-ACCT-CNT ")"
         MOVE 0 TO WS-GEN-OK
@@ -1112,6 +1168,8 @@ VERIFY-GENERATION.
             END-IF
         END-PERFORM
         CLOSE HOLD-FILE
+        MOVE WS-HOLD-PATH TO WS-BLK-PATH
+        PERFORM CHECK-LINES
     ELSE
         DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Cannot open holds"
         MOVE 0 TO WS-GEN-OK
@@ -1436,7 +1494,11 @@ CHECK-MF-FILE-HASH.
     MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-MF-PATH)) TO WS-SHA-LEN
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-ACT-HASH WS-SHA-ERR
     IF WS-SHA-ERR NOT = 0
+        *> A manifest could name any stand-in value, so a missing file always fails
         MOVE ALL "X" TO WS-MF-ACT-HASH
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Cannot read " FUNCTION TRIM(WS-MF-PATH)
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
     END-IF
     .
 

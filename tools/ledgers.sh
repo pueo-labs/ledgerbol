@@ -215,9 +215,14 @@ l = case("journal-row-other-date", "FAIL", "4", "Journal row that is damaged or 
 r = leg(l, 2, b"LUNCH", b"+"); l.edit("journal.g0002", r, r[:4] + b"20261202" + r[12:]); l.reseal(2)
 l = case("journal-not-in-order", "FAIL", "4", "[g0002]: Journal rows not in order")
 r = l.get("journal.g0002").split(b"\n"); r[1], r[2] = r[2], r[1]; l.put("journal.g0002", b"\n".join(r)); l.reseal(2)
+l = case("journal-cut-last-line", "FAIL", "4", "master/journal.g0002 is not lines"); l.put("journal.g0002", l.get("journal.g0002")[:-1]); l.reseal(2)
 # Rule 5
 order(case("master-not-in-order", "FAIL", "5", "[g0004]: Master record that is damaged or not in order"), 4)
 sign(case("balance-bad-sign", "FAIL", "5", "[g0004]: Master record that is damaged or not in order"), 4, False)
+l = case("master-extra-bytes", "FAIL", "5", "[g0004]: Master is not whole records"); l.put("master.g0004", l.get("master.g0004") + b"0" * 60); l.reseal(4)
+l = case("escrow-account-twice", "FAIL", "5", "[g0004]: Master record that is damaged or not in order")
+r = l.accounts(4); i = [x[:8] for x in r].index(b"29000000"); r.insert(i + 1, r[i][:50] + bytes(7) + b"\x0c" + r[i][58:]); l.put("master.g0004", b"".join(r)); l.reseal(4)
+c = l.get("control.dat"); l.put("control.dat", c[:140] + b"%06d" % len(r) + c[146:])
 sign(case("balance-negative-zero", "FAIL", "5", "[g0004]: Master record that is damaged or not in order"), 4, True)
 l = case("balance-moved", "FAIL", "5", "Roll-forward mismatch acct 20000002"); l.add(4, b"20000002", 500); l.add(4, b"20000003", -500); l.reseal(4)
 l = case("account-removed", "FAIL", "5", "[g0004]: ")
@@ -249,6 +254,10 @@ l = case("merkle-count-wrong", "FAIL", "8", "[g0002]: Merkle record is not in th
 l = case("merkle-second-line", "FAIL", "8", "[g0002]: Merkle record is not in the fixed form"); m = l.get("merkle.g0002"); rewrite(l, "merkle", m + m)
 l = case("manifest-other-order", "FAIL", "8", "[g0002]: Manifest is not in the fixed form"); m = l.get("manifest.g0002").split(b"\n"); m[5], m[6] = m[6], m[5]; rewrite(l, "manifest", b"\n".join(m), False)
 l = case("manifest-carriage-return", "FAIL", "8", "[g0002]: Manifest "); rewrite(l, "manifest", l.get("manifest.g0002").replace(b"\n", b"\r\n", 1), False)
+l = case("evidence-missing-placeholder", "FAIL", "8", "[g0002]: Cannot read master/rejects.g0002")
+m = l.get("manifest.g0002"); x = sha(l.get("rejects.g0002")).encode(); os.remove(l.path("rejects.g0002"))
+m = m.replace(b"REJECTS|" + x, b"REJECTS|" + b"X" * 64); f = [y.split(b"|") for y in m.split(b"\n")[:16]]
+seal = sha(b"|".join([b"MF-V1", f[1][1], f[2][1], f[3][1], f[4][1]] + [y[2] for y in f[5:15]] + [f[15][1]])).encode(); l.put("manifest.g0002", m[:-65] + seal + b"\n")
 # Rule 9
 l = case("tip-master-other", "FAIL", "9", "Tip master hash != control.dat"); c = l.get("control.dat"); l.put("control.dat", flip(c, 12) if c[12:13] not in b"9" else flip(c, 13))
 l = case("tip-set-back", "FAIL", "9", "VERIFY FAIL"); l.edit("control.dat", b"0004", b"0003")
