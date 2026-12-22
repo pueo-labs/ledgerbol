@@ -8,15 +8,20 @@ ledgerbol is built in disciplined, verifiable **waves**. Every wave ships workin
 
 ## What this is for
 
-ledgerbol is a deterministic, replayable gate between untrusted agent proposals and committed state, and it leaves evidence that others can check again. The next waves deepen that, not raw speed: test whether the gate helps, make a rewritten history visible to outsiders, and let independent code reach the same verdict.
+ledgerbol is a deterministic, replayable gate between untrusted agent proposals and committed state, and it leaves evidence that others can check again. The next waves deepen that, not raw speed: test whether the gate helps, make reused payments visible, and let independent code reach the same verdict.
 
 ## Next waves (planned)
 
 | Order | Wave | Exit gate |
 | --- | --- | --- |
-| 29 | Witnessed checkpoints ([#16](https://github.com/pueo-labs/ledgerbol/issues/16)) | A separate witness program refuses forks and rollbacks across crashes |
 | 31 | Independent verifier and ledger corpus ([#18](https://github.com/pueo-labs/ledgerbol/issues/18)) | A verifier written only from the specification reports the same verdicts |
 | 32 | Reused payment references ([#24](https://github.com/pueo-labs/ledgerbol/issues/24)) | An agent that resends its payments under a new file number is not paid twice |
+
+## Wave 29: witnessed checkpoints (complete in v5.4.0)
+
+| Wave | Outcome |
+|---|---|
+| 29. Witnesses ([#16](https://github.com/pueo-labs/ledgerbol/issues/16)) | **Complete:** `ledgerbol-witness` signs a checkpoint only if its history contains what it signed before, and stores its state first. `ledgerbol-verify` needs k of n witnesses. Tests cover a fork by the operator, rollback, stale, expired and replayed signatures, lost and damaged state, a stop at every call that changes a file, and two processes at once. Checkpoints now cover every sealed file: before, a rewritten list of refusals got past one ([docs/witness.md](docs/witness.md)). |
 
 ## Wave 30: standard signatures (complete in v5.3.0)
 

@@ -2602,9 +2602,10 @@ run_hostile_inbox_tests() {
         { grep -v '^SIG-END' ../good.sig; printf '\r'; } > inbox/RESEARCHER.sig
         cp -r . ../sig-good; cp ../good.sig ../sig-good/inbox/RESEARCHER.sig
         timeout 10 "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
-        grep -q 'RESEARCHER.*E040' master/rejects.g0001 && ! grep -q HOST-1 master/journal.g0001
-        cd ../sig-good && "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null && grep -q HOST-1 master/journal.g0001
-    ) || { echo "FAIL: a signature file without an end stalled the close or was accepted"; exit 1; }
+        grep -q 'RESEARCHER.*E040' master/rejects.g0001 || { echo "FAIL: a signature file without an end was accepted"; exit 1; }
+        ! grep -q HOST-1 master/journal.g0001 || { echo "FAIL: a payment without a proper signature was posted"; exit 1; }
+        cd ../sig-good; "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null; grep -q HOST-1 master/journal.g0001
+    )
     echo "PASS: a replayed file of any size and a signature file without an end are refused quickly"
 
     # A key or revocation that does not fit, or a schedule without an end, stops the close
@@ -2758,6 +2759,203 @@ run_wave22_tests() {
 
 # Usage: ./build.sh bench [micro|scaling|hot|growth ...]   (default: all four)
 # Suites run one after another: running them together would distort the timings.
+# Issue #16: witnesses that sign checkpoints and refuse forks and rollbacks
+run_witness_tests() {
+    echo "=== Running witness checkpoints: forks, rollbacks, stale signatures and lost state (#16) ==="
+    local work B
+    work="$(mktemp -d /tmp/ledgerbol-witness.XXXXXX)"
+    B="$ROOT_DIR/bin"
+    (
+        cd "$work"
+        refused() { local want=$1 got=0; shift; "$@" >out.log 2>&1 || got=$?; [ "$got" -eq "$want" ] || { echo "FAIL: exit $got, expected $want: $*"; cat out.log; exit 1; }; }
+        says() { grep -q -- "$1" out.log || { echo "FAIL: no '$1' in"; cat out.log; exit 1; }; }
+        # Usage: night <ledger> <date> [memo]     one close, with a refused payment if there is a memo
+        night() {
+            (
+                cd "$1"
+                rm -f inbox/*
+                if [ -n "${3:-}" ]; then
+                    # The file number follows the date, so it always grows
+                    printf 'H|ROGUE-BOT|%s|%s|20000007\nD|BOAT|XFR|20000007|20000006|D|800.00|||%s\n' "${2:6}" "$2" "$3" > ../in.pipe
+                    "$B/ledgerbol-inbox" BUILD ../in.pipe inbox/ROGUE-BOT.txn >/dev/null
+                fi
+                "$B/ledgerbol-batch" "$2" >/dev/null
+            )
+        }
+        # Usage: publish <ledger> <name>   writes <name>.chk, .hist and the operator's .sig
+        publish() {
+            ( cd "$1"; "$B/ledgerbol-verify" --write-checkpoint "../$2.chk" --write-history "../$2.hist" >/dev/null )
+            "$B/ledgerbol-pq" SIGN-SAFE op.seed op.key 05 OPERATOR BANK-A CHECKPOINT 20261231 "$2.chk" "$2.sig" >/dev/null
+        }
+        # Usage: cosign <witness> <name> [expiry]
+        cosign() { "$B/ledgerbol-witness" COSIGN "$1.state" "$2.hist" "$2.chk" "$2.sig" "$1.seed" "$1.key" 05 "$1" "${3:-20261231}" sigs; }
+        # Usage: check <ledger> [options...]
+        check() { ( cd "$1"; shift; "$B/ledgerbol-verify" --witness-policy ../policy --witness-dir ../sigs "$@" ); }
+        value() { head -1 "$1.pub" | cut -d'|' -f3; }
+
+        mkdir -p bank/inbox bank/master bank/reports bank/schedules sigs
+        ( cd bank; "$B/ledgerbol-init" >/dev/null )
+        for i in op W1 W2 W3 STRANGER; do
+            echo "test seed of $i" > $i.seed; "$B/ledgerbol-pq" KEYGEN-SAFE $i.seed $i.key 05 $i.pub >/dev/null
+        done
+        night bank 20261202 "ONE BOAT"; night bank 20261203
+        for i in W1 W2 W3; do "$B/ledgerbol-witness" INIT $i.state BANK-A "$(value op)" 05 >/dev/null; done
+        { echo 'W-HDR|02|03|0001|BANK-A'; for i in W1 W2 W3; do printf 'W-KEY|%-12s|05|%s\n' $i "$(value $i)"; done; } > policy
+        publish bank c2
+
+        # Two of three are enough, one is not
+        refused 1 check bank; says '00 of 03'
+        cosign W1 c2 >/dev/null; refused 1 check bank; says '01 of 03'
+        cosign W2 c2 >/dev/null; refused 0 check bank; says '02 of 03'
+        # The same witness signs the same checkpoint again, for example after a lost file
+        cosign W1 c2 >/dev/null; refused 0 check bank
+        # A signature under the name of another witness does not count
+        mkdir keep; mv sigs/W2.* keep; cp sigs/W1.chk sigs/W2.chk; cp sigs/W1.sig sigs/W2.sig
+        refused 1 check bank; says '01 of 03'; cp keep/* sigs
+        # Other ledger, other purpose: the operator's own signature is no witness
+        cp c2.chk sigs/W3.chk; cp c2.sig sigs/W3.sig; refused 0 check bank; says '02 of 03'; rm sigs/W3.*
+        echo "PASS: two of three witnesses are needed, and each counts once"
+
+        # A second history from the same operator, with the same balances
+        mkdir -p fork/inbox fork/master fork/reports fork/schedules
+        ( cd fork; "$B/ledgerbol-init" >/dev/null )
+        night fork 20261202 "ONE BOOK"; night fork 20261203
+        ( cd fork; "$B/ledgerbol-verify" >/dev/null )
+        publish fork f2
+        for i in chk hist sig; do cp f2.$i g2.$i; done
+        refused 3 cosign W1 f2; says 'fork'
+        refused 1 check fork; says 'Fork/rewrite detected! witness W1'
+        night fork 20261204; publish fork f3
+        refused 3 cosign W1 f3; says 'fork'
+        # Nobody but the operator can show a witness a history
+        "$B/ledgerbol-pq" SIGN-SAFE STRANGER.seed STRANGER.key 05 OPERATOR BANK-A CHECKPOINT 20261231 f2.chk f2.sig >/dev/null
+        refused 3 cosign W3 f2; says 'no valid signature of the operator'
+        # Not even with a history that does not lead to the signed checkpoint
+        cp c2.chk mix.chk; cp c2.sig mix.sig; cp f2.hist mix.hist
+        refused 1 cosign W3 mix; says 'history file is not valid'
+        echo "PASS: a fork by the operator is refused and found, and strangers cannot show one"
+
+        # Stop the witness at every call that changes a file, while it signs the first of two
+        # histories. Whatever happens, it never signs both.
+        # Each group of calls has its own directory, side by side.
+        # Usage: stops <directory> <system calls...>
+        stops() {
+        local d=$1 call i n=0 first got; shift
+        for call in "$@"; do
+            for i in $(seq 1 60); do
+                rm -rf $d; mkdir -p $d/sigs; cp W2.seed $d; 
+                "$B/ledgerbol-witness" INIT $d/W2.state BANK-A "$(value op)" 05 >/dev/null
+                cp W2.key W2.key.leaves $d
+                strace -f -o /dev/null -P $d/W2.state -P $d/W2.key -P $d/sigs/W2.chk -P $d/sigs/W2.sig -e trace=$call -e "inject=$call:signal=KILL:when=$i" \
+                    "$B/ledgerbol-witness" COSIGN $d/W2.state c2.hist c2.chk c2.sig $d/W2.seed $d/W2.key 05 W2 20261231 $d/sigs >/dev/null 2>&1 && break || true
+                n=$((n + 1)); first=0
+                "$B/ledgerbol-pq" VERIFY "$(value W2)" c2.chk $d/sigs/W2.sig >/dev/null 2>&1 && first=1
+                got=0; "$B/ledgerbol-witness" COSIGN $d/W2.state g2.hist g2.chk g2.sig $d/W2.seed $d/W2.key 05 W2 20261231 $d/sigs >/dev/null 2>&1 || got=$?
+                [ "$first" = 0 ] || [ "$got" -eq 3 ] || { echo "FAIL: signed two histories after a stop at $call $i"; exit 1; }
+                # If it refuses the second, it can still finish the first
+                [ "$got" -eq 0 ] || "$B/ledgerbol-witness" COSIGN $d/W2.state c2.hist c2.chk c2.sig $d/W2.seed $d/W2.key 05 W2 20261231 $d/sigs >/dev/null 2>&1 \
+                    || { echo "FAIL: witness is stuck after a stop at $call $i (exit $got)"; exit 1; }
+            done
+            [ "$i" -lt 60 ] || { echo "FAIL: $call never ran out"; exit 1; }
+        done
+        [ "$n" -ge 5 ] || { echo "FAIL: only $n stops at $*"; exit 1; }
+        echo "PASS: witness stopped $n times, and it never signed two histories ($*)"
+        }
+
+        ( stops cr1 write fdatasync openat ) 2>/dev/null & pid1=$!
+        (
+        # Two histories at the same time, also through a link: at most one is signed
+        cp W2.key race.key; cp W2.key.leaves race.key.leaves
+        for i in 1 2 3 4 5 6; do
+            rm -rf cr; mkdir -p cr/a cr/b; "$B/ledgerbol-witness" INIT cr/W2.state BANK-A "$(value op)" 05 >/dev/null; ln -s W2.state cr/link
+            "$B/ledgerbol-witness" COSIGN cr/W2.state c2.hist c2.chk c2.sig W2.seed race.key 05 W2 20261231 cr/a >/dev/null 2>&1 & a=$!
+            "$B/ledgerbol-witness" COSIGN cr/link g2.hist g2.chk g2.sig W2.seed race.key 05 W2 20261231 cr/b >/dev/null 2>&1 & b=$!
+            wait $a || true; wait $b || true
+            [ ! -s cr/a/W2.sig ] || [ ! -s cr/b/W2.sig ] || { echo "FAIL: two histories signed at the same time"; exit 1; }
+        done
+        echo "PASS: two processes never sign two histories"
+        stops cr2 fcntl
+        ) 2>/dev/null & pid2=$!
+
+        # Refusals changed in an old generation, and its manifest sealed again: found by the witness only
+        cp -r bank edit
+        python3 -I - edit/master <<'PYEOF'
+import hashlib, sys
+d = sys.argv[1]
+sha = lambda b: hashlib.sha256(b).hexdigest()
+p = d + "/rejects.g0001"
+b = open(p, "rb").read().replace(b"BOAT ", b"BOOK "); open(p, "wb").write(b)
+p = d + "/manifest.g0001"
+lines = open(p).read().splitlines()
+lines = ["MF-SHA|REJECTS|" + sha(b) if l.startswith("MF-SHA|REJECTS|") else l for l in lines]
+val = [l.rsplit("|", 1)[1] for l in lines]
+lines[16] = "MF-SEAL|" + sha("|".join(["MF-V1", val[1]] + val[2:16]).encode())
+open(p, "w").write("\n".join(lines) + "\n")
+PYEOF
+        cd edit
+        refused 0 "$B/ledgerbol-verify"
+        printf 'CHK-V1|0002|%s\n' "$(cut -c22-85 ../c2.chk)" > ../v1.chk
+        refused 0 "$B/ledgerbol-verify" --checkpoint ../v1.chk; says 'NOTE: this checkpoint is from before v5.4.0'
+        refused 1 "$B/ledgerbol-verify" --checkpoint ../c2.chk; says 'Fork/rewrite detected'
+        cd ..
+        refused 1 check edit; says 'Fork/rewrite detected! witness W1'
+        echo "PASS: a changed refusal with a new seal passes alone, but not against a checkpoint or a witness"
+
+        # The ledger goes on. Old signatures count for one more night, then no longer
+        night bank 20261204; refused 0 check bank; says '02 of 03'
+        night bank 20261205; refused 1 check bank; says 'is 0002 generations behind'
+        publish bank c4
+        cosign W1 c4 >/dev/null; cosign W3 c4 20261204 2>/dev/null && { echo "FAIL: expiry before the checkpoint"; exit 1; }
+        cosign W3 c4 20261205 >/dev/null; refused 0 check bank; says '02 of 03'
+        night bank 20261206; refused 1 check bank; says 'its signature ended on 20261205'
+        refused 3 cosign W1 c2; says 'rollback'
+        # The ledger is set back, and the witness has seen more
+        cp -r bank back; for i in back/master/*.g0004 back/master/*.g0005; do rm "$i"; done
+        ( cd back; night() { :; }; cp -r ../bank/schedules .; rm -rf master; mkdir master; "$B/ledgerbol-init" >/dev/null )
+        night back 20261202 "ONE BOAT"; night back 20261203; night back 20261204
+        refused 1 check back; says 'Rollback detected! witness W1 *signed g0004, this ledger ends at g0003'
+        echo "PASS: stale and expired signatures do not count, and a rollback is refused and found"
+
+        # The state of a witness
+        refused 3 "$B/ledgerbol-witness" INIT W1.state BANK-A "$(value op)" 05; says 'exists'
+        mv W1.state W1.kept
+        refused 3 cosign W1 c4; says 'no state file'
+        # Lost: it starts from the last checkpoint it signed, and still refuses the fork
+        "$B/ledgerbol-witness" INIT W1.state BANK-A "$(value op)" 05 sigs/W1.chk >/dev/null
+        refused 3 cosign W1 f3; cosign W1 c4 >/dev/null
+        cp W1.kept W1.state
+        for i in 's/|S|0004/|S|0001/' 's/|END$/|EN/;$s/|EN$/|END/' '2s/^WIT/WAT/' 's/BANK-A/BANK-B/;$s/BANK-B/BANK-A/'; do
+            cp W1.kept W1.state; sed -i "$i" W1.state
+            ! cmp -s W1.kept W1.state || { echo "FAIL: '$i' changes nothing"; exit 1; }
+            refused 3 cosign W1 c4; says 'damaged'
+        done
+        # Two lines with one number: two processes got past the lock through a link
+        cp W1.kept W1.state; tail -1 W1.kept >> W1.state; refused 3 cosign W1 c4; says 'damaged'
+        # A cut last line belongs to a checkpoint that was not signed
+        cp W1.kept W1.state; printf 'WIT-V1|0000' >> W1.state; cosign W1 c4 >/dev/null; "$B/ledgerbol-witness" STATUS W1.state | grep -q 'g0004' || { echo "FAIL: status"; exit 1; }
+        # A new operator key, and the old one no longer counts
+        "$B/ledgerbol-witness" OPERATOR-KEY W1.state "$(value STRANGER)" 05 >/dev/null
+        refused 3 cosign W1 c4; says 'no valid signature of the operator'
+        "$B/ledgerbol-witness" OPERATOR-KEY W1.state "$(value op)" 05 >/dev/null
+        for i in "INIT" "COSIGN W1.state" "NOTHING" ""; do refused 2 "$B/ledgerbol-witness" $i; done
+        echo "PASS: lost, damaged and doubled witness state is refused"
+
+        # Policies that would weaken the check
+        cp policy policy.ok
+        for i in 's/^W-HDR|02/W-HDR|00/' 's/^W-HDR|02|03/W-HDR|04|03/' 's/^W-HDR|02|03/W-HDR|02|02/' 's/|W2 /|W1 /' '1d' \
+            "s/$(value W2)/$(value W1)/" 's/^W-KEY|W3/W-KEI|W3/' '/|W3/d'; do
+            sed "$i" policy.ok > policy; ! cmp -s policy policy.ok || { echo "FAIL: '$i' changes nothing"; exit 1; }
+            got=0; check bank >out.log 2>&1 || got=$?
+            [ "$got" -ne 0 ] && ! grep -q 'VERIFY RESULT: PASS' out.log || { echo "FAIL: policy change '$i' accepted"; cat out.log; exit 1; }
+        done
+        cp policy.ok policy
+        echo "PASS: a policy with a mistake never passes"
+
+        wait $pid1; wait $pid2
+    )
+    rm -rf "$work"
+}
+
 run_benchmarks() {
     local suite
     if [ "$#" -eq 0 ]; then set -- micro scaling hot growth; fi
@@ -2774,6 +2972,10 @@ run_tests() {
     lms_log="$(mktemp /tmp/ledgerbol-lmslog.XXXXXX)"
     { run_lms_tests; run_lms_vectors; } > "$lms_log" 2>&1 &
     lms_pid=$!
+    local wit_log wit_pid
+    wit_log="$(mktemp /tmp/ledgerbol-witlog.XXXXXX)"
+    run_witness_tests > "$wit_log" 2>&1 &
+    wit_pid=$!
     for bin_test in bin/test-math bin/test-rounding-drift bin/test-sha256 bin/test-sha512 bin/test-sha3-512 bin/test-negzero bin/test-merkle bin/test-conformance bin/test-pq; do
         if [ -x "$bin_test" ]; then
             echo "=== Running ${bin_test} ==="
@@ -2805,7 +3007,10 @@ run_tests() {
     echo "=== Standard LMS (ran in the background) ==="
     wait "$lms_pid" || { cat "$lms_log"; echo "FAIL: standard LMS"; exit 1; }
     cat "$lms_log"
-    rm -f "$lms_log"
+    echo "=== Witnesses (ran in the background) ==="
+    wait "$wit_pid" || { cat "$wit_log"; echo "FAIL: witnesses"; exit 1; }
+    cat "$wit_log"
+    rm -f "$lms_log" "$wit_log"
 }
 
 build_audit
@@ -2860,6 +3065,9 @@ elif [ "${1:-}" = "test-w30" ]; then
     run_lms_vectors
     run_lms_tests
     echo "=== WAVE 30 CHECKS PASSED ==="
+elif [ "${1:-}" = "test-w29" ]; then
+    run_witness_tests
+    echo "=== WAVE 29 CHECKS PASSED ==="
 elif [ "${1:-}" = "test-w22" ]; then
     run_wave22_tests
     echo "=== WAVES 22 & 23 CHECKS PASSED ==="

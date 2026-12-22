@@ -222,7 +222,7 @@ MAIN-PARA.
     STOP RUN.
 
 PRINT-HELP.
-    DISPLAY "ledgerbol 5.3.0 - 100% pure-COBOL post-quantum verifiable research ledger"
+    DISPLAY "ledgerbol 5.4.0 - 100% pure-COBOL post-quantum verifiable research ledger"
     DISPLAY "Synthetic units only. Read-only inspection never mutates authoritative state."
     DISPLAY " "
     DISPLAY "SAFE FRONT-DOOR COMMANDS:"
@@ -241,6 +241,7 @@ PRINT-HELP.
     DISPLAY "  bin/ledgerbol-inbox BUILD|CHECK ...          Package or preflight inbox"
     DISPLAY "  bin/ledgerbol-batch [YYYYMMDD] [DRY-RUN --out-dir <dir>]"
     DISPLAY "  bin/ledgerbol-verify [--checkpoint <file>]   Independent genesis-to-tip replay"
+    DISPLAY "  bin/ledgerbol-witness INIT|COSIGN|STATUS ...  Sign checkpoints for somebody else's ledger"
     DISPLAY "  bin/ledgerbol-reconcile <A> <uA> <B> <uB> <swap> [--json]"
     DISPLAY "  bin/ledgerbol-inquiry                        3270-style green/amber/mono console"
     DISPLAY "  bin/ledgerbol-mcp --snapshot <dir> --principal <id>"
@@ -251,7 +252,7 @@ PRINT-HELP.
     .
 
 PRINT-VERSION.
-    DISPLAY "ledgerbol 5.3.0 (100% pure COBOL, GnuCOBOL 3.2, synthetic research units only)"
+    DISPLAY "ledgerbol 5.4.0 (100% pure COBOL, GnuCOBOL 3.2, synthetic research units only)"
     .
 
 PARSE-SNAPSHOT-OPTIONS.

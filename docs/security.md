@@ -37,13 +37,16 @@ ledgerbol treats every AI agent inbox file as **untrusted input**. Because there
 | Snapshot with missing, cut-off, mixed-generation or resealed files shown as verified | `SNAP-CHECK` re-hashes all 10 artifacts and re-derives the ledger rules; `ledgerbol-mcp` withholds every figure, the CLI and cockpit label the state | Evidence error |
 | Hostile MCP input (smuggled frames, duplicate or space-padded keys, quoted ledger text) | Strict bounded JSON recognizer, one error for an oversized line, all ledger text escaped | JSON-RPC error |
 | Offline tampering with historical master, journal, or merkle files | Opening master SHA-256 verified against `control.dat` before posting; `ledgerbol-verify` replays `g0000`..`gNNNN` and re-verifies every SHA-256 chain seal and `merkle.gNNNN` | `INV-6` abort |
+| Whole history replaced by another consistent one, by the operator or by anyone who can write every file | `ledgerbol-verify --witness-policy` needs k of n witnesses that saw this history; `ledgerbol-witness` refuses forks and rollbacks ([witness.md](witness.md)) | Verify fails |
 | Close interrupted by a kill or a full disk | Files proved before the commit, `control.next` written first, `ledgerbol-recover` afterwards; tested at every write ([recovery.md](recovery.md)) | Exit `3` or `4`, lock held |
 | One agent stopping everyone's close with a crafted file | Escrow accepts no direct entries, refused records stay counted, and overflow refuses the transaction. Through v5.0.0 any agent could abort the batch in these ways; a seeded generator now sends them every run | `E013` / `E008` / `E006` |
 | Language-rule evasion (C calls, SQL, ISAM, unguarded money math) | Pure-COBOL static auditor (`tools/audit/ledgerbol-audit.cob`) runs first in `./build.sh` and CI | Build fails |
 
 ## 3. What a verified snapshot does not prove
 
-The digests and seals are unkeyed. They show that the files of a generation agree with each other and with the ledger rules. Anyone who can write every file can build a different, equally consistent history. Only a checkpoint that was copied out earlier and held elsewhere exposes that: `ledgerbol-verify --checkpoint <file>` refuses a substituted history, and `tools/bench.sh smoke` tests this on every CI run. Signed checkpoints from independent witnesses are on the [roadmap](../ROADMAP.md).
+The digests and seals are unkeyed. They show that the files of a generation agree with each other and with the ledger rules. Anyone who can write every file can build a different, equally consistent history. Only a checkpoint that was copied out earlier and held elsewhere exposes that: `ledgerbol-verify --checkpoint <file>` refuses a substituted history, and `tools/bench.sh smoke` tests this on every CI run. Signed checkpoints from independent witnesses do the same without a trusted copy on paper ([witness.md](witness.md)), as long as the witnesses are really different people.
+
+A checkpoint from before v5.4.0 covers accounts and journals only. A list of refusals that was changed and sealed again got past it. Write a new one.
 
 ## 4. Non-goals and scope limits
 

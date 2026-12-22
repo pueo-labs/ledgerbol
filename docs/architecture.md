@@ -260,6 +260,7 @@ Screens:
 | `ledgerbol-report` | `src/ledgerbol-report.cob` | 132-column greenbar audit report generator |
 | `ledgerbol-export` | `src/ledgerbol-export.cob` | RFC-4180 CSV exporter (`accounts.csv`, `journal.csv`) |
 | `ledgerbol-verify` | `src/ledgerbol-verify.cob` | Genesis-to-tip chain and invariant replay verifier |
+| `ledgerbol-witness` | `src/ledgerbol-witness.cob` | Signs checkpoints for another party, and refuses forks and rollbacks ([witness.md](witness.md)) |
 | `ledgerbol-recover` | `src/ledgerbol-recover.cob` | Finishes or rolls back an interrupted close ([recovery.md](recovery.md)) |
 | `ledgerbol-inquiry` | `src/ledgerbol-inquiry.cob` | 3270-style phosphor green/amber inquiry terminal (9 screens) |
 | `ledgerbol` | `src/ledgerbol.cob` | Safe front-door CLI (`status`, `receipt`, `explain`) |
@@ -275,6 +276,9 @@ Screens:
 | `lms` | `src/lib/lms.cob` | Standard LMS (RFC 8554) keys, signatures and verification |
 | `lms-check` | `src/lib/lms-check.cob` | Checks a standard signature from an envelope against the registered value |
 | `hex-codec` | `src/lib/hex-codec.cob` | Bytes to hex and back |
+| `pq-custody` | `src/lib/pq-custody.cob` | Key files, leaf state and signing, shared by `ledgerbol-pq` and `ledgerbol-witness` |
+| `envelope-check` | `src/lib/envelope-check.cob` | Checks one signature file for a given purpose, signer and ledger |
+| `hist-link` | `src/lib/hist-link.cob` | History hash of one generation |
 | `pq-lms` | `src/lib/pq-lms.cob` | Older research scheme `L-LMS-SHA256` |
 | `merkle-sum` | `src/lib/merkle-sum.cob` | Signed-balance Merkle Sum Tree subprogram |
 | `snap-check` | `src/lib/snap-check.cob` | Evidence state of one committed generation, shared by the CLI, MCP server and cockpit |

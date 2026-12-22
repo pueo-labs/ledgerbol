@@ -144,3 +144,16 @@ An `APR` record MUST carry in `DTL-MEMO` the 64-digit hexadecimal SHA-256 of the
 | `E041` | File | Insufficient valid distinct signatures for M-of-N operator quorum |
 | `E042` | Record | HTLC preimage does not match `HOLD-HASHLOCK` (`SHA256(preimage) != lock`) |
 | `E043` | Record | PQ key leaf index exhausted or invalid key rotation (`ROT`) |
+
+## 8. History, Checkpoints and Witnesses
+
+- **History hash.** With 64 zeros before `g0000`, each generation gives
+  `H(g) = SHA256("HIST|" || H(g-1) || "|" || GEN(4) || "|" || BUS-DATE(8) || "|" || CHAIN-SEAL(64) || "|" || MANIFEST-SEAL(64))`.
+  A generation without a manifest (`g0000`, or one from before manifests) has 64 zeros in place of the seal. The hash covers every artifact in every manifest, so a changed list of refusals changes it even when its manifest is sealed again. The chain seal alone covers only accounts and journal.
+- **Checkpoint, version 2.** One line: `CHK-V2|GEN(4)|BUS-DATE(8)|CHAIN-SEAL(64)|HISTORY-HASH(64)`. `ledgerbol-verify --checkpoint` also accepts `CHK-V1|GEN(4)|CHAIN-SEAL(64)` from before v5.4.0 and says what it does not cover.
+- **History file.** The line `HIST-V1`, then `HIST|GEN|BUS-DATE|CHAIN-SEAL|MANIFEST-SEAL` for every generation from `0000` without gaps and with dates that never go down, then `HIST-END|GEN`.
+- **Operator signature.** A standard LMS envelope (section 3.4) over the checkpoint file, with purpose `CHECKPOINT`, signer `OPERATOR`, and the ledger ID.
+- **Witness signature.** The same with purpose `WITNESS-COSIGN` and the witness name as signer. A file holds exactly one signature.
+- **Witness rule.** A witness MUST sign only if the operator signature is valid, the history file leads to the checkpoint, and the history hash at the last generation it signed is the one it signed. It MUST store the new state before it signs.
+- **Witness state.** Lines `WIT-V1|NUMBER(6)|SEEN(1)|GEN(4)|HISTORY-HASH(64)|HEIGHT(2)|OPERATOR-VALUE(64)|LEDGER-ID(24)|END`, only ever added, numbered from 1 without gaps. The last complete line counts. A cut last line is ignored, and anything else that does not fit is refused.
+- **Policy.** `W-HDR|K(2)|N(2)|MAX-AGE(4)|LEDGER-ID(24)`, then `N` rows `W-KEY|NAME(12)|HEIGHT(2)|VALUE(64)`, `1 <= K <= N <= 16`. No name and no value may appear twice. A verifier MUST fail if fewer than `K` witnesses have a valid signature that is not expired at the date of the newest generation, not older than `MAX-AGE` generations, and on this history. A valid signature on another history, or on a later generation, MUST fail the check.
