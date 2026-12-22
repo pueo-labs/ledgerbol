@@ -96,6 +96,8 @@ All inputs to `SHA-256` use explicit ASCII domain prefixes:
 
 - **Verification:** the algorithm name must be one of the known ones, the public key must have the registered value and the types of the registered height, the signature must have the exact length, its leaf number must be `HDR-BATCH-SEQ - 1` for an agent, and it must verify as in RFC 8554 section 5.4. Otherwise the file gets `E040`. In a quorum such a signature does not count.
 - **Private key:** derived from the seed file, with the height in the hashed text. One-time elements as in RFC 8554 Appendix A. The randomizer uses the same formula with index `0xFFFD`.
+- **Leaf state:** a signer adds a line with the next leaf number to the state file, syncs it, and reads the file back. It releases the signature only if its line is there, has the highest number, and is the only one with that number. Lines are never removed. This holds for two signers on one file, also through a link.
+- **Limit of the sync:** GnuCOBOL does not report an error of the sync itself. If the disk fails at that moment and power is lost afterwards, the line can be missing although a signature was released. Replace a key (`ROT`) after a disk error on the machine that signs.
 
 ## 4. Signed-Balance Merkle Sum Tree (`MST-SHA256`, node format 2)
 
@@ -127,7 +129,7 @@ An escrow hold (`HLD`) may optionally carry a 64-hex `HOLD-HASHLOCK` (`SHA256(pr
 
 ## 6. M-of-N Post-Quantum Quorum Governance
 
-When `schedules/quorum.dat` is present and active (`QUORUM-M > 0`), privileged operator actions (`APR`, `REJ`, `FRZ`, `UFR`, `OPN`, `LIM`, `CLS`, `REV`, `ROT`) in `inbox/OPERATOR.txn` MUST be accompanied by at least `M` valid, distinct signatures of either scheme in `inbox/OPERATOR.sig` matching `N` registered operator public keys in `schedules/quorum.dat`. Fewer than `M` valid distinct signatures rejects the entire operator batch with `E041`.
+`schedules/quorum.dat` holds `Q-HDR|MM|NN` with `1 <= M <= N` and exactly `N` rows `Q-KEY|SIGNER(12)|HEIGHT(2)|VALUE(64)`. No signer and no value may appear twice, because one operator would count as two. A file that breaks one of these rules stops the close. When it is present, privileged operator actions (`APR`, `REJ`, `FRZ`, `UFR`, `OPN`, `LIM`, `CLS`, `REV`, `ROT`) in `inbox/OPERATOR.txn` MUST be accompanied by at least `M` valid, distinct signatures of either scheme in `inbox/OPERATOR.sig` matching `N` registered operator public keys in `schedules/quorum.dat`. Fewer than `M` valid distinct signatures rejects the entire operator batch with `E041`.
 
 ### 6.1 Approval digest
 

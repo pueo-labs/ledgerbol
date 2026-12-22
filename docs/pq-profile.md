@@ -26,7 +26,7 @@ Per repository policy (`AGENTS.md`), ledgerbol itself is strictly **air-gapped w
 | Stage | Boundary | Required Controls | Implementation |
 |---|---|---|---|
 | **Stage 0: Outer Transit (Outside Air-Gap)** | Moving signed `.txn` / `.sig` / snapshot bundles across networks between staging hosts | **TLS 1.3 (RFC 8446)** with **PQ hybrid key exchange** (`X25519MLKEM768` or CNSA 2.0 `ML-KEM-1024`), **mTLS** client/server authentication, AEAD ciphers (`AES-256-GCM` / `ChaCha20-Poly1305`), and zero TLS 1.2 fallback | Outer OS/proxy transport outside the air-gap; COBOL core never opens a socket |
-| **Stage 1: Offline Key Custody** | Seed storage and one-time leaf allocation | Isolated seed file (zero argv secret exposure); leaf counter (`PQ-STATE-V2`) synced to disk before a signature is released; one signer at a time; refusal (`rc=3`) on a used-up key, a wrong seed or height, or an existing state file | `ledgerbol-pq KEYGEN-SAFE` / `SIGN-SAFE` |
+| **Stage 1: Offline Key Custody** | Seed storage and one-time leaf allocation | Isolated seed file (zero argv secret exposure); leaf counter (`PQ-STATE-V2`) written, synced and read back before a signature is released; no leaf for two signers; refusal (`rc=3`) on a used-up key, a wrong seed or height, or an existing state file | `ledgerbol-pq KEYGEN-SAFE` / `SIGN-SAFE` |
 | **Stage 2: Inbox Ingestion & Quorum** | Authorizing agent and operator batches | `POLICY|STRICT`, `REQUIRE-V2|Y`, `REQUIRE-DUAL-HASH|Y` / `REQUIRE-TRIPLE-HASH|Y`; `SIG-VER|2` envelopes bind `LEDGER-ID`, `PURPOSE`, `EXPIRY`, `SHA-256`, `SHA-512`, and `SHA3-512` (379-byte domain-separated `PQ-V2|` payload); M-of-N PQ operator quorum; explicit principal & root revocation | `ledgerbol-batch`, `schedules/pq-policy.dat`, `schedules/revoked.dat`, `schedules/quorum.dat` |
 | **Stage 3: Nightly Batch & Close** | Authoritative state transition | Single-writer `master/batch.lock` (released cleanly on pre-commit abort); 7 double-entry/escrow/control invariants; Maxwell Signed-Balance Merkle Sum Root (`MST-SHA256`); self-sealing 10-artifact `master/manifest.gNNNN` written before atomic `control.dat` cutover | `ledgerbol-batch`, `ledgerbol-close` |
 | **Stage 4: Audit, Archival & Read-Only AI Access** | Independent replay and agent inspection | Genesis-to-tip replay (`g0000..gNNNN`) with external rollback/fork checkpoint anchoring (`--checkpoint`); immutable per-generation key snapshots (`master/pq-keys.gNNNN`); read-only principal-scoped MCP 2026-07-28 stdio server (`SCOPE_DENIED` fail-closed) | `ledgerbol-verify`, `ledgerbol-mcp`, `ledgerbol` |
@@ -49,16 +49,26 @@ When `schedules/pq-policy.dat` sets `POLICY|STRICT`, `REQUIRE-V2|Y`, `REQUIRE-TR
 
 The close stops with exit `2` when a row in `pq-policy.dat`, `quorum.dat`, `revoked.dat` or `pq-keys.dat` is not valid, or the file cannot be read. Before v5.3.0 such a row was skipped, so a spelling mistake could switch a rule off without a message. Lines that start with `#` and empty lines are allowed.
 
+Not valid are also:
+
+- An operator or a key that is listed twice in `quorum.dat`. One person would count as two. Earlier versions accepted this, so check the file.
+- An agent that is listed twice in `pq-keys.dat`.
+- An agent name with a control character such as a tab, or with other upper and lower case than its account.
+
+An agent name that no account has gives a `BATCH NOTE` and the close goes on, because the account may be opened later.
+
 ### Key and state files
 
 - **Seed file:** one line of random text that nobody can guess, for example from `head -c 32 /dev/urandom | base64`. Use a new one for every key.
 - **State file:** one line for each signature. A line cut off by a crash costs one leaf. Never copy it back from a backup, and never use the same seed with a second state file: both would use a leaf twice, and that can let others forge signatures.
 - **`<state>.leaves`:** public values that make signing fast. It can be deleted, and the next signature makes it again.
-- **`<state>.lock`:** held while a process signs. An empty file that stays behind is harmless.
+- **`<state>.lock`:** held while a process signs, so that a second one is refused at once. It has the name of the state file, so a link gets past it. Then the state file itself decides: if two signers wrote the same number, at least the later one releases nothing. An empty lock file that stays behind is harmless.
+- **Disk errors:** GnuCOBOL does not report a failed sync ([SPEC.md](../SPEC.md) section 3.4). Replace the key after a disk error on this machine.
+- **Paths:** at most 240 characters. An output path that holds another kind of file, such as the seed or a payment file, is refused.
 - **Exit codes of `SIGN-SAFE`:** `1` input cannot be used, `3` refused and no leaf used, `4` the state or the signature could not be written. After `4` a leaf may be used.
 - **File numbers:** an agent's file must have the number `NEXT-LEAF + 1`, with `NEXT-LEAF` from the last line of the state file. When a leaf was lost, skip that file number too.
 
-**Keys from before v5.3.0.** `SIGN-SAFE` did not sync its counter and did not stop a second signer, and `KEYGEN-SAFE` could start a key again at leaf 0. If any of that may have happened to a key, replace it with `ROT`. The first signature after the upgrade changes the state file to version 2. Older versions refuse that file.
+**Keys from before v5.3.0.** `SIGN-SAFE` did not sync its counter and did not stop a second signer, and `KEYGEN-SAFE` could start a key again at leaf 0. If any of that may have happened to a key, replace it with `ROT`. The first signature after the upgrade marks the state file, and `SIGN-SAFE` of older versions then refuses it. **`KEYGEN-SAFE` of older versions does not look at the file.** It starts the same key again at leaf 0, so remove old binaries from the machine that holds the keys.
 
 ### Check a signature with other software
 

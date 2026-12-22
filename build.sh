@@ -2382,6 +2382,47 @@ IN
         [ "$(cat par*.sig | grep -c '^SIG-HDR')" -ge 1 ] && [ -z "$(grep -h '^SIG-HDR|' par*.sig | cut -d'|' -f4 | sort | uniq -d)" ] \
             || { echo "FAIL: two signers used one leaf"; exit 1; }
 
+        # The same with other names for the state file, which the lock does not see
+        ln -s k1 k1-soft; ln k1 k1-hard
+        n=0
+        for i in 1 2 3 4 5 6; do
+            for d in k1 k1-soft k1-hard; do sign s1 $d AGENT a.txn "link$i-$d.sig" >/dev/null 2>&1 & done
+            wait
+        done
+        [ "$(cat link*.sig | grep -c '^SIG-HDR')" -ge 1 ] && [ -z "$(cat par*.sig link*.sig | grep '^SIG-HDR|' | cut -d'|' -f4 | sort | uniq -d)" ] \
+            || { echo "FAIL: two signers used one leaf through a link"; exit 1; }
+        # Without luck: a second line with the same number is added while the first signer waits for its sync
+        "$PQ" KEYGEN-SAFE s2 kd 05 pd >/dev/null
+        cat > rival.sh <<'IN'
+until grep -q 'NEXT-LEAF|0001' kd; do :; done
+line="$(grep 'NEXT-LEAF|0001' kd)"; printf '%s\n' "$line" >> kd
+IN
+        bash rival.sh & pid=$!
+        refused 4 strace -f -o /dev/null -e trace=fdatasync -e inject=fdatasync:delay_enter=2000000 \
+            "$PQ" SIGN-SAFE s2 kd 05 AGENT L P 20261231 a.txn dup.sig
+        wait "$pid"
+        [ ! -e dup.sig ] || { echo "FAIL: a signature with a leaf that another signer took"; exit 1; }
+        sign s2 kd AGENT a.txn dup.sig >/dev/null
+        [ "$(leaf_of dup.sig)" = "0001" ] || { echo "FAIL: leaf $(leaf_of dup.sig) after a tie"; exit 1; }
+
+        # Paths that would cost a file, or that do not fit
+        for i in s1 k1 k1.leaves a.txn; do
+            cp "$i" keep; refused 1 sign s1 k1 AGENT a.txn "$i"; cmp keep "$i"
+            refused 1 "$PQ" KEYGEN-SAFE s2 knew 05 "$i"; cmp keep "$i"
+        done
+        [ ! -e knew ] || { echo "FAIL: a key was made without its public file"; exit 1; }
+        d="$(printf 'x%.0s' $(seq 1 235))"
+        cp a.txn "$d"
+        sign s1 k1 AGENT "$d" long.sig >/dev/null; "$PQ" VERIFY "$root" a.txn long.sig >/dev/null
+        refused 1 sign s1 k1 AGENT "./././././$d" long2.sig
+        refused 1 "$PQ" VERIFY "$root" "./././././$d" long.sig
+        cp a.txn "a file.txn"
+        "$PQ" SIGN-SAFE s1 k1 05 AGENT L P 20261231 "a file.txn" "a sig.sig" >/dev/null
+        "$PQ" VERIFY "$root" "a file.txn" "a sig.sig" >/dev/null
+        refused 1 "$PQ" SIGN-SAFE s1 k1 05 AGENT-LONG-NAME L P 20261231 a.txn x.sig
+        sed '/^SIG-END/d' a.sig > bad.sig; refused 1 "$PQ" VERIFY "$root" a.txn bad.sig
+        echo "PASS: one leaf for each signature through links, and paths that would destroy a file"
+
         # A state file from before v5.3.0
         "$PQ" KEYGEN-SAFE s2 k2 02 p2 L-LMS >/dev/null
         printf 'PQ-STATE-V1|NEXT-LEAF|0002|HEIGHT|02|ROOT|%s\n' "$(cut -d'|' -f3 p2)" > k2
@@ -2397,22 +2438,40 @@ IN
         # The state is synced before the signature file is opened
         strace -f -o trace.txt -e trace=openat,fsync,fdatasync "$PQ" SIGN-SAFE s1 k1 05 AGENT L P 20261231 a.txn sync.sig >/dev/null
         awk '/sync\(/ {s=1} /sync\.sig/ {exit !s} END {if (!s) exit 1}' trace.txt || { echo "FAIL: a signature is released before its leaf is synced"; exit 1; }
-        # Stop the signer at every write, sync and truncation, then sign again
-        n=0; : > seen
-        for i in $(seq 1 60); do
-            rm -f crash.sig next.sig; cp k1 k3; cp s1 s3
-            strace -f -o trace.txt -e trace=write,fdatasync,fsync,ftruncate,openat,close \
-                -e "inject=write,fdatasync,fsync,ftruncate:signal=KILL:when=$i" \
-                "$PQ" SIGN-SAFE s1 k3 05 AGENT L P 20261231 a.txn crash.sig >/dev/null 2>&1 && break || true
-            n=$((n + 1))
-            sign s1 k3 AGENT b.txn next.sig >/dev/null || { echo "FAIL: no signature after a stop at call $i"; exit 1; }
-            "$PQ" VERIFY "$root" b.txn next.sig >/dev/null
-            if grep -q '^SIG-LMS' crash.sig 2>/dev/null && [ "$(leaf_of crash.sig)" = "$(leaf_of next.sig)" ]; then
-                echo "FAIL: leaf $(leaf_of next.sig) used twice after a stop at call $i"; exit 1
-            fi
-        done
-        [ "$n" -ge 8 ] && [ "$i" -lt 60 ] || { echo "FAIL: only $n stops, last $i"; exit 1; }
-        echo "PASS: signer stopped at each of $n calls, and no leaf was used twice"
+        # Stop the signer at every call that changes a file, then sign again. strace counts
+        # each system call by itself, so each has its own loop. The same for an old state file.
+        "$PQ" KEYGEN-SAFE s2 kv 03 pv L-LMS >/dev/null
+        printf 'PQ-STATE-V1|NEXT-LEAF|0002|HEIGHT|03|ROOT|%s\n' "$(cut -d'|' -f3 pv)" > kv
+        # Usage: stops <seed> <state> <height> <value> <least number of stops>
+        stops() {
+            local call i n=0 all=""
+            for call in write fdatasync fsync ftruncate openat fcntl; do
+                for i in $(seq 1 90); do
+                    rm -f crash.sig next.sig; cp "$2" k3; [ ! -e "$2.leaves" ] || cp "$2.leaves" k3.leaves
+                    strace -f -o /dev/null -P k3 -P k3.lock -P k3.leaves -P crash.sig -e trace=$call -e "inject=$call:signal=KILL:when=$i" \
+                        "$PQ" SIGN-SAFE "$1" k3 "$3" AGENT L P 20261231 a.txn crash.sig >/dev/null 2>&1 && break || true
+                    n=$((n + 1))
+                    "$PQ" SIGN-SAFE "$1" k3 "$3" AGENT L P 20261231 b.txn next.sig >/dev/null || { echo "FAIL: no signature after a stop at $call $i"; exit 1; }
+                    "$PQ" VERIFY "$4" b.txn next.sig >/dev/null
+                    if grep -q '^SIG-\(LMS\|WOT\)' crash.sig 2>/dev/null && [ "$(leaf_of crash.sig)" = "$(leaf_of next.sig)" ]; then
+                        echo "FAIL: leaf $(leaf_of next.sig) used twice after a stop at $call $i"; exit 1
+                    fi
+                done
+                [ "$i" -lt 90 ] || { echo "FAIL: $call never ran out"; exit 1; }
+                all="$all $call=$((i - 1))"
+            done
+            [ "$n" -ge "$5" ] && [[ "$all" != *"fdatasync=0"* ]] || { echo "FAIL: only $n stops ($all)"; exit 1; }
+            echo "PASS: signer stopped $n times ($2:$all), and no leaf was used twice"
+        }
+        mkdir new old; cp s1 k1 k1.leaves a.txn b.txn new/; cp s2 kv a.txn b.txn old/
+        ( cd new; stops s1 k1 05 "$root" 20 ) 2>/dev/null & pid=$!
+        ( cd old; stops s2 kv 03 "$(cut -d'|' -f3 ../pv)" 20 ) 2>/dev/null
+        wait "$pid"
+        # The disk is full from the first write on: refused, and the old state still counts
+        cp kv k3
+        refused 4 strace -f -o /dev/null -P k3 -e trace=write -e inject=write:error=ENOSPC:when=1+ "$PQ" SIGN-SAFE s2 k3 03 AGENT L P 20261231 a.txn full.sig
+        "$PQ" SIGN-SAFE s2 k3 03 AGENT L P 20261231 a.txn full.sig >/dev/null
+        [ "$(leaf_of full.sig)" -ge 2 ] || { echo "FAIL: a full disk set an old state file back"; exit 1; }
     )
     (
         # A ledger with both schemes: agent on L-LMS rotates to a standard key
@@ -2448,7 +2507,8 @@ IN
         sed 's/LMS-SHA256-M32-H5-W4 /LMS-SHA512-M32-H5-W4 /' good.sig > bad4.sig
         sign sn kn RESEARCHER inbox/RESEARCHER.txn bad5.sig >/dev/null
         sign sa ka RESEARCHER inbox/RESEARCHER.txn bad6.sig >/dev/null
-        for i in 1 2 3 4 5 6; do
+        sed '/^SIG-END/d' good.sig > bad7.sig
+        for i in 1 2 3 4 5 6 7; do
             cp "bad$i.sig" inbox/RESEARCHER.sig
             night 20261203
             grep -q 'RESEARCHER .*E040' "master/rejects.g000$((i + 1))" || { echo "FAIL: bad$i.sig got no E040"; cat "master/rejects.g000$((i + 1))"; exit 1; }
@@ -2462,11 +2522,11 @@ D|FRZ-1|FRZ|20000003|20000003| |0.00|0|NONE|BOTH OPERATORS
 IN
         sign sa ka OP-ALICE inbox/OPERATOR.txn inbox/OPERATOR.sig >/dev/null
         night 20261204
-        grep -q STD-1 master/journal.g0008 || { echo "FAIL: standard signature refused"; cat master/rejects.g0008; exit 1; }
-        grep -q 'OPERATOR .*E041' master/rejects.g0008 || { echo "FAIL: one of two signatures was enough"; cat master/rejects.g0008; exit 1; }
+        grep -q STD-1 master/journal.g0009 || { echo "FAIL: standard signature refused"; cat master/rejects.g0009; exit 1; }
+        grep -q 'OPERATOR .*E041' master/rejects.g0009 || { echo "FAIL: one of two signatures was enough"; cat master/rejects.g0009; exit 1; }
         "$PQ" SIGN-SAFE sb kb 01 OP-BOB LEDGERBOL-SYNTHETIC-V3 INBOX-BATCH 20261231 inbox/OPERATOR.txn inbox/OPERATOR.sig APPEND >/dev/null
         night 20261204
-        ! grep -q 'OPERATOR .*E04' master/rejects.g0009 || { echo "FAIL: quorum with both schemes refused"; cat master/rejects.g0009; exit 1; }
+        ! grep -q 'OPERATOR .*E04' master/rejects.g0010 || { echo "FAIL: quorum with both schemes refused"; cat master/rejects.g0010; exit 1; }
         "$ROOT_DIR/bin/ledgerbol-verify" | grep -q 'VERIFY RESULT: PASS' || { echo "FAIL: verify"; exit 1; }
         echo "PASS: rotation from L-LMS to a standard key, forged envelopes, and a quorum with both schemes"
     )
@@ -2577,11 +2637,24 @@ revoked REV-ROOT|ABC${z:3}\n
 pq-keys RESEARCHER|01|$z\n
 pq-keys RESEARCHER  |11|$z\n
 pq-keys RESEARCHER  |01|${z:1}\n
+quorum Q-HDR|02|02\nQ-KEY|OP1         |01|$z\nQ-KEY|OP1         |01|${z:1}2\n
+quorum Q-HDR|02|02\nQ-KEY|OP1         |01|$z\nQ-KEY|OP2         |01|$z\n
+quorum Q-HDR|01|01\nQ-KEY|OP1\t        |01|$z\n
+revoked REV-AGENT|RESEARCHER\t\n
+revoked REV-AGENT|researcher\n
+revoked REV-AGENT|RESEARCHER$(printf '%140s' '')X\n
+pq-keys RESEARCHER\t |01|$z\n
+pq-keys Researcher  |01|$z\n
+pq-keys RESEARCHER  |01|$z\nRESEARCHER  |01|${z:1}2\n
 IN
     mkdir -p "$work/ok"; cp -r "$work/base/." "$work/ok"
     printf '# comment\n\nPOLICY|STRICT\nREQUIRE-V2|N\n' > "$work/ok/schedules/pq-policy.dat"
-    printf '# comment\n\nREV-AGENT|SOMEBODY\n' > "$work/ok/schedules/revoked.dat"
-    (cd "$work/ok" && "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null 2>&1) || { echo "FAIL: comments in schedules stop the close"; exit 1; }
+    # The first comment is longer than one record, and its second part looks like a row
+    printf '#%126s REV-AGENT|CODER%200s\n# comment\n\nREV-AGENT|SOMEBODY\n' '' x > "$work/ok/schedules/revoked.dat"
+    printf '#%300s\nQ-HDR|01|01\nQ-KEY|OP1         |01|%s\n' x "$z" > "$work/ok/schedules/quorum.dat"
+    (cd "$work/ok" && "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >../out.log 2>&1) || { echo "FAIL: comments in schedules stop the close"; cat "$work/out.log"; exit 1; }
+    grep -q 'BATCH NOTE: line .*4 of schedules/revoked.dat names SOMEBODY' "$work/out.log" && ! grep -q 'names CODER' "$work/out.log" \
+        || { echo "FAIL: no note about a revoked agent that nobody knows"; cat "$work/out.log"; exit 1; }
     rm -rf "$work/ok"
     echo "PASS: $n mistakes in quorum, policy, revocation and key files stop the close"
 
