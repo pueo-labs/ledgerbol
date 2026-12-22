@@ -151,7 +151,11 @@ Rules that hold for every code:
 - **Business dates never go back.** A nightly or period close for a date before the committed one is refused (exit `2`) and changes nothing.
 - **Registers keep the newest 256 holds and the newest 256 approvals.** When a register is full, the oldest item that is no longer open makes room. `E021` is given only when all 256 are open. The ID of a dropped item can be used again.
 - **An approval is bound to the item.** The digest is the SHA-256 of the open row in `master/pending.gNNNN`, without trailing spaces or line end. It covers the reference, agent, both accounts, amount, both dates and memo. `ledgerbol pending` and the cockpit show it with those fields. An item keeps the first 56 of the 68 memo characters, so nothing after them is approved or posted.
-- **A payment reference is not checked across files.** Two files with the same reference in an `XFR` post twice. An agent that is not sure should ask with `ledgerbol lookup` before it sends again. A rule for this is open work ([#24](https://github.com/pueo-labs/ledgerbol/issues/24)).
+- **One reference, one payment (`E035`).** A reference that an agent used in a posted `XFR`, `CMP`, `SPL` or `HLD`, or in a held item that was approved, cannot be used by the same agent for another of these in the next 30 generations. The same holds while an item with this reference waits for approval, and for a second use in the same file. It does not matter whether amount or payee are the same: one of the two would be a mistake.
+  - The check comes before every other check of the record. An agent that repeats a payment learns that it was already made, and not that its limit is used up.
+  - A payment that was refused, denied or expired was never made. Its reference is free.
+  - Legs of one `CMP` or `SPL` group share one reference and are one payment. `CAP` and `REL` name an existing hold and are not checked. Each agent has its own references, and `OPERATOR` is an agent here.
+  - The close reads the journals of the last 30 generations. After that a reference can be used again. An agent that may retry later than that must ask with `ledgerbol lookup`, which reads the whole history.
 - **Schedules are read whole or not at all.** More rows than fit (64 keys, 64 standing orders, 32 rates, 32 revoked agents, 32 revoked roots, 16 fees, 16 quorum keys) stop the close with exit `2`. A key or revocation that was ignored would let the wrong file through.
 
 ### 4.5 Auxiliary generation files

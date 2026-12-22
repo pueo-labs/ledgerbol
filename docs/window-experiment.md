@@ -108,6 +108,15 @@ The method and the predictions below were committed before the experiment was wr
 
 These figures describe the traces above. Other amounts, limits or times of day give other figures; the ranking between limits and window at a given detection time depends on them.
 
+## Second run: one reference, one payment
+
+The first run showed that a payment sent again under a new file number posts again. From v5.5.0 the close refuses a reference that the same agent used for a payment in the last 30 generations (`E035`, [architecture.md](architecture.md), section 4.4). The same 200 seeds are run again with that rule. The rule and these predictions were committed before the code was written.
+
+1. **`RETRY` without limits:** no repeated payment posts, in either arm, at any detection time. The mean loss falls from 243.64 to 0.00, and 100% of the trials lose nothing.
+2. **`RETRY` with limits:** almost the same, but not exactly. A payment that was refused the first time, because of the daily cap, was never paid. Its repeat may post, and the score counts that as wrong money. The mean stays below 5.00, down from 153.71, and at least 95% of the trials lose nothing.
+3. **Every other fault:** the same figures as in the first run, byte for byte. These agents use a new reference for every payment, so the rule cannot help. A loop that makes up new references is still stopped only by limits or by a person.
+4. **Valid payments:** none is refused with `E035`.
+
 ## Run it again
 
 ```sh
