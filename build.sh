@@ -2341,6 +2341,7 @@ print(("T%06d%015d%016d" % (len(rows), sum(int(r[6]) for r in rows), sum(num(r[3
         [ "$i" -eq 1 ]; has out "mkdir -p"
         mkdir master; i=0; "$ROOT_DIR/bin/ledgerbol-init" > out 2>&1 || i=$?
         [ "$i" -eq 1 ] && [ ! -e master/control.dat ]; has out "cannot write schedules/rates.dat"
+        mkdir schedules; "$ROOT_DIR/bin/ledgerbol-init" >/dev/null; rm -r schedules
         rm -r master; mkdir -p master schedules; cp ../i0/schedules/rates.dat schedules; sed -i 1d schedules/rates.dat; cp schedules/rates.dat keep
         "$ROOT_DIR/bin/ledgerbol-init" >/dev/null; cmp keep schedules/rates.dat
         echo "PASS: init takes one real date, never replaces a ledger or a schedule, and says what it cannot write"
@@ -2370,23 +2371,24 @@ print(("T%06d%015d%016d" % (len(rows), sum(int(r[6]) for r in rows), sum(num(r[3
         bank r
         echo 'D|LUNCH|XFR|20000001|20000003| |5.00|0|NONE|A' | send RESEARCHER 1 20261202 20000001
         printf '%s\n' 'D|LUNCH|XFR|20000002|20000003| |7.00|0|NONE|B' 'D|LONGNAME-1|XFR|20000002|20000003| |1.00|0|NONE|C' 'D|LONGNAME-2|XFR|20000002|20000003| |2.00|0|NONE|C' | send CODER 1 20261202 20000002
+        echo 'D|LUNCH|XFR|51000000|20000003| |500.00|0|NONE|FROM THE BANK' | send OPERATOR 9 20261202 12000000
         night 20261202; rm inbox/*.txn; cp -r . ../r2
-        echo 'D|LUNCH|REV|0|0| |0.00|0|NONE|WHOSE' | send OPERATOR 1 20261203 12000000
+        echo 'D|LUNCH|REV|0|0| |0.00|0|NONE|WHOSE' | send OPERATOR 10 20261203 12000000
         night 20261203
         code g0002 OPERATOR LUNCH E033
         cd ../r2
-        printf '%s\n' 'D|LUNCH|REV|20000002|0| |0.00|0|NONE|CODER' 'D|LUNCH|REV|20000002|0| |0.00|0|NONE|AGAIN' 'D|LUNCH|REV|20000001|0| |0.00|0|NONE|THE OTHER' \
-            'D|LONGNAME-1|REV|0|0| |0.00|0|NONE|ONE' 'D|LONGNAME-2|REV|0|0| |0.00|0|NONE|TWO' | send OPERATOR 1 20261203 12000000
+        printf '%s\n' 'D|LUNCH|REV|0|0| |0.00|0|NONE|AGENT=CODER NOT HUNGRY' 'D|LUNCH|REV|0|0| |0.00|0|NONE|AGENT=CODER' 'D|LUNCH|REV|0|0| |0.00|0|NONE|AGENT=RESEARCHER' \
+            'D|LONGNAME-1|REV|0|0| |0.00|0|NONE|ONE' 'D|LONGNAME-2|REV|0|0| |0.00|0|NONE|TWO' 'D|LUNCH|REV|0|0| |0.00|0|NONE|AGENT=OPERATOR' 'D|LUNCH|REV|0|0| |0.00|0|NONE|AGENT=REVIEWER' | send OPERATOR 10 20261203 12000000
         night 20261203
-        code g0002 OPERATOR LUNCH E021; code g0002 OPERATOR LONGNAME-2 ''
-        [ "$(grep -c 'REV-LUN.*+0*700REVS' master/journal.g0002)" -eq 1 ] && [ "$(grep -c 'REV-LUN.*+0*500REVS' master/journal.g0002)" -eq 1 ] || { echo "FAIL: reversals of LUNCH"; grep REV- master/journal.g0002; exit 1; }
+        code g0002 OPERATOR LUNCH E021E033; code g0002 OPERATOR LONGNAME-2 ''
+        [ "$(grep -c 'REV-LUN.*+0*700REVS' master/journal.g0002)" -eq 1 ] && [ "$(grep -c 'REV-LUN.*+0*500REVS' master/journal.g0002)" -eq 1 ] && [ "$(grep -c 'REV-LUN.*+0*50000REVS' master/journal.g0002)" -eq 1 ] || { echo "FAIL: reversals of LUNCH"; grep REV- master/journal.g0002; exit 1; }
         [ "$(grep -o 'REV-LONG[^ ]*' master/journal.g0002 | sort -u | wc -l)" -eq 2 ] || { echo "FAIL: two reversals share one name"; exit 1; }
         "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
         rm inbox/*
         # 80 payments, each reversed once
-        { for i in $(seq 101 180); do echo "D|N$i|XFR|51000000|20000003| |1.00|0|NONE|MANY"; done; } | send OPERATOR 2 20261204 12000000
+        { for i in $(seq 101 180); do echo "D|N$i|XFR|51000000|20000003| |1.00|0|NONE|MANY"; done; } | send OPERATOR 12 20261204 12000000
         night 20261204
-        { for i in $(seq 101 180) 180; do echo "D|N$i|REV|0|0| |0.00|0|NONE|MANY"; done; } | send OPERATOR 3 20261205 12000000
+        { for i in $(seq 101 180) 180; do echo "D|N$i|REV|0|0| |0.00|0|NONE|MANY"; done; } | send OPERATOR 13 20261205 12000000
         night 20261205
         code g0004 OPERATOR N180 E021
         echo "PASS: a reversal names one payment of one agent, and none is made twice"
@@ -2405,6 +2407,12 @@ print(("T%06d%015d%016d" % (len(rows), sum(int(r[6]) for r in rows), sum(num(r[3
 rates~1s/0035000/0.03500/
 rates~1s/OPERC/OPERX/
 rates~1s/50000000/50000009/
+rates~1s/50000000/29000000/
+rates~1s/OPER/OPRE/
+rates~1s/0035000/\t035000/
+fees~1s/^XFR/XFX/
+fees~1s/400000000070420000000030/400000000000420000000000/
+standing~1s/51000000/29000000/
 fees~1s/^\(XFR\).\{15\}/\1           0.05/
 fees~1s/40000000/40000009/
 standing~1s/DAILY /WEEKLY/

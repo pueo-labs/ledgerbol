@@ -174,6 +174,7 @@ COPY "sched-rec.cpy".
           15 JA-SIGN          PIC X(1).
           15 JA-MNY           PIC 9(15).
           15 JA-SRC           PIC X(4).
+01  WS-REV-WHO                PIC X(12) VALUE SPACES.
 01  JP-N                      PIC 9(6) COMP-5 VALUE 0.
 01  JP-TBL.
     05 JP OCCURS 1 TO 9000 TIMES DEPENDING ON JP-N.
@@ -917,6 +918,7 @@ CHECK-USED-REF.
     END-PERFORM
     PERFORM VARYING WS-U FROM 1 BY 1 UNTIL WS-U > PD-N
         IF PD-ID(WS-U) = WS-REF AND PD-AGENT(WS-U) = WS-AGENT AND PD-ST(WS-U) = "P"
+            AND PD-EXPIRY(WS-U) >= WS-BUS-DATE
             MOVE "E035" TO WS-CODE
         END-IF
     END-PERFORM
@@ -1472,6 +1474,9 @@ DO-REV.
     PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > JP-N
         IF JP-REF(WS-I) = WS-REF
             ADD 1 TO WS-LEGS
+            *> Several agents used the reference, and the generator never names one
+            IF WS-LEGS = 1 MOVE JP-AGENT(WS-I) TO WS-REV-WHO END-IF
+            IF JP-AGENT(WS-I) NOT = WS-REV-WHO ADD 64 TO WS-LEGS END-IF
             IF JP-ACCT(WS-I) = 29000000
                 ADD 64 TO WS-LEGS
             END-IF

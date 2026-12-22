@@ -125,6 +125,9 @@ MAIN-PARA.
     END-IF
     PERFORM CLAIM-NEW-LEDGER
 
+    *> First what can stay when a later step fails, so that a second try works
+    PERFORM WRITE-DEFAULT-SCHEDULES
+    PERFORM WRITE-EMPTY-AUX-FILES
     PERFORM WRITE-GENESIS-MASTER
     IF WS-MNY-TRIAL-BAL NOT = 0
         DISPLAY "INIT FATAL: Genesis trial balance is nonzero!"
@@ -132,8 +135,6 @@ MAIN-PARA.
         STOP RUN
     END-IF
 
-    PERFORM WRITE-EMPTY-AUX-FILES
-    PERFORM WRITE-DEFAULT-SCHEDULES
     PERFORM SEAL-AND-WRITE-CONTROL
 
     MOVE "R" TO WS-MUTEX-OP

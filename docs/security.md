@@ -20,8 +20,8 @@ ledgerbol treats every AI agent inbox file as **untrusted input**. Because there
 | Bypassing single-txn, daily velocity, HITL or overdraft limits via `CMP` or `SPL` | `HANDLE-CMP-GROUP` and `HANDLE-SPL-GROUP` aggregate debits and enforce `MAST-TXN-LIMIT`, `MAST-DAILY-LIMIT`, `MAST-HITL-LIMIT` and `MAST-CREDIT-LIMIT` | `E018` |
 | Closing an account with non-zero balance, active escrow holds, or system ownership | `HANDLE-CLS` requires zero balance, zero open holds, and non-`SYSTEM` owner | `E032` |
 | Reversing period-end close entries or double-reversing in one batch | `HANDLE-REV` blocks `CLSE` reversals and tracks reversed payments per batch | `E012` / `E021` |
-| Reversal that takes in the payment of another agent with the same reference | `HANDLE-REV` reverses the entries of one agent, and asks for the payer account if there are several | `E033` |
-| References chosen so that every lookup of a close crawls | The table of used references is keyed with the chain seal of the last close | None needed |
+| Reversal that takes in the payment of another agent with the same reference | `HANDLE-REV` reverses the entries of one agent, and asks for the name of the agent if there are several | `E033` |
+| References chosen so that every lookup of a close crawls | The table of used references is keyed with the chain seal of the last close and the clock | None needed |
 | Capture or approval after the last day, when nights were skipped | `HANDLE-CAP` and `HANDLE-APR` compare the dates themselves | `E020` / `E030` |
 | Emptied or shortened journal that would make its references free again | Every close compares the last 30 journals with the row count in their summary | Exit `2` |
 | Nested COBOL arithmetic inside `ON SIZE ERROR` silently hijacking `END-*` scope | Static auditor Rule 7 (`RULE-SCOPE`) fails the build on any nested verb | Build fails |

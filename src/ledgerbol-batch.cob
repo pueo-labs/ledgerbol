@@ -257,6 +257,7 @@ COPY "sched-rec.cpy".
 01  WS-CFG-SKIP               PIC 9 VALUE 0.
 01  WS-CFG-CH                 PIC X(1) VALUE SPACE.
 01  WS-CFG-NAME               PIC X(12) VALUE SPACES.
+01  WS-CFG-WEIGHT             PIC 9(6) COMP-5 VALUE 0.
 01  WS-CFG-KNOWN              PIC 9 VALUE 0.
 01  WS-SIG-ENDED              PIC 9 VALUE 0.
 01  WS-SIG-LINES              PIC 9(9) COMP-5 VALUE 0.
@@ -435,10 +436,14 @@ COPY "sched-rec.cpy".
     05 WS-REF-P2              USAGE BINARY-LONG UNSIGNED.
     05 WS-REF-P3              USAGE BINARY-LONG UNSIGNED.
     05 WS-REF-P4              USAGE BINARY-SHORT UNSIGNED.
-*> From the chain seal, so they are new every night. Fixed ones let an agent choose
+*> From the chain seal and the clock, so they are new every night and nobody knows them. Fixed ones let an agent choose
 *> references that all start at one slot, and every close would crawl for 30 nights.
-01  WS-REF-MULT               PIC 9(9) COMP-5 OCCURS 4 TIMES VALUE 1.
-01  WS-REF-HASH               PIC 9(18) COMP-5 VALUE 0.
+*> The sum is taken modulo a prime above 2 to the 32, or parts that differ by a
+*> multiple of the number of slots would meet under every multiplier.
+01  WS-REF-PRIME              CONSTANT AS 4294967311.
+01  WS-REF-MULT               USAGE BINARY-DOUBLE UNSIGNED OCCURS 4 TIMES VALUE 1.
+01  WS-REF-HASH               USAGE BINARY-DOUBLE UNSIGNED VALUE 0.
+01  WS-REF-SALT               PIC X(80) VALUE SPACES.
 01  WS-REF-QUOT               PIC 9(18) COMP-5 VALUE 0.
 01  WS-REF-AT                 PIC 9(6) COMP-5 VALUE 0.
 01  WS-REF-GEN                PIC 9(4) VALUE 0.
@@ -1560,6 +1565,12 @@ LOAD-SCHEDULES.
                         MOVE RATE-OFFSET-ACCT TO WR-OFFSET-ACCT(WS-RATE-CNT)
                     END-IF
             END-READ
+            *> A tab or another character that no record can have
+            IF WS-FSTAT(1:1) NOT = "0" AND WS-EOF = 0
+                ADD 1 TO WS-CFG-LINES
+                PERFORM REFUSE-CONFIG-ROW
+                EXIT PERFORM
+            END-IF
         END-PERFORM
         CLOSE RATE-FILE
     END-IF
@@ -1599,6 +1610,12 @@ LOAD-SCHEDULES.
                         END-PERFORM
                     END-IF
             END-READ
+            *> A tab or another character that no record can have
+            IF WS-FSTAT(1:1) NOT = "0" AND WS-EOF = 0
+                ADD 1 TO WS-CFG-LINES
+                PERFORM REFUSE-CONFIG-ROW
+                EXIT PERFORM
+            END-IF
         END-PERFORM
         CLOSE FEE-FILE
     END-IF
@@ -1634,6 +1651,12 @@ LOAD-SCHEDULES.
                         MOVE STND-MEMO    TO WST-MEMO(WS-STND-CNT)
                     END-IF
             END-READ
+            *> A tab or another character that no record can have
+            IF WS-FSTAT(1:1) NOT = "0" AND WS-EOF = 0
+                ADD 1 TO WS-CFG-LINES
+                PERFORM REFUSE-CONFIG-ROW
+                EXIT PERFORM
+            END-IF
         END-PERFORM
         CLOSE STND-FILE
     END-IF
@@ -1642,12 +1665,14 @@ LOAD-SCHEDULES.
 *> A number with a decimal point or spaces would be read as another number
 CHECK-RATE-ROW.
     MOVE 1 TO WS-FIND-IDX
+    MOVE 0 TO WS-FIND-ACCT
     IF RATE-OFFSET-ACCT IS NUMERIC
         MOVE RATE-OFFSET-ACCT TO WS-FIND-ACCT
         PERFORM FIND-ACCOUNT
     END-IF
-    IF RATE-TIER = SPACES OR (RATE-BAL-SIDE NOT = "C" AND RATE-BAL-SIDE NOT = "D")
+    IF (RATE-TIER NOT = "OPER" AND RATE-TIER NOT = "RSRV" AND RATE-TIER NOT = "SYST") OR (RATE-BAL-SIDE NOT = "C" AND RATE-BAL-SIDE NOT = "D")
         OR RATE-ANNUAL IS NOT NUMERIC OR RATE-OFFSET-ACCT IS NOT NUMERIC OR WS-FIND-IDX = 0
+        OR WS-FIND-ACCT = 29000000
         PERFORM REFUSE-CONFIG-ROW
     END-IF
     .
@@ -1656,17 +1681,21 @@ CHECK-FEE-ROW.
     MOVE 0 TO WS-CFG-KNOWN
     IF FEE-FLAT-AMT IS NUMERIC AND FEE-BPS-RATE IS NUMERIC AND FEE-MIN-AMT IS NUMERIC
         AND FEE-MAX-AMT IS NUMERIC AND FEE-SPLIT-CNT IS NUMERIC AND FEE-SPLIT-CNT >= 1
-        AND FEE-SPLIT-CNT <= 3
+        AND FEE-SPLIT-CNT <= 3 AND (FEE-TXN-CODE = "XFR" OR FEE-TXN-CODE = "HLD")
         MOVE 1 TO WS-CFG-KNOWN
+        MOVE 0 TO WS-CFG-WEIGHT
         PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > FEE-SPLIT-CNT
             IF FEE-SPLIT-ACCT(WS-I) IS NOT NUMERIC OR FEE-SPLIT-WT(WS-I) IS NOT NUMERIC
                 MOVE 0 TO WS-CFG-KNOWN
             ELSE
                 MOVE FEE-SPLIT-ACCT(WS-I) TO WS-FIND-ACCT
                 PERFORM FIND-ACCOUNT
-                IF WS-FIND-IDX = 0 MOVE 0 TO WS-CFG-KNOWN END-IF
+                IF WS-FIND-IDX = 0 OR FEE-SPLIT-ACCT(WS-I) = 29000000 MOVE 0 TO WS-CFG-KNOWN END-IF
+                ADD FEE-SPLIT-WT(WS-I) TO WS-CFG-WEIGHT
             END-IF
         END-PERFORM
+        *> Weights of zero cannot split anything, and would stop the close at the first fee
+        IF WS-CFG-WEIGHT = 0 MOVE 0 TO WS-CFG-KNOWN END-IF
     END-IF
     IF WS-CFG-KNOWN = 0 PERFORM REFUSE-CONFIG-ROW END-IF
     .
@@ -1674,7 +1703,7 @@ CHECK-FEE-ROW.
 CHECK-STND-ROW.
     MOVE 0 TO WS-CFG-KNOWN
     IF STND-RULE = "DAILY" AND STND-DR-ACCT IS NUMERIC AND STND-CR-ACCT IS NUMERIC
-        AND STND-AMOUNT IS NUMERIC
+        AND STND-AMOUNT IS NUMERIC AND STND-DR-ACCT NOT = 29000000 AND STND-CR-ACCT NOT = 29000000
         MOVE STND-DR-ACCT TO WS-FIND-ACCT
         PERFORM FIND-ACCOUNT
         IF WS-FIND-IDX > 0
@@ -2039,6 +2068,7 @@ CHECK-REFERENCE.
     ELSE
         PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-PEND-CNT
             IF WP-ID(WS-J) = WS-REF-TEXT AND WP-STATUS(WS-J) = "P"
+                AND WP-EXPIRY-DATE(WS-J) >= WS-BUS-DATE
                 AND WP-AGENT-ID(WS-J) = WS-CUR-AGENT
                 MOVE 1 TO WS-REF-USED
                 MOVE "Reference belongs to a payment that waits for approval" TO WS-REJ-DTL-W
@@ -2067,8 +2097,8 @@ CHECK-REFERENCE.
 *> Sets WS-REF-AT to the slot of WS-REF-KEY, or to the free slot where it belongs
 FIND-REFERENCE.
     MOVE 0 TO WS-REF-USED
-    COMPUTE WS-REF-HASH = WS-REF-P1 * WS-REF-MULT(1) + WS-REF-P2 * WS-REF-MULT(2)
-        + WS-REF-P3 * WS-REF-MULT(3) + WS-REF-P4 * WS-REF-MULT(4)
+    COMPUTE WS-REF-HASH = FUNCTION MOD(WS-REF-P1 * WS-REF-MULT(1) + WS-REF-P2 * WS-REF-MULT(2)
+        + WS-REF-P3 * WS-REF-MULT(3) + WS-REF-P4 * WS-REF-MULT(4), WS-REF-PRIME)
     DIVIDE WS-REF-HASH BY WS-REF-SLOTS GIVING WS-REF-QUOT REMAINDER WS-REF-AT
     ADD 1 TO WS-REF-AT
     PERFORM UNTIL WRF-ITEM(WS-REF-AT) = SPACES
@@ -2099,14 +2129,19 @@ NOTE-REFERENCE.
 *> The payments of the last 30 generations, newest first, for E035. Also what
 *> earlier closes for the same business date already took from the daily limits.
 LOAD-PAST-JOURNALS.
+    *> The time changes only where a reference stands in the table, never a result.
+    *> Four characters of it go to each multiplier.
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 4
+        MOVE WS-PREV-CHAIN-HASH((WS-I - 1) * 16 + 1:16) TO WS-REF-SALT((WS-I - 1) * 20 + 1:16)
+        MOVE FUNCTION CURRENT-DATE(13:4) TO WS-REF-SALT((WS-I - 1) * 20 + 17:4)
+    END-PERFORM
     PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 4
         MOVE 0 TO WS-REF-HASH
-        PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > 16
-            COMPUTE WS-REF-HASH = WS-REF-HASH * 131
-                + FUNCTION ORD(WS-PREV-CHAIN-HASH((WS-I - 1) * 16 + WS-J:1))
-            COMPUTE WS-REF-HASH = FUNCTION MOD(WS-REF-HASH, WS-REF-SLOTS - 1)
+        PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > 20
+            COMPUTE WS-REF-HASH = FUNCTION MOD(WS-REF-HASH * 65599
+                + FUNCTION ORD(WS-REF-SALT((WS-I - 1) * 20 + WS-J:1)), WS-REF-PRIME)
         END-PERFORM
-        COMPUTE WS-REF-MULT(WS-I) = WS-REF-HASH + 1
+        COMPUTE WS-REF-MULT(WS-I) = FUNCTION MAX(WS-REF-HASH, 1)
     END-PERFORM
     MOVE WS-PREV-GEN TO WS-PAST-GEN
     MOVE 1 TO WS-PAST-SAME-DAY
@@ -3623,16 +3658,11 @@ HANDLE-REV.
     END-IF
     MOVE 0 TO WS-REV-CNT WS-REV-BAD WS-REV-EOF WS-REV-REFUSE
     MOVE SPACES TO WS-REV-AGENT
-    *> Two agents may use one reference. The payer account in the record tells whose
-    *> payment is meant. Without it, only a reference of a single agent is reversed.
-    IF WSG-DR-ACCT(WS-I) > 0
-        MOVE WSG-DR-ACCT(WS-I) TO WS-FIND-ACCT
-        PERFORM FIND-ACCOUNT
-        IF WS-FIND-IDX = 0
-            PERFORM REJECT-CURR-E010
-            EXIT PARAGRAPH
-        END-IF
-        MOVE WA-AGENT-ID(WS-FIND-IDX) TO WS-REV-AGENT
+    *> Two agents may use one reference. AGENT= at the start of the memo names the one
+    *> that sent the payment. Without it, only the reference of a single agent is reversed.
+    IF WSG-MEMO(WS-I)(1:6) = "AGENT="
+        UNSTRING WSG-MEMO(WS-I)(7:) DELIMITED BY SPACE INTO WS-REV-AGENT
+        IF WS-REV-AGENT = SPACES MOVE "?" TO WS-REV-AGENT END-IF
     END-IF
     OPEN INPUT PREV-JRN-FILE
     IF WS-FSTAT = "00"
@@ -3643,7 +3673,7 @@ HANDLE-REV.
                     IF JRN-TXN-REF NOT = WSG-TXN-REF(WS-I) EXIT PERFORM CYCLE END-IF
                     IF WS-REV-AGENT = SPACES MOVE JRN-AGENT-ID TO WS-REV-AGENT END-IF
                     IF JRN-AGENT-ID NOT = WS-REV-AGENT
-                        IF WSG-DR-ACCT(WS-I) = 0 MOVE 2 TO WS-REV-REFUSE END-IF
+                        IF WSG-MEMO(WS-I)(1:6) NOT = "AGENT=" MOVE 2 TO WS-REV-REFUSE END-IF
                         EXIT PERFORM CYCLE
                     END-IF
                     IF (JRN-ACCT-ID = 29000000 OR WS-REV-CNT = 64) AND WS-REV-REFUSE = 0
@@ -3693,7 +3723,7 @@ HANDLE-REV.
         MOVE "E033" TO WS-REJ-CODE-W
         MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
         MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
-        MOVE "Several agents used this reference: put the payer account in the record" TO WS-REJ-DTL-W
+        MOVE "Several agents used this reference: begin the memo with AGENT=name" TO WS-REJ-DTL-W
         PERFORM RECORD-REJECT
         EXIT PARAGRAPH
     END-IF
