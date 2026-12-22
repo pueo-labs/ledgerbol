@@ -2,10 +2,14 @@
 IDENTIFICATION DIVISION.
 PROGRAM-ID. LEDGERBOL-PQ.
 *> Pure-COBOL Post-Quantum Keygen, Envelope Signer, and Standalone Verifier.
-*> Usage:
+*> New keys use standard LMS (RFC 8554, SPEC 3.4), or L-LMS-SHA256 on request:
+*>   bin/ledgerbol-pq KEYGEN-SAFE <seed-file> <state-file> <height> <pub-file> [L-LMS]
+*>   bin/ledgerbol-pq SIGN-SAFE <seed-file> <state-file> <height> <signer> <ledger-id>
+*>                    <purpose> <expiry8> <txn-file> <sig-file> [APPEND]
+*>   bin/ledgerbol-pq VERIFY <registered-value> <txn-file> <sig-file>
+*> For tests only, the seed is visible to other users and no leaf is recorded:
 *>   bin/ledgerbol-pq KEYGEN <seed-phrase> <height> <out-pub-file>
 *>   bin/ledgerbol-pq SIGN <seed-phrase> <height> <leaf-idx> <signer-id> <txn-file> <sig-file> [APPEND]
-*>   bin/ledgerbol-pq VERIFY <pub-root-hex> <txn-file> <sig-file>
 
 ENVIRONMENT DIVISION.
 INPUT-OUTPUT SECTION.
@@ -19,8 +23,18 @@ FILE-CONTROL.
     SELECT SEED-FILE ASSIGN TO WS-SEED-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
-    SELECT STATE-FILE ASSIGN TO WS-STATE-PATH
+    SELECT OPTIONAL STATE-FILE ASSIGN TO WS-STATE-PATH
         ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT MARK-FILE ASSIGN TO WS-STATE-PATH
+        ORGANIZATION IS SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT LEAVES-FILE ASSIGN TO WS-LEAVES-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT LOCK-FILE ASSIGN TO WS-LOCK-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        LOCK MODE IS EXCLUSIVE
         FILE STATUS IS WS-FSTAT.
 
 DATA DIVISION.
@@ -35,21 +49,34 @@ FD  SEED-FILE.
 01  SEED-REC                  PIC X(256).
 
 FD  STATE-FILE.
-01  STATE-REC                 PIC X(128).
+01  STATE-REC                 PIC X(160).
+
+*> The first bytes of the state file, changed in place
+FD  MARK-FILE.
+01  MARK-REC                  PIC X(11).
+
+FD  LEAVES-FILE.
+01  LEAVES-REC                PIC X(64).
+
+FD  LOCK-FILE.
+01  LOCK-REC                  PIC X(1).
 
 WORKING-STORAGE SECTION.
-01  WS-CMD                    PIC X(512) VALUE SPACES.
-01  WS-OP                     PIC X(16) VALUE SPACES.
-01  WS-A1                     PIC X(128) VALUE SPACES.
-01  WS-A2                     PIC X(128) VALUE SPACES.
-01  WS-A3                     PIC X(128) VALUE SPACES.
-01  WS-A4                     PIC X(128) VALUE SPACES.
-01  WS-A5                     PIC X(128) VALUE SPACES.
-01  WS-A6                     PIC X(128) VALUE SPACES.
-01  WS-A7                     PIC X(32) VALUE SPACES.
-01  WS-A8                     PIC X(128) VALUE SPACES.
-01  WS-A9                     PIC X(128) VALUE SPACES.
-01  WS-A10                    PIC X(32) VALUE SPACES.
+01  WS-OP                     PIC X(256) VALUE SPACES.
+01  WS-ARG                    PIC X(4096) VALUE SPACES.
+01  WS-ARG-TBL.
+    05 WS-A1                  PIC X(256).
+    05 WS-A2                  PIC X(256).
+    05 WS-A3                  PIC X(256).
+    05 WS-A4                  PIC X(256).
+    05 WS-A5                  PIC X(256).
+    05 WS-A6                  PIC X(256).
+    05 WS-A7                  PIC X(256).
+    05 WS-A8                  PIC X(256).
+    05 WS-A9                  PIC X(256).
+    05 WS-A10                 PIC X(256).
+01  WS-ARG-LIST REDEFINES WS-ARG-TBL.
+    05 WS-A                   PIC X(256) OCCURS 10 TIMES.
 01  WS-ARGC                   PIC 9(4) COMP-5 VALUE 0.
 01  WS-SEED-PATH              PIC X(256) VALUE SPACES.
 01  WS-STATE-PATH             PIC X(256) VALUE SPACES.
@@ -96,12 +123,38 @@ WORKING-STORAGE SECTION.
 01  WS-I                      PIC 9(4) COMP-5 VALUE 0.
 01  WS-SIGNER-ID              PIC X(12) VALUE SPACES.
 
+*> Leaf state and standard LMS
+COPY "lms-area.cpy".
+01  WS-LEAVES-PATH            PIC X(256) VALUE SPACES.
+01  WS-LOCK-PATH              PIC X(256) VALUE SPACES.
+01  WS-ALGO                   PIC X(21) VALUE SPACES.
+01  WS-ALGO-OLD               PIC X(21) VALUE "L-LMS-SHA256-RESEARCH".
+01  WS-STD                    PIC 9 VALUE 0.
+01  WS-STATE-VER              PIC 9 VALUE 0.
+01  WS-STATE-OK               PIC 9 VALUE 0.
+01  WS-STATE-KEY              PIC X(80) VALUE SPACES.
+01  WS-STATE-LINES            PIC 9(6) COMP-5 VALUE 0.
+01  WS-NEXT-LEAF              PIC 9(6) COMP-5 VALUE 0.
+01  WS-LINE-LEAF              PIC 9(6) COMP-5 VALUE 0.
+01  WS-SAME-LEAF              PIC 9(6) COMP-5 VALUE 0.
+01  WS-ENDED                  PIC 9 VALUE 0.
+01  WS-TEXT                   PIC X(379) VALUE SPACES.
+01  WS-CHK-MODE               PIC X(1) VALUE "V".
+01  WS-COMMITMENT             PIC X(64) VALUE SPACES.
+01  WS-PUB-HEX                PIC X(112) VALUE SPACES.
+01  WS-SIG-HEX                PIC X(5120) VALUE SPACES.
+01  WS-SIG-HEX-LEN            PIC 9(4) COMP-5 VALUE 0.
+01  WS-HEX-MODE               PIC X(1) VALUE "E".
+01  WS-HEX-BYTES              PIC X(4096) VALUE LOW-VALUES.
+01  WS-HEX-LEN                PIC 9(4) COMP-5 VALUE 0.
+01  WS-HEX-TEXT               PIC X(8192) VALUE SPACES.
+01  WS-HEX-ERR                PIC 9 VALUE 0.
+01  WS-RAW-HASH               PIC X(64) VALUE SPACES.
+01  WS-PIECE                  PIC 9(4) COMP-5 VALUE 0.
+
 PROCEDURE DIVISION.
 MAIN-PARA.
-    ACCEPT WS-CMD FROM COMMAND-LINE
-    UNSTRING FUNCTION TRIM(WS-CMD) DELIMITED BY ALL SPACE
-        INTO WS-OP WS-A1 WS-A2 WS-A3 WS-A4 WS-A5 WS-A6 WS-A7 WS-A8 WS-A9 WS-A10
-    END-UNSTRING
+    PERFORM READ-ARGUMENTS
 
     EVALUATE FUNCTION UPPER-CASE(FUNCTION TRIM(WS-OP))
         WHEN "KEYGEN"      PERFORM DO-CLI-KEYGEN
@@ -114,7 +167,33 @@ MAIN-PARA.
             MOVE 1 TO RETURN-CODE
             STOP RUN
     END-EVALUATE
+    IF WS-LOCK-PATH NOT = SPACES CLOSE LOCK-FILE END-IF
     STOP RUN.
+
+*> An argument that does not fit is refused. A path that is cut names another file.
+READ-ARGUMENTS.
+    MOVE SPACES TO WS-ARG-TBL
+    ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
+    IF WS-ARGC > 11
+        DISPLAY "PQ FAIL: too many arguments" UPON SYSERR
+        MOVE 1 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-ARGC
+        MOVE SPACES TO WS-ARG
+        ACCEPT WS-ARG FROM ARGUMENT-VALUE
+        IF WS-ARG(241:) NOT = SPACES
+            DISPLAY "PQ FAIL: argument " WS-I " is longer than 240 characters" UPON SYSERR
+            MOVE 1 TO RETURN-CODE
+            STOP RUN
+        END-IF
+        IF WS-I = 1
+            MOVE WS-ARG TO WS-OP
+        ELSE
+            MOVE WS-ARG TO WS-A(WS-I - 1)
+        END-IF
+    END-PERFORM
+    .
 
 DERIVE-SEED.
     *> Hash arbitrary seed phrase to canonical 64-hex seed
@@ -182,10 +261,61 @@ READ-SEED-FILE.
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-SEED-HEX WS-SHA-ERR
     .
 
+*> One process at a time may use a state file. The lock goes with the process.
+TAKE-STATE-LOCK.
+    MOVE SPACES TO WS-LOCK-PATH WS-LEAVES-PATH
+    STRING FUNCTION TRIM(WS-STATE-PATH) ".lock" DELIMITED BY SIZE INTO WS-LOCK-PATH
+    STRING FUNCTION TRIM(WS-STATE-PATH) ".leaves" DELIMITED BY SIZE INTO WS-LEAVES-PATH
+    OPEN OUTPUT LOCK-FILE
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "PQ-SAFE REFUSED: another process uses this key, or " FUNCTION TRIM(WS-LOCK-PATH)
+                " cannot be written (status=" WS-FSTAT ")" UPON SYSERR
+        MOVE 3 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    .
+
+*> Seed and key identifier of a standard key, both from the seed file. The height
+*> is part of the text, so one seed never gives two trees with the same leaves.
+DERIVE-STANDARD-KEY.
+    MOVE "B" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "LMS-SEED|" WS-HEIGHT-D "|" WS-SEED-HEX DELIMITED BY SIZE INTO WS-SHA-DATA
+    MOVE 76 TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-RAW-HASH WS-SHA-ERR
+    MOVE WS-RAW-HASH(1:32) TO LMS-SEED
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "LMS-KEYID|" WS-HEIGHT-D "|" WS-SEED-HEX DELIMITED BY SIZE INTO WS-SHA-DATA
+    MOVE 77 TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-RAW-HASH WS-SHA-ERR
+    MOVE WS-RAW-HASH(1:16) TO LMS-KEY-ID
+    *> LMS_SHA256_M32_H5 or _H10, LMOTS_SHA256_N32_W4
+    MOVE 3 TO LMS-OTS-TYPE
+    IF WS-HEIGHT = 5 MOVE 5 TO LMS-TREE-TYPE ELSE MOVE 6 TO LMS-TREE-TYPE END-IF
+    .
+
+*> The value for the key registry, from the public key in LMS-PUB
+MAKE-COMMITMENT.
+    MOVE LMS-PUB(1:56) TO WS-HEX-BYTES
+    MOVE 56 TO WS-HEX-LEN
+    MOVE "E" TO WS-HEX-MODE
+    CALL "HEX-CODEC" USING WS-HEX-MODE WS-HEX-BYTES WS-HEX-LEN WS-HEX-TEXT WS-HEX-ERR
+    MOVE WS-HEX-TEXT(1:112) TO WS-PUB-HEX
+    MOVE "C" TO WS-CHK-MODE
+    CALL "LMS-CHECK" USING WS-CHK-MODE WS-COMMITMENT WS-HEIGHT WS-LEAF-IDX WS-TEXT
+                           WS-PUB-HEX WS-SIG-HEX WS-SIG-HEX-LEN WS-PQ-STAT
+    .
+
+SET-STANDARD-NAME.
+    MOVE "LMS-SHA256-M32-H5-W4" TO WS-ALGO
+    IF WS-HEIGHT = 10 MOVE "LMS-SHA256-M32-H10-W4" TO WS-ALGO END-IF
+    .
+
 DO-CLI-KEYGEN-SAFE.
-    *> Usage: ledgerbol-pq KEYGEN-SAFE <seed-file> <state-file> <height> <out-pub-file>
+    *> Usage: ledgerbol-pq KEYGEN-SAFE <seed-file> <state-file> <height> <out-pub-file> [L-LMS]
     IF WS-A1 = SPACES OR WS-A2 = SPACES OR WS-A3 = SPACES OR WS-A4 = SPACES
-        DISPLAY "PQ-KEYGEN-SAFE FAIL: missing seed-file, state-file, height, or pub-file"
+        OR (WS-A5 NOT = SPACES AND WS-A5 NOT = "L-LMS")
+        DISPLAY "PQ-KEYGEN-SAFE FAIL: usage: KEYGEN-SAFE seed-file state-file height pub-file [L-LMS]"
             UPON SYSERR
         MOVE 1 TO RETURN-CODE
         EXIT PARAGRAPH
@@ -194,46 +324,309 @@ DO-CLI-KEYGEN-SAFE.
     MOVE FUNCTION TRIM(WS-A2) TO WS-STATE-PATH
     MOVE FUNCTION NUMVAL(FUNCTION TRIM(WS-A3)) TO WS-HEIGHT WS-HEIGHT-D
     MOVE FUNCTION TRIM(WS-A4) TO WS-PUB-PATH
+    MOVE 0 TO WS-STD
+    IF WS-A5 = SPACES
+        MOVE 1 TO WS-STD
+        IF WS-HEIGHT NOT = 5 AND WS-HEIGHT NOT = 10
+            DISPLAY "PQ-KEYGEN-SAFE FAIL: a standard LMS key has height 05 (32 files) or 10 (1024 files). "
+                    "Add L-LMS for the research scheme with heights 01 to 10" UPON SYSERR
+            MOVE 1 TO RETURN-CODE
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    PERFORM CHECK-PUB-TARGET
+    IF WS-ENDED = 0
+        MOVE 1 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM TAKE-STATE-LOCK
+
+    *> A second key generation would count from leaf 0 again with the same key
+    OPEN INPUT STATE-FILE
+    IF WS-FSTAT = "05"
+        CLOSE STATE-FILE
+    ELSE
+        IF WS-FSTAT = "00" CLOSE STATE-FILE END-IF
+        DISPLAY "PQ-KEYGEN-SAFE REFUSED: " FUNCTION TRIM(WS-STATE-PATH) " exists. The same key made again "
+                "would use its one-time leaves twice. Use a new seed file and a new state file" UPON SYSERR
+        MOVE 3 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
     PERFORM READ-SEED-FILE
 
-    MOVE "K" TO WS-PQ-OP
-    CALL "PQ-LMS" USING WS-PQ-OP WS-SEED-HEX WS-HEIGHT WS-LEAF-IDX
-                        WS-MSG-HASH WS-PUB-ROOT WS-SIG-TBL WS-AUTH-TBL
-                        WS-PQ-STAT
+    IF WS-STD = 1
+        PERFORM SET-STANDARD-NAME
+        PERFORM DERIVE-STANDARD-KEY
+        MOVE "K" TO LMS-OP
+        CALL "LMS" USING LMS-AREA
+        MOVE LMS-STATUS TO WS-PQ-STAT
+        IF WS-PQ-STAT = 0 PERFORM MAKE-COMMITMENT END-IF
+        MOVE WS-COMMITMENT TO WS-PUB-ROOT
+    ELSE
+        MOVE WS-ALGO-OLD TO WS-ALGO
+        MOVE "K" TO WS-PQ-OP
+        CALL "PQ-LMS" USING WS-PQ-OP WS-SEED-HEX WS-HEIGHT WS-LEAF-IDX
+                            WS-MSG-HASH WS-PUB-ROOT WS-SIG-TBL WS-AUTH-TBL
+                            WS-PQ-STAT
+    END-IF
     IF WS-PQ-STAT NOT = 0
         DISPLAY "PQ-KEYGEN-SAFE FAIL (height=" WS-HEIGHT-D ")" UPON SYSERR
         MOVE 1 TO RETURN-CODE
         EXIT PARAGRAPH
     END-IF
 
-    *> Initialize durable leaf-allocation state (NEXT-LEAF=0000)
-    OPEN OUTPUT STATE-FILE
-    IF WS-FSTAT NOT = "00"
-        DISPLAY "PQ-KEYGEN-SAFE FAIL: Cannot write state file" UPON SYSERR
-        MOVE 1 TO RETURN-CODE
-        EXIT PARAGRAPH
-    END-IF
-    MOVE SPACES TO STATE-REC
-    STRING "PQ-STATE-V1|NEXT-LEAF|0000|HEIGHT|" WS-HEIGHT-D "|ROOT|" WS-PUB-ROOT
-        DELIMITED BY SIZE INTO STATE-REC
-    END-STRING
-    WRITE STATE-REC
-    CLOSE STATE-FILE
-
+    *> The state comes last. If both paths name one file, it exists by then.
     OPEN OUTPUT PUB-FILE
     MOVE SPACES TO PUB-REC
     STRING "PQ-PUB|" WS-HEIGHT-D "|" WS-PUB-ROOT DELIMITED BY SIZE INTO PUB-REC
-    WRITE PUB-REC
-    CLOSE PUB-FILE
+    IF WS-FSTAT = "00" WRITE PUB-REC END-IF
+    IF WS-FSTAT = "00" AND WS-STD = 1
+        MOVE SPACES TO PUB-REC
+        STRING "LMS-PUB|" WS-PUB-HEX DELIMITED BY SIZE INTO PUB-REC
+        WRITE PUB-REC
+    END-IF
+    IF WS-FSTAT = "00" CLOSE PUB-FILE END-IF
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "PQ-KEYGEN-SAFE FAIL: Cannot write " FUNCTION TRIM(WS-PUB-PATH) UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-STD = 1 PERFORM WRITE-LEAVES END-IF
+    MOVE WS-PUB-ROOT TO WS-STATE-ROOT
+    MOVE 0 TO WS-NEXT-LEAF WS-STATE-VER
+    PERFORM STORE-NEXT-LEAF
+    IF WS-STATE-OK = 0
+        DISPLAY "PQ-KEYGEN-SAFE FAIL: cannot write a new state file " FUNCTION TRIM(WS-STATE-PATH) UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+
     DISPLAY "PQ-KEYGEN-SAFE OK: height=" WS-HEIGHT-D " root=" WS-PUB-ROOT
+            " algorithm=" FUNCTION TRIM(WS-ALGO)
     MOVE 0 TO RETURN-CODE
+    .
+
+*> A wrong path must not cost a seed, a state file or a payment file. WS-ENDED is 1
+*> if the output may be written: it is new, empty, or was a file of the same kind.
+CHECK-PUB-TARGET.
+    MOVE 1 TO WS-ENDED
+    IF WS-PUB-PATH = WS-STATE-PATH OR WS-PUB-PATH = WS-SEED-PATH MOVE 0 TO WS-ENDED END-IF
+    OPEN INPUT PUB-FILE
+    IF WS-FSTAT = "00"
+        MOVE SPACES TO PUB-REC
+        READ PUB-FILE END-READ
+        IF WS-FSTAT NOT = "10" AND PUB-REC(1:7) NOT = "PQ-PUB|" MOVE 0 TO WS-ENDED END-IF
+        CLOSE PUB-FILE
+    END-IF
+    IF WS-ENDED = 0
+        DISPLAY "PQ-KEYGEN-SAFE REFUSED: " FUNCTION TRIM(WS-PUB-PATH)
+                " is another kind of file and would be lost" UPON SYSERR
+    END-IF
+    .
+
+CHECK-SIG-TARGET.
+    MOVE 1 TO WS-ENDED
+    *> A device holds nothing to lose, and reading from a pipe would wait forever
+    IF WS-SIG-PATH(1:5) = "/dev/" EXIT PARAGRAPH END-IF
+    OPEN INPUT SIG-FILE
+    IF WS-FSTAT = "00"
+        MOVE SPACES TO SIG-REC
+        READ SIG-FILE END-READ
+        IF WS-FSTAT NOT = "10" AND SIG-REC(1:4) NOT = "SIG-" MOVE 0 TO WS-ENDED END-IF
+        CLOSE SIG-FILE
+    END-IF
+    IF WS-ENDED = 0
+        DISPLAY "PQ-SIGN-SAFE REFUSED: " FUNCTION TRIM(WS-SIG-PATH)
+                " is not a signature file and would be lost" UPON SYSERR
+    END-IF
+    .
+
+*> The leaf values are public. They only save building the tree for each signature.
+WRITE-LEAVES.
+    OPEN OUTPUT LEAVES-FILE
+    IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
+    COMPUTE WS-MAX-LEAVES = 2 ** WS-HEIGHT
+    MOVE "E" TO WS-HEX-MODE
+    MOVE 32 TO WS-HEX-LEN
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-MAX-LEAVES
+        MOVE LMS-LEAF-VALUE(WS-I) TO WS-HEX-BYTES
+        CALL "HEX-CODEC" USING WS-HEX-MODE WS-HEX-BYTES WS-HEX-LEN WS-HEX-TEXT WS-HEX-ERR
+        MOVE WS-HEX-TEXT(1:64) TO LEAVES-REC
+        WRITE LEAVES-REC
+    END-PERFORM
+    CLOSE LEAVES-FILE
+    .
+
+READ-LEAVES.
+    MOVE 0 TO LMS-HAVE-LEAVES
+    OPEN INPUT LEAVES-FILE
+    IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
+    MOVE 1 TO LMS-HAVE-LEAVES
+    MOVE "D" TO WS-HEX-MODE
+    MOVE 32 TO WS-HEX-LEN
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-MAX-LEAVES OR LMS-HAVE-LEAVES = 0
+        MOVE SPACES TO LEAVES-REC
+        READ LEAVES-FILE END-READ
+        MOVE LEAVES-REC TO WS-HEX-TEXT
+        CALL "HEX-CODEC" USING WS-HEX-MODE WS-HEX-BYTES WS-HEX-LEN WS-HEX-TEXT WS-HEX-ERR
+        IF WS-FSTAT NOT = "00" OR WS-HEX-ERR NOT = 0
+            MOVE 0 TO LMS-HAVE-LEAVES
+        ELSE
+            MOVE WS-HEX-BYTES(1:32) TO LMS-LEAF-VALUE(WS-I)
+        END-IF
+    END-PERFORM
+    CLOSE LEAVES-FILE
+    .
+
+*> The state file gets one line for each signature, and the highest number counts.
+*> A line that a crash cut off belongs to a signature that was never released.
+*> Its leaf is skipped, because damage could look the same.
+*> State files from before v5.3.0 begin with a line of version 1. It is marked VM
+*> at the first signature, because older programs would read only that line.
+READ-STATE.
+    MOVE 0 TO WS-STATE-OK WS-STATE-VER WS-NEXT-LEAF WS-STATE-LINES WS-SAME-LEAF
+    MOVE SPACES TO WS-STATE-KEY WS-STATE-ROOT WS-ALGO
+    OPEN INPUT STATE-FILE
+    IF WS-FSTAT NOT = "00"
+        IF WS-FSTAT = "05" CLOSE STATE-FILE END-IF
+        DISPLAY "PQ-SIGN-SAFE REFUSED: Missing durable leaf state file" UPON SYSERR
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 1 TO WS-STATE-OK
+    PERFORM UNTIL WS-STATE-OK = 0
+        MOVE SPACES TO STATE-REC
+        READ STATE-FILE END-READ
+        IF WS-FSTAT = "10" EXIT PERFORM END-IF
+        ADD 1 TO WS-STATE-LINES
+        IF WS-STATE-LINES > 9999 MOVE 0 TO WS-STATE-OK END-IF
+        IF STATE-REC NOT = SPACES PERFORM TAKE-STATE-LINE END-IF
+    END-PERFORM
+    CLOSE STATE-FILE
+    IF WS-STATE-OK = 0 OR WS-STATE-VER = 0
+        MOVE 0 TO WS-STATE-OK
+        DISPLAY "PQ-SIGN-SAFE REFUSED: Empty or corrupted durable state file" UPON SYSERR
+        EXIT PARAGRAPH
+    END-IF
+    MOVE FUNCTION NUMVAL(WS-STATE-KEY(9:2)) TO WS-STATE-H
+    .
+
+TAKE-STATE-LINE.
+    *> The first line tells the key
+    IF WS-STATE-VER = 0
+        IF (STATE-REC(1:11) = "PQ-STATE-V1" OR STATE-REC(1:11) = "PQ-STATE-VM")
+            AND STATE-REC(12:11) = "|NEXT-LEAF|" AND STATE-REC(23:4) IS NUMERIC
+            AND STATE-REC(27:8) = "|HEIGHT|" AND STATE-REC(35:2) IS NUMERIC
+            MOVE 2 TO WS-STATE-VER
+            IF STATE-REC(11:1) = "1" MOVE 1 TO WS-STATE-VER END-IF
+            MOVE STATE-REC(27:80) TO WS-STATE-KEY
+            IF STATE-REC(37:6) = "|ROOT|" MOVE STATE-REC(43:64) TO WS-STATE-ROOT END-IF
+            MOVE WS-ALGO-OLD TO WS-ALGO
+            MOVE FUNCTION NUMVAL(STATE-REC(23:4)) TO WS-NEXT-LEAF
+            EXIT PARAGRAPH
+        END-IF
+        IF STATE-REC(1:22) = "PQ-STATE-V2|NEXT-LEAF|" AND STATE-REC(23:4) IS NUMERIC
+            AND STATE-REC(27:8) = "|HEIGHT|" AND STATE-REC(35:2) IS NUMERIC
+            AND STATE-REC(37:6) = "|ROOT|" AND STATE-REC(107:1) = "|"
+            AND STATE-REC(129:) = "|END"
+            MOVE 2 TO WS-STATE-VER
+            MOVE STATE-REC(27:80) TO WS-STATE-KEY
+            MOVE STATE-REC(43:64) TO WS-STATE-ROOT
+            MOVE STATE-REC(108:21) TO WS-ALGO
+        ELSE
+            MOVE 0 TO WS-STATE-OK
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    *> The oldest state files do not name the key. The first signature adds it.
+    IF WS-STATE-ROOT = SPACES AND STATE-REC(27:10) = WS-STATE-KEY(1:10)
+        AND STATE-REC(37:6) = "|ROOT|" AND WS-FSTAT = "00"
+        AND STATE-REC(1:22) = "PQ-STATE-V2|NEXT-LEAF|" AND STATE-REC(23:4) IS NUMERIC
+        AND STATE-REC(108:21) = WS-ALGO AND STATE-REC(129:) = "|END"
+        MOVE STATE-REC(27:80) TO WS-STATE-KEY
+        MOVE STATE-REC(43:64) TO WS-STATE-ROOT
+    END-IF
+    IF WS-FSTAT = "00" AND STATE-REC(1:22) = "PQ-STATE-V2|NEXT-LEAF|"
+        AND STATE-REC(23:4) IS NUMERIC AND STATE-REC(27:80) = WS-STATE-KEY
+        AND STATE-REC(108:21) = WS-ALGO AND STATE-REC(129:) = "|END"
+        MOVE FUNCTION NUMVAL(STATE-REC(23:4)) TO WS-LINE-LEAF
+        IF WS-LINE-LEAF > WS-NEXT-LEAF MOVE WS-LINE-LEAF TO WS-NEXT-LEAF END-IF
+        IF WS-LINE-LEAF = WS-LEAF-DISP ADD 1 TO WS-SAME-LEAF END-IF
+    ELSE
+        ADD 1 TO WS-NEXT-LEAF
+    END-IF
+    .
+
+*> Adds a line with WS-NEXT-LEAF, syncs it and reads it back. WS-STATE-OK is 1 if
+*> the leaf below it belongs to this process alone. The lock has the name of the
+*> state file, so a second signer that uses a link gets past it. But both add their
+*> line to the same file before they read it back, so at least the later one sees
+*> two lines with one number and gives up. Nothing in the file is ever removed.
+*> COBOL does not see an error of the sync itself (SPEC 3.4).
+STORE-NEXT-LEAF.
+    MOVE 0 TO WS-STATE-OK
+    MOVE WS-NEXT-LEAF TO WS-LEAF-DISP
+    IF WS-STATE-VER = 1
+        PERFORM MARK-OLD-STATE
+        IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
+    END-IF
+    OPEN EXTEND STATE-FILE
+    IF WS-STATE-VER = 0
+        *> A new key needs a new file, also if it appeared a moment ago
+        IF WS-FSTAT = "00" CLOSE STATE-FILE MOVE "99" TO WS-FSTAT END-IF
+        IF WS-FSTAT = "05" MOVE "00" TO WS-FSTAT END-IF
+    END-IF
+    IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
+    IF WS-STATE-VER > 0
+        *> Ends a line that a crash cut off
+        MOVE SPACES TO STATE-REC
+        WRITE STATE-REC
+    END-IF
+    MOVE SPACES TO STATE-REC
+    STRING "PQ-STATE-V2|NEXT-LEAF|" WS-LEAF-DISP "|HEIGHT|" WS-HEIGHT-D
+           "|ROOT|" WS-STATE-ROOT "|" WS-ALGO "|END"
+        DELIMITED BY SIZE INTO STATE-REC
+    END-STRING
+    IF WS-FSTAT = "00" WRITE STATE-REC END-IF
+    IF WS-FSTAT NOT = "00"
+        CLOSE STATE-FILE
+        EXIT PARAGRAPH
+    END-IF
+    *> Only CLOSE writes the buffer, and COMMIT syncs the files that are open
+    CLOSE STATE-FILE
+    IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
+    OPEN EXTEND STATE-FILE
+    IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
+    COMMIT
+    CLOSE STATE-FILE
+    IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
+    PERFORM READ-STATE
+    IF WS-NEXT-LEAF NOT = WS-LEAF-DISP OR WS-SAME-LEAF NOT = 1 MOVE 0 TO WS-STATE-OK END-IF
+    .
+
+*> Two signers may do this at once, because both write the same letter
+MARK-OLD-STATE.
+    OPEN I-O MARK-FILE
+    IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
+    READ MARK-FILE END-READ
+    IF WS-FSTAT = "00" AND MARK-REC(1:10) = "PQ-STATE-V"
+        MOVE "PQ-STATE-VM" TO MARK-REC
+        REWRITE MARK-REC
+    END-IF
+    IF WS-FSTAT = "00"
+        CLOSE MARK-FILE
+    ELSE
+        CLOSE MARK-FILE
+        MOVE "30" TO WS-FSTAT
+    END-IF
     .
 
 DO-CLI-SIGN-SAFE.
     *> Usage: ledgerbol-pq SIGN-SAFE <seed-file> <state-file> <height> <signer>
     *>        <ledger-id> <purpose> <expiry8> <txn-file> <sig-file> [APPEND]
     IF WS-A1 = SPACES OR WS-A2 = SPACES OR WS-A8 = SPACES OR WS-A9 = SPACES
-        DISPLAY "PQ-SIGN-SAFE FAIL: missing required arguments" UPON SYSERR
+        OR WS-A4(13:) NOT = SPACES OR WS-A5(25:) NOT = SPACES
+        OR WS-A6(17:) NOT = SPACES OR WS-A7(9:) NOT = SPACES
+        DISPLAY "PQ-SIGN-SAFE FAIL: missing or too long arguments" UPON SYSERR
         MOVE 1 TO RETURN-CODE
         EXIT PARAGRAPH
     END-IF
@@ -245,166 +638,204 @@ DO-CLI-SIGN-SAFE.
     MOVE FUNCTION TRIM(WS-A6) TO WS-PURPOSE
     MOVE FUNCTION TRIM(WS-A7) TO WS-EXPIRY
     MOVE FUNCTION TRIM(WS-A9) TO WS-SIG-PATH
-
-    *> 1. Read durable leaf state and refuse exhausted/corrupted tree
-    OPEN INPUT STATE-FILE
-    IF WS-FSTAT NOT = "00"
-        DISPLAY "PQ-SIGN-SAFE REFUSED: Missing durable leaf state file" UPON SYSERR
-        MOVE 3 TO RETURN-CODE
+    PERFORM CHECK-SIG-TARGET
+    IF WS-ENDED = 0
+        MOVE 1 TO RETURN-CODE
         EXIT PARAGRAPH
     END-IF
-    MOVE SPACES TO STATE-REC
-    READ STATE-FILE
-        AT END
-            DISPLAY "PQ-SIGN-SAFE REFUSED: Empty durable state file" UPON SYSERR
-            CLOSE STATE-FILE
-            MOVE 3 TO RETURN-CODE
-            EXIT PARAGRAPH
-    END-READ
-    CLOSE STATE-FILE
 
-    IF STATE-REC(1:22) NOT = "PQ-STATE-V1|NEXT-LEAF|"
-        OR STATE-REC(23:4) IS NOT NUMERIC
-        OR STATE-REC(27:8) NOT = "|HEIGHT|"
-        OR STATE-REC(35:2) IS NOT NUMERIC
-        DISPLAY "PQ-SIGN-SAFE REFUSED: Corrupted durable state file" UPON SYSERR
+    *> 1. The key and its next leaf
+    PERFORM TAKE-STATE-LOCK
+    PERFORM READ-STATE
+    IF WS-STATE-OK = 0
         MOVE 3 TO RETURN-CODE
         EXIT PARAGRAPH
-    END-IF
-    MOVE FUNCTION NUMVAL(STATE-REC(35:2)) TO WS-STATE-H
-    MOVE SPACES TO WS-STATE-ROOT
-    IF STATE-REC(37:6) = "|ROOT|"
-        MOVE STATE-REC(43:64) TO WS-STATE-ROOT
     END-IF
     IF WS-HEIGHT < 1 OR WS-HEIGHT > 10 OR WS-HEIGHT NOT = WS-STATE-H
         DISPLAY "PQ-SIGN-SAFE REFUSED: Height mismatch against durable state file" UPON SYSERR
         MOVE 3 TO RETURN-CODE
         EXIT PARAGRAPH
     END-IF
-    MOVE FUNCTION NUMVAL(STATE-REC(23:4)) TO WS-LEAF-IDX WS-LEAF-D
     COMPUTE WS-MAX-LEAVES = 2 ** WS-HEIGHT
-    IF WS-LEAF-IDX >= WS-MAX-LEAVES
+    IF WS-NEXT-LEAF >= WS-MAX-LEAVES
         DISPLAY "PQ-SIGN-SAFE REFUSED: One-time leaf budget exhausted (rotate key!)"
             UPON SYSERR
         MOVE 3 TO RETURN-CODE
         EXIT PARAGRAPH
     END-IF
+    MOVE WS-NEXT-LEAF TO WS-LEAF-IDX WS-LEAF-D
+    MOVE 1 TO WS-STD
+    IF WS-ALGO = WS-ALGO-OLD MOVE 0 TO WS-STD END-IF
 
-    *> 2. Durably advance NEXT-LEAF on disk BEFORE emitting any signature (crash-safe non-reuse)
-    COMPUTE WS-LEAF-DISP = WS-LEAF-IDX + 1
-    OPEN OUTPUT STATE-FILE
-    IF WS-FSTAT NOT = "00"
-        DISPLAY "PQ-SIGN-SAFE REFUSED: Cannot persist incremented leaf state" UPON SYSERR
+    *> 2. The seed and the text to sign
+    PERFORM READ-SEED-FILE
+    PERFORM HASH-FOR-SIGNING
+    IF WS-SHA-ERR NOT = 0
+        DISPLAY "PQ-SIGN-SAFE FAIL: Cannot hash target file" UPON SYSERR
+        MOVE 1 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+
+    *> 3. The signature, only in memory, and only with the key of the state file
+    IF WS-STD = 1
+        PERFORM SIGN-STANDARD
+    ELSE
+        MOVE "S" TO WS-PQ-OP
+        CALL "PQ-LMS" USING WS-PQ-OP WS-SEED-HEX WS-HEIGHT WS-LEAF-IDX
+                            WS-MSG-HASH WS-PUB-ROOT WS-SIG-TBL WS-AUTH-TBL
+                            WS-PQ-STAT
+        IF WS-STATE-ROOT = SPACES MOVE WS-PUB-ROOT TO WS-STATE-ROOT END-IF
+    END-IF
+    IF WS-PQ-STAT NOT = 0 OR WS-PUB-ROOT NOT = WS-STATE-ROOT
+        DISPLAY "PQ-SIGN-SAFE REFUSED: the seed file does not give the key in the state file" UPON SYSERR
+        MOVE 3 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+
+    *> 4. The leaf is used once this is on disk, and nothing is released before
+    ADD 1 TO WS-NEXT-LEAF
+    PERFORM STORE-NEXT-LEAF
+    IF WS-STATE-OK = 0
+        DISPLAY "PQ-SIGN-SAFE REFUSED: the next leaf number could not be stored, or another process "
+                "took the same one. No signature was made. Sign again" UPON SYSERR
         MOVE 4 TO RETURN-CODE
         EXIT PARAGRAPH
     END-IF
-    MOVE SPACES TO STATE-REC
-    IF WS-STATE-ROOT NOT = SPACES
-        STRING "PQ-STATE-V1|NEXT-LEAF|" WS-LEAF-DISP "|HEIGHT|" WS-HEIGHT-D
-               "|ROOT|" WS-STATE-ROOT
-            DELIMITED BY SIZE INTO STATE-REC
-        END-STRING
-    ELSE
-        STRING "PQ-STATE-V1|NEXT-LEAF|" WS-LEAF-DISP "|HEIGHT|" WS-HEIGHT-D
-            DELIMITED BY SIZE INTO STATE-REC
-        END-STRING
+
+    *> 5. Release
+    PERFORM OPEN-SIGNATURE
+    IF WS-FSTAT = "00" PERFORM WRITE-ENVELOPE END-IF
+    IF WS-FSTAT = "00" CLOSE SIG-FILE END-IF
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "PQ-SIGN-SAFE FAIL: Cannot write " FUNCTION TRIM(WS-SIG-PATH) " (status=" WS-FSTAT
+                "). Leaf " WS-LEAF-D " is used, so give the file a new number and sign again" UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        EXIT PARAGRAPH
     END-IF
-    WRITE STATE-REC
-    CLOSE STATE-FILE
 
-    *> 3. Read secret seed from file (never argv) & compute dual-hash (SHA-256 + SHA-512)
-    PERFORM READ-SEED-FILE
+    DISPLAY "PQ-SIGN-SAFE OK: v2 dual-hash signer=" FUNCTION TRIM(WS-SIGNER-ID)
+            " leaf=" WS-LEAF-D " ledger=" FUNCTION TRIM(WS-LEDGER-ID)
+            " algorithm=" FUNCTION TRIM(WS-ALGO)
+    MOVE 0 TO RETURN-CODE
+    .
 
+*> Three hashes of the file, the 379-byte text, and its digest for L-LMS
+HASH-FOR-SIGNING.
     MOVE "F" TO WS-SHA-MODE
     MOVE SPACES TO WS-SHA-DATA
     MOVE FUNCTION TRIM(WS-A8) TO WS-SHA-DATA
     MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-A8)) TO WS-SHA-LEN
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-RAW-MSG-SHA WS-SHA-ERR
-    IF WS-SHA-ERR NOT = 0
-        DISPLAY "PQ-SIGN-SAFE FAIL: Cannot SHA-256 hash target file" UPON SYSERR
-        MOVE 1 TO RETURN-CODE
-        EXIT PARAGRAPH
-    END-IF
+    IF WS-SHA-ERR NOT = 0 EXIT PARAGRAPH END-IF
     CALL "SHA512" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-SHA512-HEX WS-SHA-ERR
-    IF WS-SHA-ERR NOT = 0
-        DISPLAY "PQ-SIGN-SAFE FAIL: Cannot SHA-512 hash target file" UPON SYSERR
-        MOVE 1 TO RETURN-CODE
-        EXIT PARAGRAPH
-    END-IF
+    IF WS-SHA-ERR NOT = 0 EXIT PARAGRAPH END-IF
     CALL "SHA3-512" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-SHA3-HEX WS-SHA-ERR
-    IF WS-SHA-ERR NOT = 0
-        DISPLAY "PQ-SIGN-SAFE FAIL: Cannot SHA3-512 hash target file" UPON SYSERR
-        MOVE 1 TO RETURN-CODE
-        EXIT PARAGRAPH
-    END-IF
-
-    *> 4. Domain-separated v2 digest binding LEDGER-ID + PURPOSE + EXPIRY + SHA-256 + SHA-512 + SHA3-512 (379 bytes)
-    MOVE "M" TO WS-SHA-MODE
-    MOVE SPACES TO WS-SHA-DATA
+    IF WS-SHA-ERR NOT = 0 EXIT PARAGRAPH END-IF
     STRING "PQ-V2|" WS-LEDGER-ID "|" WS-PURPOSE "|" WS-EXPIRY "|"
            WS-RAW-MSG-SHA "|" WS-SHA512-HEX "|" WS-SHA3-HEX
-        DELIMITED BY SIZE INTO WS-SHA-DATA
+        DELIMITED BY SIZE INTO WS-TEXT
     END-STRING
+    MOVE "M" TO WS-SHA-MODE
+    MOVE WS-TEXT TO WS-SHA-DATA
     MOVE 379 TO WS-SHA-LEN
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MSG-HASH WS-SHA-ERR
+    .
 
-    MOVE "S" TO WS-PQ-OP
-    CALL "PQ-LMS" USING WS-PQ-OP WS-SEED-HEX WS-HEIGHT WS-LEAF-IDX
-                        WS-MSG-HASH WS-PUB-ROOT WS-SIG-TBL WS-AUTH-TBL
-                        WS-PQ-STAT
-    IF WS-PQ-STAT NOT = 0
-        DISPLAY "PQ-SIGN-SAFE FAIL (status=" WS-PQ-STAT ")" UPON SYSERR
-        MOVE 1 TO RETURN-CODE
-        EXIT PARAGRAPH
+*> Damaged or missing leaf values give another public key. Then the tree is built
+*> and the values are stored again.
+SIGN-STANDARD.
+    PERFORM DERIVE-STANDARD-KEY
+    MOVE WS-LEAF-IDX TO LMS-LEAF
+    MOVE WS-TEXT TO LMS-MSG
+    MOVE 379 TO LMS-MSG-LEN
+    MOVE SPACES TO WS-PUB-ROOT
+    PERFORM READ-LEAVES
+    IF LMS-HAVE-LEAVES = 1 PERFORM SIGN-WITH-LEAVES END-IF
+    IF WS-PUB-ROOT NOT = WS-STATE-ROOT
+        MOVE "K" TO LMS-OP
+        CALL "LMS" USING LMS-AREA
+        MOVE LMS-STATUS TO WS-PQ-STAT
+        IF WS-PQ-STAT NOT = 0 EXIT PARAGRAPH END-IF
+        PERFORM SIGN-WITH-LEAVES
+        IF WS-PUB-ROOT NOT = WS-STATE-ROOT EXIT PARAGRAPH END-IF
+        PERFORM WRITE-LEAVES
     END-IF
 
+    MOVE LMS-SIG(1:4096) TO WS-HEX-BYTES
+    MOVE LMS-SIG-LEN TO WS-HEX-LEN
+    MOVE "E" TO WS-HEX-MODE
+    MOVE SPACES TO WS-HEX-TEXT
+    CALL "HEX-CODEC" USING WS-HEX-MODE WS-HEX-BYTES WS-HEX-LEN WS-HEX-TEXT WS-HEX-ERR
+    MOVE WS-HEX-TEXT TO WS-SIG-HEX
+    COMPUTE WS-SIG-HEX-LEN = 2 * WS-HEX-LEN
+    *> A signature made wrongly can give away more than its leaf should
+    MOVE "V" TO WS-CHK-MODE
+    CALL "LMS-CHECK" USING WS-CHK-MODE WS-COMMITMENT WS-HEIGHT WS-LEAF-IDX WS-TEXT
+                           WS-PUB-HEX WS-SIG-HEX WS-SIG-HEX-LEN WS-PQ-STAT
+    .
+
+SIGN-WITH-LEAVES.
+    MOVE "S" TO LMS-OP
+    CALL "LMS" USING LMS-AREA
+    MOVE LMS-STATUS TO WS-PQ-STAT
+    IF WS-PQ-STAT = 0
+        PERFORM MAKE-COMMITMENT
+        MOVE WS-COMMITMENT TO WS-PUB-ROOT
+    END-IF
+    .
+
+OPEN-SIGNATURE.
     IF FUNCTION UPPER-CASE(FUNCTION TRIM(WS-A10)) = "APPEND"
         OPEN EXTEND SIG-FILE
-        IF WS-FSTAT NOT = "00"
-            OPEN OUTPUT SIG-FILE
-        END-IF
+        IF WS-FSTAT = "35" OPEN OUTPUT SIG-FILE END-IF
+        IF WS-FSTAT = "05" MOVE "00" TO WS-FSTAT END-IF
     ELSE
         OPEN OUTPUT SIG-FILE
     END-IF
+    .
 
+WRITE-ENVELOPE.
     MOVE "SIG-VER|2" TO SIG-REC
-    WRITE SIG-REC
-    MOVE SPACES TO SIG-REC
-    STRING "SIG-META|" WS-LEDGER-ID "|" WS-PURPOSE "|L-LMS-SHA256-RESEARCH|" WS-EXPIRY
+    PERFORM PUT-SIG-LINE
+    STRING "SIG-META|" WS-LEDGER-ID "|" WS-PURPOSE "|" WS-ALGO "|" WS-EXPIRY
         DELIMITED BY SIZE INTO SIG-REC
     END-STRING
-    WRITE SIG-REC
-    MOVE SPACES TO SIG-REC
+    PERFORM PUT-SIG-LINE
     STRING "SIG-SHA512|" WS-SHA512-HEX DELIMITED BY SIZE INTO SIG-REC
-    WRITE SIG-REC
-    MOVE SPACES TO SIG-REC
+    PERFORM PUT-SIG-LINE
     STRING "SIG-SHA3|" WS-SHA3-HEX DELIMITED BY SIZE INTO SIG-REC
-    WRITE SIG-REC
-    MOVE SPACES TO SIG-REC
+    PERFORM PUT-SIG-LINE
     STRING "SIG-HDR|" WS-SIGNER-ID "|" WS-HEIGHT-D "|" WS-LEAF-D "|" WS-PUB-ROOT
         DELIMITED BY SIZE INTO SIG-REC
     END-STRING
-    WRITE SIG-REC
-    MOVE SPACES TO SIG-REC
+    PERFORM PUT-SIG-LINE
     STRING "SIG-MSG|" WS-RAW-MSG-SHA DELIMITED BY SIZE INTO SIG-REC
-    WRITE SIG-REC
-    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 133
-        MOVE SPACES TO SIG-REC
-        STRING "SIG-WOT|" WS-SIG-ITEM(WS-I) DELIMITED BY SIZE INTO SIG-REC
-        WRITE SIG-REC
-    END-PERFORM
-    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-HEIGHT
-        MOVE SPACES TO SIG-REC
-        STRING "SIG-AUT|" WS-AUTH-ITEM(WS-I) DELIMITED BY SIZE INTO SIG-REC
-        WRITE SIG-REC
-    END-PERFORM
+    PERFORM PUT-SIG-LINE
+    IF WS-STD = 1
+        STRING "SIG-PUB|" WS-PUB-HEX DELIMITED BY SIZE INTO SIG-REC
+        PERFORM PUT-SIG-LINE
+        PERFORM VARYING WS-PIECE FROM 1 BY 128 UNTIL WS-PIECE > WS-SIG-HEX-LEN
+            STRING "SIG-LMS|" WS-SIG-HEX(WS-PIECE:128) DELIMITED BY SIZE INTO SIG-REC
+            PERFORM PUT-SIG-LINE
+        END-PERFORM
+    ELSE
+        PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 133
+            STRING "SIG-WOT|" WS-SIG-ITEM(WS-I) DELIMITED BY SIZE INTO SIG-REC
+            PERFORM PUT-SIG-LINE
+        END-PERFORM
+        PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-HEIGHT
+            STRING "SIG-AUT|" WS-AUTH-ITEM(WS-I) DELIMITED BY SIZE INTO SIG-REC
+            PERFORM PUT-SIG-LINE
+        END-PERFORM
+    END-IF
     MOVE "SIG-END" TO SIG-REC
-    WRITE SIG-REC
-    CLOSE SIG-FILE
+    PERFORM PUT-SIG-LINE
+    .
 
-    DISPLAY "PQ-SIGN-SAFE OK: v2 dual-hash signer=" FUNCTION TRIM(WS-SIGNER-ID)
-            " leaf=" WS-LEAF-D " ledger=" FUNCTION TRIM(WS-LEDGER-ID)
-    MOVE 0 TO RETURN-CODE
+*> After a failed WRITE the status stays, so the caller sees it
+PUT-SIG-LINE.
+    IF WS-FSTAT = "00" WRITE SIG-REC END-IF
+    MOVE SPACES TO SIG-REC
     .
 
 DO-CLI-SIGN.
@@ -508,8 +939,10 @@ DO-CLI-VERIFY.
 
     INITIALIZE WS-SIG-TBL WS-AUTH-TBL
     MOVE 1 TO WS-SIG-VER
+    MOVE 0 TO WS-SIG-HEX-LEN
+    MOVE SPACES TO WS-ALGO WS-PUB-HEX WS-SIG-HEX
     MOVE SPACES TO WS-LEDGER-ID WS-PURPOSE WS-EXPIRY WS-SIG-SHA512-FILE WS-SIG-SHA3-FILE
-    MOVE 0 TO WS-EOF WS-I WS-HEIGHT WS-LEAF-IDX
+    MOVE 0 TO WS-EOF WS-I WS-HEIGHT WS-LEAF-IDX WS-ENDED
     PERFORM UNTIL WS-EOF = 1
         READ SIG-FILE
             AT END MOVE 1 TO WS-EOF
@@ -520,6 +953,7 @@ DO-CLI-VERIFY.
                     WHEN SIG-REC(1:9) = "SIG-META|"
                         MOVE SIG-REC(10:24) TO WS-LEDGER-ID
                         MOVE SIG-REC(35:16) TO WS-PURPOSE
+                        MOVE SIG-REC(52:21) TO WS-ALGO
                         MOVE SIG-REC(74:8)  TO WS-EXPIRY
                     WHEN SIG-REC(1:11) = "SIG-SHA512|"
                         MOVE SIG-REC(12:128) TO WS-SIG-SHA512-FILE
@@ -530,6 +964,14 @@ DO-CLI-VERIFY.
                         MOVE FUNCTION NUMVAL(SIG-REC(22:2)) TO WS-HEIGHT
                         MOVE FUNCTION NUMVAL(SIG-REC(25:4)) TO WS-LEAF-IDX
                         MOVE 0 TO WS-I
+                    WHEN SIG-REC(1:8) = "SIG-PUB|"
+                        MOVE SIG-REC(9:112) TO WS-PUB-HEX
+                    WHEN SIG-REC(1:8) = "SIG-LMS|"
+                        *> Too long for any signature becomes a wrong length
+                        IF WS-SIG-HEX-LEN <= 4992
+                            MOVE SIG-REC(9:128) TO WS-SIG-HEX(WS-SIG-HEX-LEN + 1:128)
+                            ADD FUNCTION LENGTH(FUNCTION TRIM(SIG-REC(9:128))) TO WS-SIG-HEX-LEN
+                        END-IF
                     WHEN SIG-REC(1:8) = "SIG-WOT|"
                         IF WS-I < 133
                             ADD 1 TO WS-I
@@ -543,13 +985,27 @@ DO-CLI-VERIFY.
                             END-IF
                         END-IF
                     WHEN SIG-REC(1:8) = "SIG-END "
-                        MOVE 1 TO WS-EOF
+                        MOVE 1 TO WS-EOF WS-ENDED
                 END-EVALUATE
         END-READ
     END-PERFORM
     CLOSE SIG-FILE
 
-    IF WS-HEIGHT < 1 OR WS-HEIGHT > 10 OR WS-I NOT = (133 + WS-HEIGHT)
+    MOVE 0 TO WS-STD
+    IF WS-SIG-VER = 2 AND WS-ALGO NOT = WS-ALGO-OLD
+        MOVE 1 TO WS-STD
+        IF WS-ALGO NOT = "LMS-SHA256-M32-H5-W4" AND WS-ALGO NOT = "LMS-SHA256-M32-H10-W4"
+            DISPLAY "PQ-VERIFY FAIL: unknown signature algorithm"
+            MOVE 1 TO RETURN-CODE
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+    IF WS-ENDED = 0
+        DISPLAY "PQ-VERIFY FAIL: the signature file has no SIG-END line"
+        MOVE 1 TO RETURN-CODE
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-STD = 0 AND (WS-HEIGHT < 1 OR WS-HEIGHT > 10 OR WS-I NOT = (133 + WS-HEIGHT))
         DISPLAY "PQ-VERIFY FAIL: malformed or truncated signature envelope"
         MOVE 1 TO RETURN-CODE
         EXIT PARAGRAPH
@@ -578,6 +1034,7 @@ DO-CLI-VERIFY.
                WS-RAW-MSG-SHA "|" WS-ACT-SHA512 "|" WS-ACT-SHA3
             DELIMITED BY SIZE INTO WS-SHA-DATA
         END-STRING
+        MOVE WS-SHA-DATA TO WS-TEXT
         MOVE 379 TO WS-SHA-LEN
         CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MSG-HASH WS-SHA-ERR
         IF WS-SHA-ERR NOT = 0
@@ -587,12 +1044,19 @@ DO-CLI-VERIFY.
         END-IF
     END-IF
 
-    MOVE "V" TO WS-PQ-OP
-    CALL "PQ-LMS" USING WS-PQ-OP WS-SEED-HEX WS-HEIGHT WS-LEAF-IDX
-                        WS-MSG-HASH WS-PUB-ROOT WS-SIG-TBL WS-AUTH-TBL
-                        WS-PQ-STAT
+    IF WS-STD = 1
+        MOVE "V" TO WS-CHK-MODE
+        CALL "LMS-CHECK" USING WS-CHK-MODE WS-PUB-ROOT WS-HEIGHT WS-LEAF-IDX WS-TEXT
+                               WS-PUB-HEX WS-SIG-HEX WS-SIG-HEX-LEN WS-PQ-STAT
+    ELSE
+        MOVE "L-LMS-SHA256" TO WS-ALGO
+        MOVE "V" TO WS-PQ-OP
+        CALL "PQ-LMS" USING WS-PQ-OP WS-SEED-HEX WS-HEIGHT WS-LEAF-IDX
+                            WS-MSG-HASH WS-PUB-ROOT WS-SIG-TBL WS-AUTH-TBL
+                            WS-PQ-STAT
+    END-IF
     IF WS-PQ-STAT = 0
-        DISPLAY "PQ-VERIFY PASS: valid L-LMS-SHA256 v" WS-SIG-VER
+        DISPLAY "PQ-VERIFY PASS: valid " FUNCTION TRIM(WS-ALGO) " v" WS-SIG-VER
                 " signature (leaf=" WS-LEAF-IDX ")"
         MOVE 0 TO RETURN-CODE
     ELSE

@@ -1,0 +1,286 @@
+>>SOURCE FORMAT FREE
+IDENTIFICATION DIVISION.
+PROGRAM-ID. TEST-LMS.
+*> Runs published LMS vectors through the LMS library. Arguments: vector files.
+*> Lines: CASE|<op>|<expected status>|<name>, then FIELD|<hex> (long values go on
+*> over several lines), then RUN|. Operations are those of the library. For "K"
+*> the public key must match, for "R" the public key and the whole signature.
+*> Every signature that verifies is then damaged, and none may verify.
+
+ENVIRONMENT DIVISION.
+INPUT-OUTPUT SECTION.
+FILE-CONTROL.
+    SELECT VEC-FILE ASSIGN TO WS-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+
+DATA DIVISION.
+FILE SECTION.
+FD  VEC-FILE.
+01  VEC-REC                   PIC X(200).
+
+WORKING-STORAGE SECTION.
+COPY "lms-area.cpy".
+01  WS-PATH                   PIC X(256) VALUE SPACES.
+01  WS-FSTAT                  PIC XX VALUE SPACES.
+01  WS-EOF                    PIC 9 VALUE 0.
+01  WS-ARGC                   PIC 9(4) COMP-5 VALUE 0.
+01  WS-ARG                    PIC 9(4) COMP-5 VALUE 0.
+01  WS-CASES                  PIC 9(4) VALUE 0.
+01  WS-FAILS                  PIC 9(4) VALUE 0.
+01  WS-DAMAGED                PIC 9(6) VALUE 0.
+01  WS-FIELD                  PIC X(8) VALUE SPACES.
+01  WS-HEX                    PIC X(200) VALUE SPACES.
+01  WS-OP                     PIC X(1) VALUE SPACES.
+01  WS-WANT                   PIC 9 VALUE 0.
+01  WS-NAME                   PIC X(100) VALUE SPACES.
+01  WS-BYTES                  PIC X(100) VALUE LOW-VALUES.
+01  WS-BYTE-CNT               PIC 9(4) COMP-5 VALUE 0.
+01  WS-HEX-LEN                PIC 9(4) COMP-5 VALUE 0.
+01  WS-I                      PIC 9(9) COMP-5 VALUE 0.
+01  WS-HI                     PIC 9(4) COMP-5 VALUE 0.
+01  WS-LO                     PIC 9(4) COMP-5 VALUE 0.
+01  WS-V                      PIC 9(4) COMP-5 VALUE 0.
+01  WS-B                      USAGE BINARY-CHAR UNSIGNED VALUE 0.
+01  WS-B-X REDEFINES WS-B     PIC X(1).
+01  WS-DIGITS                 PIC X(16) VALUE "0123456789abcdef".
+01  WS-U32X.
+    05 WS-U32                 PIC 9(9) COMP.
+01  WS-GIVEN-PUB              PIC X(60) VALUE LOW-VALUES.
+01  WS-GIVEN-PUB-LEN          PIC 9(9) COMP-5 VALUE 0.
+01  WS-GIVEN-SIG              PIC X(32768) VALUE LOW-VALUES.
+01  WS-GIVEN-SIG-LEN          PIC 9(9) COMP-5 VALUE 0.
+01  WS-OK                     PIC 9 VALUE 0.
+01  WS-KEEP                   PIC X(1) VALUE SPACE.
+01  WS-STEP                   PIC 9(9) COMP-5 VALUE 0.
+
+PROCEDURE DIVISION.
+MAIN-PARA.
+    ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
+    PERFORM VARYING WS-ARG FROM 1 BY 1 UNTIL WS-ARG > WS-ARGC
+        DISPLAY WS-ARG UPON ARGUMENT-NUMBER
+        ACCEPT WS-PATH FROM ARGUMENT-VALUE
+        PERFORM RUN-FILE
+    END-PERFORM
+    IF WS-CASES = 0 ADD 1 TO WS-FAILS END-IF
+    DISPLAY "TEST-LMS: cases=" WS-CASES " damaged=" WS-DAMAGED " fail=" WS-FAILS
+    IF WS-FAILS > 0 MOVE 1 TO RETURN-CODE END-IF
+    STOP RUN.
+
+RUN-FILE.
+    OPEN INPUT VEC-FILE
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "FAIL: cannot open " FUNCTION TRIM(WS-PATH)
+        ADD 1 TO WS-FAILS
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-EOF
+    PERFORM UNTIL WS-EOF = 1
+        READ VEC-FILE
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END PERFORM TAKE-LINE
+        END-READ
+    END-PERFORM
+    CLOSE VEC-FILE
+    .
+
+TAKE-LINE.
+    IF VEC-REC(1:2) = "*>" EXIT PARAGRAPH END-IF
+    MOVE SPACES TO WS-FIELD WS-HEX
+    UNSTRING VEC-REC DELIMITED BY "|" INTO WS-FIELD WS-HEX
+    EVALUATE WS-FIELD
+        WHEN "CASE"
+            INITIALIZE LMS-AREA
+            MOVE LOW-VALUES TO LMS-SEED LMS-KEY-ID LMS-MSG LMS-PUB LMS-SIG LMS-RANDOMIZER
+            MOVE LOW-VALUES TO WS-GIVEN-PUB WS-GIVEN-SIG
+            MOVE 0 TO WS-GIVEN-PUB-LEN WS-GIVEN-SIG-LEN
+            MOVE VEC-REC(6:1) TO WS-OP
+            MOVE VEC-REC(8:1) TO WS-WANT
+            MOVE VEC-REC(10:) TO WS-NAME
+        WHEN "RUN"
+            PERFORM RUN-CASE
+        WHEN OTHER
+            PERFORM HEX-TO-BYTES
+            EVALUATE WS-FIELD
+                WHEN "SEED"
+                    MOVE WS-BYTES(1:WS-BYTE-CNT) TO LMS-SEED(1:WS-BYTE-CNT)
+                WHEN "KEYID"
+                    MOVE WS-BYTES(1:16) TO LMS-KEY-ID
+                WHEN "RND"
+                    MOVE WS-BYTES(1:32) TO LMS-RANDOMIZER
+                WHEN "LEAF"
+                    MOVE WS-BYTES(1:4) TO WS-U32X
+                    MOVE WS-U32 TO LMS-LEAF
+                WHEN "MSG"
+                    MOVE WS-BYTES(1:WS-BYTE-CNT) TO LMS-MSG(LMS-MSG-LEN + 1:WS-BYTE-CNT)
+                    ADD WS-BYTE-CNT TO LMS-MSG-LEN
+                WHEN "PUB"
+                    MOVE WS-BYTES(1:WS-BYTE-CNT) TO WS-GIVEN-PUB(1:WS-BYTE-CNT)
+                    MOVE WS-BYTE-CNT TO WS-GIVEN-PUB-LEN
+                WHEN "SIG"
+                    MOVE WS-BYTES(1:WS-BYTE-CNT) TO WS-GIVEN-SIG(WS-GIVEN-SIG-LEN + 1:WS-BYTE-CNT)
+                    ADD WS-BYTE-CNT TO WS-GIVEN-SIG-LEN
+                WHEN OTHER
+                    DISPLAY "FAIL: unknown field " WS-FIELD
+                    ADD 1 TO WS-FAILS
+            END-EVALUATE
+    END-EVALUATE
+    .
+
+HEX-TO-BYTES.
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-HEX)) TO WS-HEX-LEN
+    DIVIDE WS-HEX-LEN BY 2 GIVING WS-BYTE-CNT
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-BYTE-CNT
+        MOVE 0 TO WS-HI WS-LO
+        INSPECT WS-DIGITS TALLYING WS-HI FOR CHARACTERS BEFORE INITIAL WS-HEX(2 * WS-I - 1:1)
+        INSPECT WS-DIGITS TALLYING WS-LO FOR CHARACTERS BEFORE INITIAL WS-HEX(2 * WS-I:1)
+        IF WS-HI > 15 OR WS-LO > 15
+            DISPLAY "FAIL: bad hex digit in " FUNCTION TRIM(WS-NAME)
+            ADD 1 TO WS-FAILS
+        END-IF
+        COMPUTE WS-V = WS-HI * 16 + WS-LO
+        MOVE WS-V TO WS-B
+        MOVE WS-B-X TO WS-BYTES(WS-I:1)
+    END-PERFORM
+    .
+
+RUN-CASE.
+    ADD 1 TO WS-CASES
+    MOVE 0 TO WS-OK
+    MOVE WS-OP TO LMS-OP
+    EVALUATE WS-OP
+        WHEN "K"
+            PERFORM TAKE-TYPES
+            CALL "LMS" USING LMS-AREA
+            IF LMS-STATUS = WS-WANT AND LMS-PUB-LEN = WS-GIVEN-PUB-LEN AND LMS-PUB = WS-GIVEN-PUB
+                MOVE 1 TO WS-OK
+            END-IF
+        WHEN "R"
+            *> A tree of height 10 takes long, so it is built once. Height 5 also
+            *> signs without stored leaf values.
+            PERFORM TAKE-TYPES
+            IF LMS-TREE-TYPE = 5
+                CALL "LMS" USING LMS-AREA
+                PERFORM COMPARE-SIGNED
+                MOVE LOW-VALUES TO LMS-SIG LMS-PUB
+            ELSE
+                MOVE 1 TO WS-OK
+            END-IF
+            IF WS-OK = 1
+                MOVE "K" TO LMS-OP
+                CALL "LMS" USING LMS-AREA
+                MOVE "R" TO LMS-OP
+                CALL "LMS" USING LMS-AREA
+                PERFORM COMPARE-SIGNED
+            END-IF
+            IF WS-OK = 1
+                MOVE LMS-LEAF-VALUE(1) TO LMS-LEAF-VALUE(2)
+                CALL "LMS" USING LMS-AREA
+                IF LMS-PUB = WS-GIVEN-PUB MOVE 0 TO WS-OK END-IF
+            END-IF
+        WHEN OTHER
+            PERFORM LOAD-GIVEN
+            CALL "LMS" USING LMS-AREA
+            IF LMS-STATUS = WS-WANT MOVE 1 TO WS-OK END-IF
+            IF WS-OK = 1 AND WS-WANT = 0 PERFORM DAMAGE-SIGNATURE END-IF
+    END-EVALUATE
+    IF WS-OK = 1
+        DISPLAY "PASS: " FUNCTION TRIM(WS-NAME)
+    ELSE
+        DISPLAY "FAIL: " FUNCTION TRIM(WS-NAME)
+        ADD 1 TO WS-FAILS
+    END-IF
+    .
+
+COMPARE-SIGNED.
+    MOVE 0 TO WS-OK
+    IF LMS-STATUS = WS-WANT AND LMS-PUB-LEN = WS-GIVEN-PUB-LEN AND LMS-PUB = WS-GIVEN-PUB
+        AND LMS-SIG-LEN = WS-GIVEN-SIG-LEN AND LMS-SIG = WS-GIVEN-SIG
+        MOVE 1 TO WS-OK
+    END-IF
+    .
+
+*> The types are the first eight bytes of the given public key
+TAKE-TYPES.
+    MOVE WS-GIVEN-PUB(1:4) TO WS-U32X
+    MOVE WS-U32 TO LMS-TREE-TYPE
+    MOVE WS-GIVEN-PUB(5:4) TO WS-U32X
+    MOVE WS-U32 TO LMS-OTS-TYPE
+    .
+
+LOAD-GIVEN.
+    MOVE WS-GIVEN-PUB TO LMS-PUB
+    MOVE WS-GIVEN-PUB-LEN TO LMS-PUB-LEN
+    MOVE WS-GIVEN-SIG TO LMS-SIG
+    MOVE WS-GIVEN-SIG-LEN TO LMS-SIG-LEN
+    .
+
+*> One bit in every part of the signature, key and message, and every wrong length
+DAMAGE-SIGNATURE.
+    COMPUTE WS-STEP = WS-GIVEN-SIG-LEN / 11 + 1
+    PERFORM VARYING WS-I FROM 1 BY WS-STEP UNTIL WS-I > WS-GIVEN-SIG-LEN
+        PERFORM LOAD-GIVEN
+        MOVE LMS-SIG(WS-I:1) TO WS-KEEP
+        PERFORM FLIP-BIT
+        MOVE WS-KEEP TO LMS-SIG(WS-I:1)
+        PERFORM EXPECT-REFUSED
+    END-PERFORM
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 12
+        PERFORM LOAD-GIVEN
+        MOVE LMS-SIG(WS-I:1) TO WS-KEEP
+        PERFORM FLIP-BIT
+        MOVE WS-KEEP TO LMS-SIG(WS-I:1)
+        PERFORM EXPECT-REFUSED
+    END-PERFORM
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-GIVEN-PUB-LEN
+        *> Every type and level byte, and some of the key identifier and root
+        IF WS-I > 12 AND FUNCTION MOD(WS-I, 7) NOT = 0 EXIT PERFORM CYCLE END-IF
+        PERFORM LOAD-GIVEN
+        MOVE LMS-PUB(WS-I:1) TO WS-KEEP
+        PERFORM FLIP-BIT
+        MOVE WS-KEEP TO LMS-PUB(WS-I:1)
+        PERFORM EXPECT-REFUSED
+    END-PERFORM
+    PERFORM LOAD-GIVEN
+    MOVE LMS-MSG(LMS-MSG-LEN:1) TO WS-KEEP
+    PERFORM FLIP-BIT
+    MOVE WS-KEEP TO LMS-MSG(LMS-MSG-LEN:1)
+    PERFORM EXPECT-REFUSED
+    PERFORM FLIP-BIT
+    MOVE WS-KEEP TO LMS-MSG(LMS-MSG-LEN:1)
+    SUBTRACT 1 FROM LMS-MSG-LEN
+    PERFORM EXPECT-REFUSED
+    ADD 1 TO LMS-MSG-LEN
+    PERFORM VARYING WS-I FROM 0 BY 1 UNTIL WS-I > 9
+        PERFORM LOAD-GIVEN
+        MOVE WS-I TO LMS-SIG-LEN
+        PERFORM EXPECT-REFUSED
+        PERFORM LOAD-GIVEN
+        SUBTRACT 1 FROM LMS-SIG-LEN
+        SUBTRACT WS-I FROM LMS-SIG-LEN
+        PERFORM EXPECT-REFUSED
+        PERFORM LOAD-GIVEN
+        ADD 1 WS-I TO LMS-SIG-LEN
+        PERFORM EXPECT-REFUSED
+        PERFORM LOAD-GIVEN
+        SUBTRACT 1 FROM LMS-PUB-LEN
+        SUBTRACT WS-I FROM LMS-PUB-LEN
+        PERFORM EXPECT-REFUSED
+    END-PERFORM
+    .
+
+FLIP-BIT.
+    MOVE WS-KEEP TO WS-B-X
+    IF FUNCTION MOD(WS-B, 2) = 0 ADD 1 TO WS-B ELSE SUBTRACT 1 FROM WS-B END-IF
+    MOVE WS-B-X TO WS-KEEP
+    .
+
+EXPECT-REFUSED.
+    ADD 1 TO WS-DAMAGED
+    MOVE WS-OP TO LMS-OP
+    CALL "LMS" USING LMS-AREA
+    IF LMS-STATUS NOT = 1
+        MOVE 0 TO WS-OK
+        DISPLAY "FAIL: damaged signature accepted, position " WS-I " in " FUNCTION TRIM(WS-NAME)
+    END-IF
+    .

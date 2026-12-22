@@ -6,7 +6,11 @@ PROGRAM-ID. SHA256.
 *> Supports two modes:
 *>   LK-MODE = "M" : hashes LK-DATA(1:LK-LEN) in memory.
 *>   LK-MODE = "F" : streams raw bytes from file path LK-DATA(1:LK-LEN).
-*> Outputs 64-character lowercase hex digest in LK-HEX-OUT.
+*>   LK-MODE = "B" : as "M", with the 32 raw digest bytes in LK-HEX-OUT(1:32).
+*>   LK-MODE = "I", "U", "E" : first, middle and last part of longer data, with
+*>                   raw output after "E". Only the last part may have a length
+*>                   that is not a multiple of 64.
+*> Otherwise outputs a 64-character lowercase hex digest in LK-HEX-OUT.
 
 DATA DIVISION.
 WORKING-STORAGE SECTION.
@@ -353,10 +357,12 @@ MAIN-PARA.
     END-IF
     MOVE 0 TO LK-ERR-FLAG
     MOVE SPACES TO LK-HEX-OUT
-    PERFORM INIT-STATE
+    IF LK-MODE NOT = "U" AND LK-MODE NOT = "E"
+        PERFORM INIT-STATE
+    END-IF
 
     EVALUATE TRUE
-        WHEN LK-MODE = "M"
+        WHEN LK-MODE = "M" OR LK-MODE = "B" OR LK-MODE = "I" OR LK-MODE = "U" OR LK-MODE = "E"
             MOVE 1 TO WS-M-IDX
             PERFORM UNTIL WS-M-IDX + 63 > LK-LEN
                 MOVE LK-DATA(WS-M-IDX:64) TO WS-BLK-BYTES
@@ -403,8 +409,18 @@ MAIN-PARA.
             GOBACK
     END-EVALUATE
 
+    IF LK-MODE = "I" OR LK-MODE = "U"
+        IF WS-BLK-LEN NOT = 0
+            MOVE 1 TO LK-ERR-FLAG
+        END-IF
+        GOBACK
+    END-IF
     PERFORM FINALIZE-HASH
-    PERFORM FORMAT-HEX
+    IF LK-MODE = "B" OR LK-MODE = "E"
+        PERFORM PUT-RAW
+    ELSE
+        PERFORM FORMAT-HEX
+    END-IF
     GOBACK.
 
 INIT-BIN-TABLES.
@@ -792,6 +808,18 @@ ROTR-32.
     DIVIDE WS-ROT-IN BY WS-POW2(WS-ROT-N + 1)
         GIVING WS-P1 REMAINDER WS-P2
     COMPUTE WS-ROT-OUT = WS-P1 + (WS-P2 * WS-POW2(33 - WS-ROT-N))
+    .
+
+PUT-RAW.
+    MOVE 1 TO WS-HEX-POS
+    PERFORM VARYING WS-IDX FROM 1 BY 1 UNTIL WS-IDX > 8
+        MOVE WS-H(WS-IDX) TO WS-U32-A
+        MOVE WS-U32-A-B(WS-B3-I:1) TO LK-HEX-OUT(WS-HEX-POS:1)
+        MOVE WS-U32-A-B(WS-B2-I:1) TO LK-HEX-OUT(WS-HEX-POS + 1:1)
+        MOVE WS-U32-A-B(WS-B1-I:1) TO LK-HEX-OUT(WS-HEX-POS + 2:1)
+        MOVE WS-U32-A-B(WS-B0-I:1) TO LK-HEX-OUT(WS-HEX-POS + 3:1)
+        ADD 4 TO WS-HEX-POS
+    END-PERFORM
     .
 
 FORMAT-HEX.

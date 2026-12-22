@@ -15,9 +15,16 @@ ledgerbol is a deterministic, replayable gate between untrusted agent proposals 
 | Order | Wave | Exit gate |
 | --- | --- | --- |
 | 29 | Witnessed checkpoints ([#16](https://github.com/pueo-labs/ledgerbol/issues/16)) | A separate witness program refuses forks and rollbacks across crashes |
-| 30 | Standard LMS with official vectors ([#17](https://github.com/pueo-labs/ledgerbol/issues/17)) | RFC 8554 test cases match byte for byte |
 | 31 | Independent verifier and ledger corpus ([#18](https://github.com/pueo-labs/ledgerbol/issues/18)) | A verifier written only from the specification reports the same verdicts |
 | 32 | Reused payment references ([#24](https://github.com/pueo-labs/ledgerbol/issues/24)) | An agent that resends its payments under a new file number is not paid twice |
+
+## Wave 30: standard signatures (complete in v5.3.0)
+
+Done before Wave 29, so that witnesses use the standard scheme from the start.
+
+| Wave | Status & verified deliverable |
+| --- | --- |
+| 30. Standard LMS ([#17](https://github.com/pueo-labs/ledgerbol/issues/17)) | **Complete:** new keys use LMS of RFC 8554 (`LMS_SHA256_M32_H5` or `_H10` with `LMOTS_SHA256_N32_W4`). The RFC 8554 cases match, byte for byte where the RFC gives the private key, and 17 NIST ACVP cases pass. A second verifier written from the RFC checks the envelopes on every run. `L-LMS-SHA256` keys still work. The signer is stopped at every call that changes a file, and signers use one state file at the same time, also through links: no leaf is used twice. A mistake in a key, quorum, policy or revocation file stops the close, and so does an operator listed twice. |
 
 ## Wave 28: approvals bound to the item, and one answer per payment (complete in v5.2.0)
 

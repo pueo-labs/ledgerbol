@@ -272,6 +272,9 @@ Screens:
 | `file-block` | `src/lib/file-block.cob` | 4,096-byte block reader with a proven final length, used by all three file hashes |
 | `file-proof` | `src/lib/file-proof.cob` | Syncs an output file and compares it with what was written |
 | `commit-control` | `src/lib/commit-control.cob` | The one commit path for `control.dat`, by way of `control.next` |
-| `pq-lms` | `src/lib/pq-lms.cob` | `L-LMS-SHA256` signature subprogram |
+| `lms` | `src/lib/lms.cob` | Standard LMS (RFC 8554) keys, signatures and verification |
+| `lms-check` | `src/lib/lms-check.cob` | Checks a standard signature from an envelope against the registered value |
+| `hex-codec` | `src/lib/hex-codec.cob` | Bytes to hex and back |
+| `pq-lms` | `src/lib/pq-lms.cob` | Older research scheme `L-LMS-SHA256` |
 | `merkle-sum` | `src/lib/merkle-sum.cob` | Signed-balance Merkle Sum Tree subprogram |
 | `snap-check` | `src/lib/snap-check.cob` | Evidence state of one committed generation, shared by the CLI, MCP server and cockpit |

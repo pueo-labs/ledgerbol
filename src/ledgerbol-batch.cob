@@ -14,7 +14,8 @@ PROGRAM-ID. LEDGERBOL-BATCH.
 ENVIRONMENT DIVISION.
 CONFIGURATION SECTION.
 SPECIAL-NAMES.
-    CLASS TEXT-ONLY IS X"20" THRU X"FF".
+    CLASS TEXT-ONLY IS X"20" THRU X"FF"
+    CLASS PLAIN-ASCII IS X"20" THRU X"7E".
 INPUT-OUTPUT SECTION.
 FILE-CONTROL.
     SELECT CTRL-FILE ASSIGN TO "master/control.dat"
@@ -245,6 +246,13 @@ COPY "sched-rec.cpy".
 01  WS-PEND-HEX               PIC X(64) VALUE SPACES.
 01  WS-REPLAY-DUE             PIC 9 VALUE 0.
 01  WS-CFG-LINES              PIC 9(9) COMP-5 VALUE 0.
+01  WS-CFG-READS              PIC 9(9) COMP-5 VALUE 0.
+01  WS-CFG-CUT                PIC 9 VALUE 0.
+01  WS-CFG-SKIP               PIC 9 VALUE 0.
+01  WS-CFG-CH                 PIC X(1) VALUE SPACE.
+01  WS-CFG-NAME               PIC X(12) VALUE SPACES.
+01  WS-CFG-KNOWN              PIC 9 VALUE 0.
+01  WS-SIG-ENDED              PIC 9 VALUE 0.
 01  WS-SIG-LINES              PIC 9(9) COMP-5 VALUE 0.
 01  WS-REV-REFUSE             PIC 9 VALUE 0.
 01  WS-OPEN-NOW               PIC 9(4) COMP-5 VALUE 0.
@@ -612,6 +620,13 @@ COPY "sched-rec.cpy".
 01  WS-PQ-AUTH-TBL.
     05 WS-PQ-AUTH-ITEM        PIC X(64) OCCURS 10 TIMES.
 01  WS-PQ-STAT                PIC 9 VALUE 0.
+01  WS-PQ-TEXT                PIC X(379) VALUE SPACES.
+*> 1 = L-LMS-SHA256, 2 = standard LMS, 0 = unknown
+01  WS-PQ-SCHEME              PIC 9 VALUE 0.
+01  WS-LMS-MODE               PIC X(1) VALUE "V".
+01  WS-LMS-PUB-HEX            PIC X(112) VALUE SPACES.
+01  WS-LMS-SIG-HEX            PIC X(5120) VALUE SPACES.
+01  WS-LMS-SIG-LEN            PIC 9(4) COMP-5 VALUE 0.
 01  WS-SIG-EOF                PIC 9 VALUE 0.
 01  WS-SIG-IDX                PIC 9(4) COMP-5 VALUE 0.
 01  WS-SIG-SIGNER             PIC X(12) VALUE SPACES.
@@ -1344,6 +1359,82 @@ COUNT-CONFIG-LINE.
 REFUSE-LONG-CONFIG.
     DISPLAY "BATCH FATAL: too many rows in " FUNCTION TRIM(WS-OUT-NAME) UPON SYSERR
     MOVE 1 TO WS-ABORT-FLAG
+    .
+
+*> The same for a row or a file that cannot be read. A spelling mistake must not
+*> switch off a quorum, a policy or a revocation.
+REFUSE-CONFIG-ROW.
+    DISPLAY "BATCH FATAL: line " WS-CFG-LINES " of " FUNCTION TRIM(WS-OUT-NAME)
+            " is not valid. Nothing was closed" UPON SYSERR
+    MOVE 1 TO WS-ABORT-FLAG
+    .
+
+*> For the key, quorum, policy and revocation files. WS-CFG-CH is the first
+*> character. WS-CFG-SKIP is 1 for a comment, which may be longer than the record
+*> (status 06) and then comes in pieces. A longer row is not valid.
+NEXT-CONFIG-LINE.
+    ADD 1 TO WS-CFG-READS
+    IF WS-CFG-READS > 5000
+        MOVE 5000 TO WS-CFG-LINES
+        PERFORM COUNT-CONFIG-LINE
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-CFG-CUT = 1
+        MOVE 1 TO WS-CFG-SKIP
+    ELSE
+        PERFORM COUNT-CONFIG-LINE
+        MOVE 0 TO WS-CFG-SKIP
+        IF WS-CFG-CH = "#" MOVE 1 TO WS-CFG-SKIP END-IF
+    END-IF
+    MOVE 0 TO WS-CFG-CUT
+    IF WS-FSTAT = "06"
+        MOVE 1 TO WS-CFG-CUT
+        IF WS-CFG-SKIP = 0 PERFORM REFUSE-CONFIG-ROW END-IF
+    END-IF
+    .
+
+*> The name of an agent or of a quorum signer. One that differs from a known one only
+*> in upper and lower case, or has a character that cannot be seen, is a mistake. An
+*> unknown one may belong to an account that is opened later, so it is only pointed out.
+CHECK-CONFIG-AGENT.
+    MOVE 0 TO WS-CFG-KNOWN
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-AGENT-CNT OR WS-CFG-KNOWN = 1
+        IF FUNCTION TRIM(WAGT-ID(WS-J)) = FUNCTION TRIM(WS-CFG-NAME) MOVE 1 TO WS-CFG-KNOWN END-IF
+    END-PERFORM
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-QRM-CNT OR WS-CFG-KNOWN = 1
+        IF FUNCTION TRIM(WQM-SIGNER(WS-J)) = FUNCTION TRIM(WS-CFG-NAME) MOVE 1 TO WS-CFG-KNOWN END-IF
+    END-PERFORM
+    IF WS-CFG-KNOWN = 1 EXIT PARAGRAPH END-IF
+    IF WS-CFG-NAME IS NOT PLAIN-ASCII
+        PERFORM REFUSE-CONFIG-ROW
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-QRM-CNT
+        IF FUNCTION UPPER-CASE(FUNCTION TRIM(WQM-SIGNER(WS-J)))
+            = FUNCTION UPPER-CASE(FUNCTION TRIM(WS-CFG-NAME))
+            PERFORM REFUSE-CONFIG-ROW
+            EXIT PARAGRAPH
+        END-IF
+    END-PERFORM
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-AGENT-CNT
+        IF FUNCTION UPPER-CASE(FUNCTION TRIM(WAGT-ID(WS-J)))
+            = FUNCTION UPPER-CASE(FUNCTION TRIM(WS-CFG-NAME))
+            PERFORM REFUSE-CONFIG-ROW
+            EXIT PARAGRAPH
+        END-IF
+    END-PERFORM
+    DISPLAY "BATCH NOTE: line " WS-CFG-LINES " of " FUNCTION TRIM(WS-OUT-NAME) " names "
+            FUNCTION TRIM(WS-CFG-NAME) ", which is no agent of an account and no quorum signer" UPON SYSERR
+    .
+
+*> Only a file that does not exist may be left out
+CHECK-CONFIG-OPEN.
+    MOVE 0 TO WS-CFG-READS WS-CFG-CUT
+    IF WS-FSTAT NOT = "00" AND WS-FSTAT NOT = "05" AND WS-FSTAT NOT = "35"
+        DISPLAY "BATCH FATAL: cannot read " FUNCTION TRIM(WS-OUT-NAME)
+                " (status=" WS-FSTAT ")" UPON SYSERR
+        MOVE 1 TO WS-ABORT-FLAG
+    END-IF
     .
 
 LOAD-SCHEDULES.
@@ -4055,15 +4146,19 @@ LOAD-PQ-AND-HTLC.
     *> Format: AGENT(12)|HH(2)|ROOT(64)
     MOVE 0 TO WS-PQ-KEY-CNT WS-PQ-KEYS-MODIFIED
     MOVE 0 TO WS-CFG-LINES
+    MOVE "schedules/pq-keys.dat" TO WS-OUT-NAME
     OPEN INPUT PQ-KEYS-FILE
+    PERFORM CHECK-CONFIG-OPEN
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
         PERFORM UNTIL WS-EOF = 1
             READ PQ-KEYS-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    PERFORM COUNT-CONFIG-LINE
+                    MOVE FD-PQ-REC(1:1) TO WS-CFG-CH
+                    PERFORM NEXT-CONFIG-LINE
                     IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    IF WS-CFG-SKIP = 1 EXIT PERFORM CYCLE END-IF
                     IF FD-PQ-REC(1:1) NOT = "#" AND FD-PQ-REC NOT = SPACES
                         IF WS-PQ-KEY-CNT = 64
                             MOVE "schedules/pq-keys.dat" TO WS-OUT-NAME
@@ -4073,7 +4168,24 @@ LOAD-PQ-AND-HTLC.
                         ADD 1 TO WS-PQ-KEY-CNT
                         MOVE FD-PQ-REC(1:12)  TO WPQ-AGENT-ID(WS-PQ-KEY-CNT)
                         MOVE FD-PQ-REC(14:2)  TO WPQ-HEIGHT(WS-PQ-KEY-CNT)
-                        MOVE FD-PQ-REC(17:64) TO WPQ-ROOT(WS-PQ-KEY-CNT)
+                        MOVE FD-PQ-REC(17:64) TO WPQ-ROOT(WS-PQ-KEY-CNT) WS-HEX-STR
+                        PERFORM CHECK-HEX-64
+                        IF WS-HEX-OK = 0 OR FD-PQ-REC(1:12) = SPACES OR FD-PQ-REC(81:) NOT = SPACES
+                            OR FD-PQ-REC(13:1) NOT = "|" OR FD-PQ-REC(16:1) NOT = "|"
+                            OR FD-PQ-REC(14:2) IS NOT NUMERIC
+                            OR FD-PQ-REC(14:2) < "01" OR FD-PQ-REC(14:2) > "10"
+                            PERFORM REFUSE-CONFIG-ROW
+                            EXIT PERFORM
+                        END-IF
+                        MOVE FD-PQ-REC(1:12) TO WS-CFG-NAME
+                        PERFORM CHECK-CONFIG-AGENT
+                        *> With two keys for one agent it is unclear which one counts
+                        PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J >= WS-PQ-KEY-CNT
+                            IF FUNCTION TRIM(WPQ-AGENT-ID(WS-J)) = FUNCTION TRIM(WS-CFG-NAME)
+                                PERFORM REFUSE-CONFIG-ROW
+                            END-IF
+                        END-PERFORM
+                        IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                     END-IF
             END-READ
         END-PERFORM
@@ -4083,17 +4195,28 @@ LOAD-PQ-AND-HTLC.
     *> Optional M-of-N PQ operator quorum: schedules/quorum.dat
     MOVE 0 TO WS-QUORUM-M WS-QUORUM-N WS-QRM-CNT
     MOVE 0 TO WS-CFG-LINES
+    MOVE "schedules/quorum.dat" TO WS-OUT-NAME
     OPEN INPUT QUORUM-FILE
+    PERFORM CHECK-CONFIG-OPEN
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
         PERFORM UNTIL WS-EOF = 1
             READ QUORUM-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    PERFORM COUNT-CONFIG-LINE
+                    MOVE FD-QRM-REC(1:1) TO WS-CFG-CH
+                    PERFORM NEXT-CONFIG-LINE
                     IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    IF WS-CFG-SKIP = 1 EXIT PERFORM CYCLE END-IF
                     EVALUATE FD-QRM-REC(1:6)
                         WHEN "Q-HDR|"
+                            IF FD-QRM-REC(7:2) IS NOT NUMERIC OR FD-QRM-REC(9:1) NOT = "|"
+                                OR FD-QRM-REC(10:2) IS NOT NUMERIC OR FD-QRM-REC(12:) NOT = SPACES
+                                OR FD-QRM-REC(7:2) = "00" OR FD-QRM-REC(7:2) > FD-QRM-REC(10:2)
+                                OR WS-QUORUM-M > 0
+                                PERFORM REFUSE-CONFIG-ROW
+                                EXIT PERFORM
+                            END-IF
                             MOVE FUNCTION NUMVAL(FD-QRM-REC(7:2))  TO WS-QUORUM-M
                             MOVE FUNCTION NUMVAL(FD-QRM-REC(10:2)) TO WS-QUORUM-N
                         WHEN "Q-KEY|"
@@ -4107,10 +4230,38 @@ LOAD-PQ-AND-HTLC.
                             MOVE FD-QRM-REC(20:2)  TO WQM-HEIGHT(WS-QRM-CNT)
                             MOVE FD-QRM-REC(23:64) TO WQM-ROOT(WS-QRM-CNT)
                             MOVE 0                 TO WQM-USED(WS-QRM-CNT)
+                            MOVE FD-QRM-REC(23:64) TO WS-HEX-STR
+                            PERFORM CHECK-HEX-64
+                            IF WS-HEX-OK = 0 OR FD-QRM-REC(7:12) = SPACES OR FD-QRM-REC(87:) NOT = SPACES
+                                OR FD-QRM-REC(19:1) NOT = "|" OR FD-QRM-REC(22:1) NOT = "|"
+                                OR FD-QRM-REC(20:2) IS NOT NUMERIC
+                                OR FD-QRM-REC(20:2) < "01" OR FD-QRM-REC(20:2) > "10"
+                                OR FD-QRM-REC(7:12) IS NOT PLAIN-ASCII
+                                PERFORM REFUSE-CONFIG-ROW
+                                EXIT PERFORM
+                            END-IF
+                            *> One operator or one key listed twice would count as two
+                            PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J >= WS-QRM-CNT
+                                IF FUNCTION TRIM(WQM-SIGNER(WS-J)) = FUNCTION TRIM(WQM-SIGNER(WS-QRM-CNT))
+                                    OR WQM-ROOT(WS-J) = WQM-ROOT(WS-QRM-CNT)
+                                    PERFORM REFUSE-CONFIG-ROW
+                                END-IF
+                            END-PERFORM
+                            IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                        WHEN OTHER
+                            IF FD-QRM-REC(1:1) NOT = "#" AND FD-QRM-REC NOT = SPACES
+                                PERFORM REFUSE-CONFIG-ROW
+                                EXIT PERFORM
+                            END-IF
                     END-EVALUATE
             END-READ
         END-PERFORM
         CLOSE QUORUM-FILE
+        IF WS-ABORT-FLAG = 0 AND (WS-QUORUM-M = 0 OR WS-QRM-CNT NOT = WS-QUORUM-N)
+            DISPLAY "BATCH FATAL: schedules/quorum.dat needs one Q-HDR row and as many Q-KEY rows as it says"
+                UPON SYSERR
+            MOVE 1 TO WS-ABORT-FLAG
+        END-IF
     END-IF
 
     *> Optional previous-generation HTLC hashlocks: master/htlc.g<prev>
@@ -4139,26 +4290,39 @@ LOAD-PQ-AND-HTLC.
     MOVE 0 TO WS-POL-STRICT WS-POL-REQ-V2 WS-POL-REQ-DUAL
     MOVE "LEDGERBOL-SYNTHETIC-V3" TO WS-POL-LEDGER-ID
     MOVE 0 TO WS-CFG-LINES
+    MOVE "schedules/pq-policy.dat" TO WS-OUT-NAME
     OPEN INPUT PQ-POLICY-FILE
+    PERFORM CHECK-CONFIG-OPEN
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
         PERFORM UNTIL WS-EOF = 1
             READ PQ-POLICY-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    PERFORM COUNT-CONFIG-LINE
+                    MOVE FD-POL-REC(1:1) TO WS-CFG-CH
+                    PERFORM NEXT-CONFIG-LINE
                     IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    IF WS-CFG-SKIP = 1 EXIT PERFORM CYCLE END-IF
                     EVALUATE TRUE
-                        WHEN FD-POL-REC(1:13) = "POLICY|STRICT"
+                        WHEN FD-POL-REC = "POLICY|STRICT"
                             MOVE 1 TO WS-POL-STRICT
-                        WHEN FD-POL-REC(1:10) = "LEDGER-ID|"
+                        WHEN FD-POL-REC(1:10) = "LEDGER-ID|" AND FD-POL-REC(11:24) NOT = SPACES
+                             AND FD-POL-REC(35:) = SPACES
                             MOVE FUNCTION TRIM(FD-POL-REC(11:24)) TO WS-POL-LEDGER-ID
-                        WHEN FD-POL-REC(1:12) = "REQUIRE-V2|Y"
+                        WHEN FD-POL-REC = "REQUIRE-V2|Y"
                             MOVE 1 TO WS-POL-REQ-V2
-                        WHEN FD-POL-REC(1:19) = "REQUIRE-DUAL-HASH|Y"
+                        WHEN FD-POL-REC = "REQUIRE-DUAL-HASH|Y"
                             MOVE 1 TO WS-POL-REQ-DUAL
-                        WHEN FD-POL-REC(1:21) = "REQUIRE-TRIPLE-HASH|Y"
+                        WHEN FD-POL-REC = "REQUIRE-TRIPLE-HASH|Y"
                             MOVE 1 TO WS-POL-REQ-DUAL
+                        WHEN FD-POL-REC(1:1) = "#" OR FD-POL-REC = SPACES
+                            CONTINUE
+                        WHEN FD-POL-REC = "REQUIRE-V2|N" OR FD-POL-REC = "REQUIRE-DUAL-HASH|N"
+                             OR FD-POL-REC = "REQUIRE-TRIPLE-HASH|N"
+                            CONTINUE
+                        WHEN OTHER
+                            PERFORM REFUSE-CONFIG-ROW
+                            EXIT PERFORM
                     END-EVALUATE
             END-READ
         END-PERFORM
@@ -4168,15 +4332,19 @@ LOAD-PQ-AND-HTLC.
     *> Wave 17: Optional revocation list (schedules/revoked.dat)
     MOVE 0 TO WS-REV-AGENT-CNT WS-REV-ROOT-CNT
     MOVE 0 TO WS-CFG-LINES
+    MOVE "schedules/revoked.dat" TO WS-OUT-NAME
     OPEN INPUT REVOKED-FILE
+    PERFORM CHECK-CONFIG-OPEN
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
         PERFORM UNTIL WS-EOF = 1
             READ REVOKED-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    PERFORM COUNT-CONFIG-LINE
+                    MOVE FD-REV-REC(1:1) TO WS-CFG-CH
+                    PERFORM NEXT-CONFIG-LINE
                     IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    IF WS-CFG-SKIP = 1 EXIT PERFORM CYCLE END-IF
                     EVALUATE TRUE
                         WHEN FD-REV-REC(1:10) = "REV-AGENT|"
                             IF WS-REV-AGENT-CNT = 32
@@ -4186,6 +4354,13 @@ LOAD-PQ-AND-HTLC.
                             END-IF
                             ADD 1 TO WS-REV-AGENT-CNT
                             MOVE FD-REV-REC(11:12) TO WRA-ID(WS-REV-AGENT-CNT)
+                            IF FD-REV-REC(11:12) = SPACES OR FD-REV-REC(23:) NOT = SPACES
+                                PERFORM REFUSE-CONFIG-ROW
+                                EXIT PERFORM
+                            END-IF
+                            MOVE FD-REV-REC(11:12) TO WS-CFG-NAME
+                            PERFORM CHECK-CONFIG-AGENT
+                            IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                         WHEN FD-REV-REC(1:9) = "REV-ROOT|"
                             IF WS-REV-ROOT-CNT = 32
                                 MOVE "schedules/revoked.dat" TO WS-OUT-NAME
@@ -4193,7 +4368,15 @@ LOAD-PQ-AND-HTLC.
                                 EXIT PERFORM
                             END-IF
                             ADD 1 TO WS-REV-ROOT-CNT
-                            MOVE FD-REV-REC(10:64) TO WRR-ROOT(WS-REV-ROOT-CNT)
+                            MOVE FD-REV-REC(10:64) TO WRR-ROOT(WS-REV-ROOT-CNT) WS-HEX-STR
+                            PERFORM CHECK-HEX-64
+                            IF WS-HEX-OK = 0 OR FD-REV-REC(74:) NOT = SPACES
+                                PERFORM REFUSE-CONFIG-ROW
+                                EXIT PERFORM
+                            END-IF
+                        WHEN FD-REV-REC(1:1) NOT = "#" AND FD-REV-REC NOT = SPACES
+                            PERFORM REFUSE-CONFIG-ROW
+                            EXIT PERFORM
                     END-EVALUATE
             END-READ
         END-PERFORM
@@ -4297,21 +4480,18 @@ VERIFY-AGENT-PQ-SIG.
     MOVE WS-ACT-SHA256 TO WS-PQ-MSG
 
     INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+    PERFORM CLEAR-LMS-PARTS
     MOVE 1 TO WS-SIG-VER
     MOVE SPACES TO WS-SIG-LEDGER WS-SIG-PURPOSE WS-SIG-ALGO WS-SIG-EXPIRY
                    WS-SIG-SHA512-FILE WS-SIG-SHA3-FILE
-    MOVE 0 TO WS-SIG-EOF WS-SIG-IDX WS-PQ-H WS-PQ-LEAF WS-SIG-LINES
+    MOVE 0 TO WS-SIG-EOF WS-SIG-IDX WS-PQ-H WS-PQ-LEAF WS-SIG-LINES WS-SIG-ENDED
     PERFORM UNTIL WS-SIG-EOF = 1
         READ SIG-FILE
             AT END MOVE 1 TO WS-SIG-EOF
             NOT AT END
                 ADD 1 TO WS-SIG-LINES
-                *> One signature has about 150 lines. A longer file, or one without
-                *> a proper end, does not count as signed.
-                IF WS-SIG-LINES > 1000
-                    INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
-                    EXIT PERFORM
-                END-IF
+                *> One signature has about 150 lines
+                IF WS-SIG-LINES > 1000 EXIT PERFORM END-IF
                 EVALUATE TRUE
                     WHEN FD-SIG-REC(1:9) = "SIG-VER|2"
                         MOVE 2 TO WS-SIG-VER
@@ -4326,9 +4506,14 @@ VERIFY-AGENT-PQ-SIG.
                         MOVE FD-SIG-REC(10:128) TO WS-SIG-SHA3-FILE
                     WHEN FD-SIG-REC(1:8) = "SIG-HDR|"
                         INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+                        PERFORM CLEAR-LMS-PARTS
                         MOVE FUNCTION NUMVAL(FD-SIG-REC(22:2)) TO WS-PQ-H
                         MOVE FUNCTION NUMVAL(FD-SIG-REC(25:4)) TO WS-PQ-LEAF
                         MOVE 0 TO WS-SIG-IDX
+                    WHEN FD-SIG-REC(1:8) = "SIG-PUB|"
+                        MOVE FD-SIG-REC(9:112) TO WS-LMS-PUB-HEX
+                    WHEN FD-SIG-REC(1:8) = "SIG-LMS|"
+                        PERFORM ADD-LMS-LINE
                     WHEN FD-SIG-REC(1:8) = "SIG-WOT|"
                         IF WS-SIG-IDX < 133
                             ADD 1 TO WS-SIG-IDX
@@ -4342,11 +4527,16 @@ VERIFY-AGENT-PQ-SIG.
                             END-IF
                         END-IF
                     WHEN FD-SIG-REC(1:8) = "SIG-END "
-                        MOVE 1 TO WS-SIG-EOF
+                        MOVE 1 TO WS-SIG-EOF WS-SIG-ENDED
                 END-EVALUATE
         END-READ
     END-PERFORM
     CLOSE SIG-FILE
+    *> A file without a proper end does not count as signed
+    IF WS-SIG-ENDED = 0
+        INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+        PERFORM CLEAR-LMS-PARTS
+    END-IF
 
     *> Wave 17: Enforce versioned v2 policy, anti-downgrade, domain binding & dual-hash
     IF WS-POL-REQ-V2 = 1 AND WS-SIG-VER < 2
@@ -4410,14 +4600,25 @@ VERIFY-AGENT-PQ-SIG.
                WS-ACT-SHA256 "|" WS-ACT-SHA512 "|" WS-ACT-SHA3
             DELIMITED BY SIZE INTO WS-SHA-DATA
         END-STRING
+        MOVE WS-SHA-DATA TO WS-PQ-TEXT
         MOVE 379 TO WS-SHA-LEN
         CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-PQ-MSG WS-SHA-ERR
+    END-IF
+
+    PERFORM NAME-SIGNATURE-SCHEME
+    IF WS-PQ-SCHEME = 0
+        MOVE "E040" TO WS-REJ-CODE-W
+        MOVE "PQ-ALGO" TO WS-REJ-REF-W
+        MOVE 1 TO WS-REJ-REC-W
+        MOVE "Unknown signature algorithm in SIG-META" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
     END-IF
 
     *> Enforce monotonic leaf binding and complete signature length
     IF WS-PQ-H NOT = WPQ-HEIGHT(WS-PQ-REG-IDX)
         OR WS-PQ-LEAF NOT = (WS-FILE-SEQ - 1)
-        OR WS-SIG-IDX NOT = (133 + WS-PQ-H)
+        OR (WS-PQ-SCHEME = 1 AND WS-SIG-IDX NOT = (133 + WS-PQ-H))
         MOVE "E040" TO WS-REJ-CODE-W
         MOVE "PQ-LEAF" TO WS-REJ-REF-W
         MOVE 1 TO WS-REJ-REC-W
@@ -4426,19 +4627,60 @@ VERIFY-AGENT-PQ-SIG.
         EXIT PARAGRAPH
     END-IF
 
-    MOVE "V" TO WS-PQ-OP
     MOVE WPQ-ROOT(WS-PQ-REG-IDX) TO WS-PQ-ROOT-CHK
-    CALL "PQ-LMS" USING WS-PQ-OP WS-PQ-SEED-DUMMY WS-PQ-H WS-PQ-LEAF
-                        WS-PQ-MSG WS-PQ-ROOT-CHK WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
-                        WS-PQ-STAT
+    PERFORM CHECK-SIGNATURE
     IF WS-PQ-STAT = 0
         MOVE 1 TO WS-PQ-AUTH-OK
     ELSE
         MOVE "E040" TO WS-REJ-CODE-W
         MOVE "PQ-SIG" TO WS-REJ-REF-W
         MOVE 1 TO WS-REJ-REC-W
-        MOVE "Invalid post-quantum L-LMS-SHA256 signature (file rejected)" TO WS-REJ-DTL-W
+        MOVE "Invalid post-quantum signature (file rejected)" TO WS-REJ-DTL-W
         PERFORM RECORD-REJECT
+    END-IF
+    .
+
+CLEAR-LMS-PARTS.
+    MOVE SPACES TO WS-LMS-PUB-HEX WS-LMS-SIG-HEX
+    MOVE 0 TO WS-LMS-SIG-LEN
+    .
+
+*> Too long for any signature stays a wrong length
+ADD-LMS-LINE.
+    IF WS-LMS-SIG-LEN <= 4992
+        MOVE FD-SIG-REC(9:128) TO WS-LMS-SIG-HEX(WS-LMS-SIG-LEN + 1:128)
+        ADD FUNCTION LENGTH(FUNCTION TRIM(FD-SIG-REC(9:128))) TO WS-LMS-SIG-LEN
+    END-IF
+    .
+
+*> The envelope names the algorithm. The registered value fits only one of them,
+*> so a wrong name makes the check fail and never weakens it.
+NAME-SIGNATURE-SCHEME.
+    EVALUATE TRUE
+        WHEN WS-SIG-VER = 1
+            MOVE 1 TO WS-PQ-SCHEME
+        WHEN WS-SIG-ALGO = "L-LMS-SHA256-RESEARCH"
+            MOVE 1 TO WS-PQ-SCHEME
+        WHEN WS-SIG-ALGO = "LMS-SHA256-M32-H5-W4"
+            MOVE 2 TO WS-PQ-SCHEME
+        WHEN WS-SIG-ALGO = "LMS-SHA256-M32-H10-W4"
+            MOVE 2 TO WS-PQ-SCHEME
+        WHEN OTHER
+            MOVE 0 TO WS-PQ-SCHEME
+    END-EVALUATE
+    .
+
+*> The signature just read, against the registered value in WS-PQ-ROOT-CHK
+CHECK-SIGNATURE.
+    MOVE 1 TO WS-PQ-STAT
+    IF WS-PQ-SCHEME = 2
+        CALL "LMS-CHECK" USING WS-LMS-MODE WS-PQ-ROOT-CHK WS-PQ-H WS-PQ-LEAF WS-PQ-TEXT
+                               WS-LMS-PUB-HEX WS-LMS-SIG-HEX WS-LMS-SIG-LEN WS-PQ-STAT
+    ELSE
+        MOVE "V" TO WS-PQ-OP
+        CALL "PQ-LMS" USING WS-PQ-OP WS-PQ-SEED-DUMMY WS-PQ-H WS-PQ-LEAF
+                            WS-PQ-MSG WS-PQ-ROOT-CHK WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+                            WS-PQ-STAT
     END-IF
     .
 
@@ -4492,11 +4734,16 @@ VERIFY-OPERATOR-QUORUM.
                         MOVE FD-SIG-REC(10:128) TO WS-SIG-SHA3-FILE
                     WHEN FD-SIG-REC(1:8) = "SIG-HDR|"
                         INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+                        PERFORM CLEAR-LMS-PARTS
                         MOVE FD-SIG-REC(9:12) TO WS-SIG-SIGNER
                         MOVE FUNCTION NUMVAL(FD-SIG-REC(22:2)) TO WS-PQ-H
                         MOVE FUNCTION NUMVAL(FD-SIG-REC(25:4)) TO WS-PQ-LEAF
                         MOVE 1 TO WS-SIG-IN-BLK
                         MOVE 0 TO WS-SIG-IDX
+                    WHEN FD-SIG-REC(1:8) = "SIG-PUB|"
+                        MOVE FD-SIG-REC(9:112) TO WS-LMS-PUB-HEX
+                    WHEN FD-SIG-REC(1:8) = "SIG-LMS|"
+                        PERFORM ADD-LMS-LINE
                     WHEN FD-SIG-REC(1:8) = "SIG-WOT|"
                         IF WS-SIG-IN-BLK = 1 AND WS-SIG-IDX < 133
                             ADD 1 TO WS-SIG-IDX
@@ -4547,7 +4794,9 @@ CHECK-ONE-QUORUM-SIGNER.
             EXIT PERFORM
         END-IF
     END-PERFORM
-    IF WS-QRM-MATCH = 0 OR WS-SIG-IDX NOT = (133 + WS-PQ-H)
+    PERFORM NAME-SIGNATURE-SCHEME
+    IF WS-QRM-MATCH = 0 OR WS-PQ-SCHEME = 0
+        OR (WS-PQ-SCHEME = 1 AND WS-SIG-IDX NOT = (133 + WS-PQ-H))
         EXIT PARAGRAPH
     END-IF
     *> Block explicitly revoked operator signer or revoked operator key root
@@ -4615,6 +4864,7 @@ CHECK-ONE-QUORUM-SIGNER.
                WS-ACT-SHA256 "|" WS-ACT-SHA512 "|" WS-ACT-SHA3
             DELIMITED BY SIZE INTO WS-SHA-DATA
         END-STRING
+        MOVE WS-SHA-DATA TO WS-PQ-TEXT
         MOVE 379 TO WS-SHA-LEN
         CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-PQ-MSG WS-SHA-ERR
         IF WS-SHA-ERR NOT = 0
@@ -4622,11 +4872,8 @@ CHECK-ONE-QUORUM-SIGNER.
         END-IF
     END-IF
 
-    MOVE "V" TO WS-PQ-OP
     MOVE WQM-ROOT(WS-QRM-MATCH) TO WS-PQ-ROOT-CHK
-    CALL "PQ-LMS" USING WS-PQ-OP WS-PQ-SEED-DUMMY WS-PQ-H WS-PQ-LEAF
-                        WS-PQ-MSG WS-PQ-ROOT-CHK WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
-                        WS-PQ-STAT
+    PERFORM CHECK-SIGNATURE
     IF WS-PQ-STAT = 0
         MOVE 1 TO WQM-USED(WS-QRM-MATCH)
         ADD 1 TO WS-QRM-VALID-CNT

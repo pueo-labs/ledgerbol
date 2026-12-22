@@ -222,7 +222,7 @@ MAIN-PARA.
     STOP RUN.
 
 PRINT-HELP.
-    DISPLAY "ledgerbol 5.2.0 - 100% pure-COBOL post-quantum verifiable research ledger"
+    DISPLAY "ledgerbol 5.3.0 - 100% pure-COBOL post-quantum verifiable research ledger"
     DISPLAY "Synthetic units only. Read-only inspection never mutates authoritative state."
     DISPLAY " "
     DISPLAY "SAFE FRONT-DOOR COMMANDS:"
@@ -251,7 +251,7 @@ PRINT-HELP.
     .
 
 PRINT-VERSION.
-    DISPLAY "ledgerbol 5.2.0 (100% pure COBOL, GnuCOBOL 3.2, synthetic research units only)"
+    DISPLAY "ledgerbol 5.3.0 (100% pure COBOL, GnuCOBOL 3.2, synthetic research units only)"
     .
 
 PARSE-SNAPSHOT-OPTIONS.
@@ -815,7 +815,7 @@ DO-EXPLAIN.
         WHEN "E034"
             DISPLAY "E034: Approval digest missing or for other details. Look at the item again (ledgerbol pending)."
         WHEN "E040"
-            DISPLAY "E040: Missing or invalid post-quantum L-LMS-SHA256 signature or leaf-index mismatch."
+            DISPLAY "E040: Missing or invalid post-quantum signature, unknown algorithm or leaf-index mismatch."
         WHEN "E041"
             DISPLAY "E041: Insufficient distinct valid M-of-N post-quantum operator signatures."
         WHEN "E042"
