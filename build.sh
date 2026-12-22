@@ -1974,6 +1974,16 @@ run_hostile_inbox_tests() {
     rm -rf "$work"
 }
 
+# Two seeds of the window experiment must give the committed figures exactly
+run_window_smoke() {
+    echo "=== Running a small window experiment (#15) ==="
+    local out
+    out="$(mktemp /tmp/ledgerbol-window.XXXXXX)"
+    bash tools/window.sh 2 "$out" | tail -1
+    cmp "$out" test/data/window-smoke.csv || { echo "FAIL: the window experiment gives other figures"; exit 1; }
+    rm -f "$out"
+}
+
 # Closes seeded nights of valid and hostile files and compares every balance,
 # hold, approval, reject and journal leg with an independent model.
 # Usage: run_model_tests [seed:nights ...]
@@ -2047,6 +2057,7 @@ run_tests() {
     run_recovery_tests
     run_hostile_inbox_tests
     run_model_tests
+    run_window_smoke
     run_wave22_tests
     run_wave19_tests
     run_wave20_tests
@@ -2073,6 +2084,10 @@ elif [ "${1:-}" = "model" ]; then
     shift
     run_model_tests "$@"
     echo "=== MODEL CHECKS PASSED ==="
+elif [ "${1:-}" = "window" ]; then
+    shift
+    bash tools/window.sh "$@"
+    echo "=== WINDOW EXPERIMENT COMPLETE ==="
 elif [ "${1:-}" = "faults" ]; then
     shift
     run_recovery_tests

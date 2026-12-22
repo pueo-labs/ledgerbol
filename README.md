@@ -1,6 +1,8 @@
 # ledgerbol
 
-**Autonomous AI agents act fast and sometimes wrongly. Giving them a live API with instant finality turns a prompt loop into an empty vault. ledgerbol turns the nightly batch window and post-quantum hash-based proofs into the trust boundary.**
+**Autonomous AI agents act fast and sometimes wrongly. Giving them a live API with instant finality turns a prompt loop into an empty vault. ledgerbol puts a nightly batch, per-account limits and post-quantum hash-based proofs in between.**
+
+**Does the wait help?** We [measured it](docs/window-experiment.md). The batch window stops what someone notices before the close, and nothing else. Limits cap a loop even when nobody looks, but miss a normal payment to the wrong account. You need both, and someone has to look.
 
 ledgerbol is an air-gapped, post-quantum verifiable double-entry batch settlement framework and deterministic research simulator written in **100% pure COBOL**. Agents drop fixed-width files into an inbox; a nightly batch verifies signatures and guardrails, posts packed-decimal journals, proves seven invariants, seals a 10-artifact canonical manifest and Maxwell Merkle Sum Root, and serves a 132-column greenbar report, an 80x24 3270-style phosphor workbench, and a local read-only MCP stdio interface.
 
@@ -13,7 +15,7 @@ ledgerbol is an air-gapped, post-quantum verifiable double-entry batch settlemen
 > mfw the batch window and SHA-256 are the trust model
 ```
 
-> **Independent research software (`v5.1.0`, Waves 0-26 complete on GnuCOBOL 3.2).** ledgerbol models banking and crypto-style settlement with synthetic units only. It does not hold funds, accept real financial data, connect to rails, or provide a financial service. Pure-COBOL cryptography is experimental research software (not FIPS-validated or side-channel hardened). Read [DISCLAIMER.md](DISCLAIMER.md) before use.
+> **Independent research software (`v5.1.0`, Waves 0-27 complete on GnuCOBOL 3.2).** ledgerbol models banking and crypto-style settlement with synthetic units only. It does not hold funds, accept real financial data, connect to rails, or provide a financial service. Pure-COBOL cryptography is experimental research software (not FIPS-validated or side-channel hardened). Read [DISCLAIMER.md](DISCLAIMER.md) before use.
 
 ## Screenshots (live COBOL runs)
 
@@ -60,7 +62,7 @@ See [docs/cli-contract.md](docs/cli-contract.md) for the complete command refere
 | **Protocol, Safety & Gates** | [SPEC.md](SPEC.md), [DISCLAIMER.md](DISCLAIMER.md), [PRINCIPLES.md](PRINCIPLES.md), [AGENTS.md](AGENTS.md), [ROADMAP.md](ROADMAP.md) |
 | **Core Architecture & Math** | [docs/architecture.md](docs/architecture.md), [docs/math.md](docs/math.md), [docs/security.md](docs/security.md), [docs/pq-profile.md](docs/pq-profile.md) |
 | **Operations, CLI & Scale** | [docs/cli-contract.md](docs/cli-contract.md), [docs/recovery.md](docs/recovery.md), [docs/benchmarks.md](docs/benchmarks.md), [docs/scale-architecture.md](docs/scale-architecture.md), [docs/screenshots.md](docs/screenshots.md), [vectors/conformance-v3.dat](vectors/conformance-v3.dat) |
-| **Agent Interop & Research** | [skills/ledgerbol-reconcile/SKILL.md](skills/ledgerbol-reconcile/SKILL.md), [docs/money-lab.md](docs/money-lab.md), [docs/post-singularity-economics.md](docs/post-singularity-economics.md), [docs/research.md](docs/research.md), [docs/prior-art.md](docs/prior-art.md) |
+| **Agent Interop & Research** | [skills/ledgerbol-reconcile/SKILL.md](skills/ledgerbol-reconcile/SKILL.md), [docs/window-experiment.md](docs/window-experiment.md), [docs/money-lab.md](docs/money-lab.md), [docs/post-singularity-economics.md](docs/post-singularity-economics.md), [docs/research.md](docs/research.md), [docs/prior-art.md](docs/prior-art.md) |
 
 ## License
 
