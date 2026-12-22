@@ -3455,6 +3455,30 @@ PYEOF
     rm -rf "$work"
 }
 
+# Every line the ledger is quoted as saying in docs/night-shift is played again
+run_night_shift() {
+    echo "=== Playing the Night Shift episodes on real ledgers ==="
+    bash tools/night-shift.sh check
+    # The check itself must notice a changed quote, a changed amount and a quote
+    # with lines left out that is no longer true
+    local dir ep
+    dir="$(mktemp -d)"
+    ep="docs/night-shift/episode-1-the-boat.md"
+    sed 's/^LOAN   E013/LOAN   E014/' "$ep" > "$dir/quote.md"
+    sed 's/|D|800\.00|/|D|80.00|/' "$ep" > "$dir/amount.md"
+    awk '/^  Memo      : COFFEE/ { print "..."; next } /^  Payer has : 299.81/ { print "  Payer has : 299.82   after this: 159.82"; next } { print }' "$ep" > "$dir/gap.md"
+    awk '/^  Memo      : COFFEE/ { print "..."; next } { print }' "$ep" > "$dir/good.md"
+    for ep in quote amount gap; do
+        cmp -s "$dir/$ep.md" docs/night-shift/episode-1-the-boat.md && { echo "FAIL: planted change $ep changed nothing"; exit 1; }
+        if bash tools/night-shift.sh check "$dir/$ep.md" > "$dir/out" 2>&1 || ! grep -q "the ledger no longer says this" "$dir/out"; then
+            echo "FAIL: the episode check missed a planted change ($ep)"; cat "$dir/out"; exit 1
+        fi
+    done
+    bash tools/night-shift.sh check "$dir/good.md" > /dev/null || { echo "FAIL: a true quote with lines left out was refused"; exit 1; }
+    rm -rf "$dir"
+    echo "PASS: three planted false quotes were caught"
+}
+
 run_wave22_tests() {
     if [ ! -x bin/test-bench-oracle ] || [ ! -x bin/ledgerbol-gen ]; then
         return 0
@@ -3463,8 +3487,6 @@ run_wave22_tests() {
     bash tools/bench.sh smoke
 }
 
-# Usage: ./build.sh bench [micro|scaling|hot|growth ...]   (default: all four)
-# Suites run one after another: running them together would distort the timings.
 # What the evidence tools must refuse: weak seeds, lost leaf numbers, masters that
 # readers understand in two ways, and swaps judged from files that nobody checked
 run_evidence_review_tests() {
@@ -3960,6 +3982,8 @@ open("flood/master/journal.g0002", "a").write("".join(row % (i, 60000000 + i, 1,
     rm -rf "$work"
 }
 
+# Usage: ./build.sh bench [micro|scaling|hot|growth ...]   (default: all four)
+# Suites run one after another: running them together would distort the timings.
 run_benchmarks() {
     local suite
     if [ "$#" -eq 0 ]; then set -- micro scaling hot growth; fi
@@ -3994,7 +4018,7 @@ run_tests() {
     test_audit_planted
     run_phosphor_test
     beside "Standard LMS" run_lms_tests run_lms_vectors
-    beside "Witnesses" run_witness_tests
+    beside "Witnesses and the Night Shift" run_witness_tests run_night_shift
     beside "Ledgers and tools" run_ledger_corpus run_cli_hardening_tests run_evidence_review_tests run_file_block_tests
     beside "Batch rules" run_reference_tests run_batch_hardening_tests run_approval_tests
     for bin_test in bin/test-math bin/test-rounding-drift bin/test-sha256 bin/test-sha512 bin/test-sha3-512 bin/test-negzero bin/test-merkle bin/test-conformance bin/test-pq; do

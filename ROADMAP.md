@@ -4,7 +4,7 @@ ledgerbol is built in disciplined, verifiable **waves**. Every wave ships workin
 
 **CI.** This is a public repository, so GitHub Actions workflows run exclusively on GitHub-hosted runners (`ubuntu-latest`) with GnuCOBOL 3.2 (never self-hosted runners, never `cancel-in-progress: true`).
 
-**Testing.** Test programs under `test/` are COBOL, print `PASS` or `FAIL` and set a nonzero `RETURN-CODE` on any failure. `build.sh` drives them and adds independent checks, such as Python `hashlib` against the COBOL hashes. `./build.sh test` runs the static auditor first and then every test suite in order.
+**Testing.** Test programs under `test/` are COBOL, print `PASS` or `FAIL` and set a nonzero `RETURN-CODE` on any failure. `build.sh` drives them and adds independent checks, such as Python `hashlib` against the COBOL hashes. `./build.sh test` runs the static auditor first and then every test suite, with independent groups side by side.
 
 ## What this is for
 
@@ -14,8 +14,14 @@ ledgerbol is a deterministic, replayable gate between untrusted agent proposals 
 
 | Order | Wave | Exit gate |
 | --- | --- | --- |
-| Next | Seal the schedules, so that a verifier can compute interest and fees again | The ledger `valid-wrong-interest` fails without a checkpoint |
+| Next | Seal the schedules, so that a verifier can compute interest and fees again ([#29](https://github.com/pueo-labs/ledgerbol/issues/29)) | The ledger `valid-wrong-interest` fails without a checkpoint |
 | Next | A home outside this repository for a second verifier ([#18](https://github.com/pueo-labs/ledgerbol/issues/18)) | Its own checks judge `vectors/ledgers/` the same way |
+
+## Wave 34: The Night Shift (complete in v5.5.0)
+
+| Wave | Outcome |
+|---|---|
+| 34. A story that is also a test | **Complete:** four comic episodes in [docs/night-shift/](docs/night-shift/README.md) about agents who want a boat, a pizza and a different past. Every ledger line in them is real output. `./build.sh test` plays them again and fails when the ledger no longer says what the script says. |
 
 ## Wave 33: review and hardening (complete in v5.5.0)
 
