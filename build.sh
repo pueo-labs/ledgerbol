@@ -905,9 +905,14 @@ EOF
         "$ROOT_DIR/bin/test-wave17-redteam" EXPECT-E046
 
         # Attack 5: Expired envelope (run batch date 20261206 > expiry 20261205) -> E046
+        # On a copy, because a ledger never closes an earlier date again
         cp ../custody/good-v2.sig inbox/RESEARCHER.sig
-        "$ROOT_DIR/bin/ledgerbol-batch" 20261206 >/dev/null
-        "$ROOT_DIR/bin/test-wave17-redteam" EXPECT-E046
+        cp -r . ../expired
+        (
+            cd ../expired
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261206 >/dev/null
+            "$ROOT_DIR/bin/test-wave17-redteam" EXPECT-E046
+        )
 
         # Attack 6: Tampered SHA-512 dual-hash field -> E047
         sed 's/^SIG-SHA512|./SIG-SHA512|f/' ../custody/good-v2.sig > inbox/RESEARCHER.sig
@@ -1805,6 +1810,266 @@ PYEOF
     rm -rf "$work"
 }
 
+run_recovery_tests() {
+    echo "=== Running interrupted-close recovery decisions (#19) ==="
+    local work rc d
+    # Every reason code the close can write must have an explanation
+    for d in $(grep -oE '"[EH]0[0-9]{2}"' src/ledgerbol-batch.cob | tr -d '"' | sort -u); do
+        bin/ledgerbol explain "$d" >/dev/null || { echo "FAIL: no explanation for $d"; exit 1; }
+    done
+    echo "PASS: every reason code in the close has an explanation"
+    work="$(mktemp -d /tmp/ledgerbol-recover.XXXXXX)"
+    mkdir -p "$work/base/inbox" "$work/base/master" "$work/base/schedules" "$work/base/reports/advice"
+    (
+        cd "$work/base"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        printf '%-12s|01|%064d\n' RESEARCHER 1 > schedules/pq-keys.dat
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+        cp master/control.dat ../new.ctl
+        "$ROOT_DIR/bin/ledgerbol-recover" | grep -q "nothing to do"
+        rc=0; "$ROOT_DIR/bin/ledgerbol-recover" --force >/dev/null 2>&1 || rc=$?
+        [ "$rc" -eq 2 ] || { echo "FAIL: unknown option returned $rc, expected 2"; exit 1; }
+    )
+    # Usage: expect_recovery <case> <rc> <text> ; the case directory is prepared first
+    expect_recovery() {
+        rc=0; (cd "$work/$1" && "$ROOT_DIR/bin/ledgerbol-recover" --writer-stopped) > "$work/$1.out" 2>&1 || rc=$?
+        if [ "$rc" -ne "$2" ] || ! grep -q "$3" "$work/$1.out"; then
+            echo "FAIL: recovery of $1 returned $rc, expected $2 and '$3'"; cat "$work/$1.out"; exit 1
+        fi
+        if [ "$2" -eq 0 ]; then
+            (cd "$work/$1" && "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null && grep -q '^FREE|' master/batch.lock && [ ! -e master/control.next ])
+        else
+            grep -q '^LOCKED|' "$work/$1/master/batch.lock" || { echo "FAIL: $1 released the lock after a refusal"; exit 1; }
+        fi
+        echo "PASS: recovery of $1: $3"
+    }
+    for d in torn unchecked damaged gone stale-key no-lock broken; do
+        cp -r "$work/base" "$work/$d"
+        echo "LOCKED|START=2026120300000000|WRITER=LEDGERBOL-BATCH" > "$work/$d/master/batch.lock"
+        cp "$work/new.ctl" "$work/$d/master/control.next"
+    done
+    : > "$work/torn/master/control.dat"
+    : > "$work/unchecked/master/control.dat"
+    printf '0009' | dd of="$work/damaged/master/control.dat" conv=notrunc 2>/dev/null
+    printf 'X' | dd of="$work/damaged/master/control.dat" bs=1 seek=2 conv=notrunc 2>/dev/null
+    rm "$work/gone/master/control.dat"
+    printf '%-12s|01|%064d\n' RESEARCHER 9 > "$work/stale-key/schedules/pq-keys.dat"
+    cp "$work/stale-key/schedules/pq-keys.dat" "$work/no-lock/schedules/pq-keys.dat"
+    rm "$work/no-lock/master/batch.lock"
+    : > "$work/broken/master/control.dat"
+    echo x >> "$work/broken/master/journal.g0002"
+
+    rc=0; (cd "$work/unchecked" && "$ROOT_DIR/bin/ledgerbol-recover" >/dev/null 2>&1) || rc=$?
+    if [ "$rc" -ne 3 ] || [ -s "$work/unchecked/master/control.dat" ]; then
+        echo "FAIL: recovery without --writer-stopped changed the ledger or returned $rc"; exit 1
+    fi
+    echo "PASS: without --writer-stopped recovery only reports"
+    rc=0; (cd "$work/no-lock" && "$ROOT_DIR/bin/ledgerbol-batch" 20261204 >/dev/null 2>&1) || rc=$?
+    [ "$rc" -eq 3 ] || { echo "FAIL: a close started over an unfinished commit (rc=$rc)"; exit 1; }
+
+    expect_recovery torn 0 "ROLL-FORWARD"
+    cmp "$work/torn/master/control.dat" "$work/new.ctl"
+    expect_recovery stale-key 0 "pq-keys.dat restored"
+    expect_recovery no-lock 0 "pq-keys.dat restored"
+    cmp "$work/no-lock/schedules/pq-keys.dat" "$work/base/schedules/pq-keys.dat"
+    expect_recovery damaged 1 "missing or damaged"
+    expect_recovery gone 1 "missing or damaged"
+    expect_recovery broken 1 "DIGEST_MISMATCH_JOURNAL"
+
+    # From here the lock names the generation its close started from (OPEN=)
+    for d in early late edited bare-older older-edit older-empty no-manifests one-manifest; do
+        cp -r "$work/base" "$work/$d"
+        echo "LOCKED|START=2026120300000000|WRITER=LEDGERBOL-BATCH|OPEN=0001" > "$work/$d/master/batch.lock"
+    done
+    for d in bare-older older-edit older-empty; do
+        echo "LOCKED|START=2026120300000000|WRITER=LEDGERBOL-BATCH" > "$work/$d/master/batch.lock"
+    done
+    sed -i 's/OPEN=0001/OPEN=0002/' "$work/early/master/batch.lock"
+    printf '%-12s|01|%064d\n' RESEARCHER 9 > "$work/edited/schedules/pq-keys.dat"
+    cp "$work/edited/schedules/pq-keys.dat" "$work/older-edit/schedules/pq-keys.dat"
+    : > "$work/older-empty/schedules/pq-keys.dat"
+    rm "$work/no-manifests"/master/manifest.g*
+    rm "$work/one-manifest/master/manifest.g0002"
+    expect_recovery early 0 "did not commit. Run it again"
+    expect_recovery late 0 "committed. Do not run it again"
+    expect_recovery edited 0 "committed. Do not run it again"
+    expect_recovery bare-older 0 "Do not run that date again"
+    expect_recovery older-edit 0 "RECOVER WARNING"
+    for d in edited older-edit; do
+        grep -q '9$' "$work/$d/schedules/pq-keys.dat" || { echo "FAIL: $d: recovery overwrote the operator's key registry"; exit 1; }
+    done
+    expect_recovery older-empty 0 "pq-keys.dat restored"
+    expect_recovery no-manifests 0 "Do not run it again"
+    expect_recovery one-manifest 1 "UNVERIFIED-NO-MANIFEST"
+    cp -r "$work/base" "$work/older-bad"
+    rm "$work/older-bad"/master/manifest.g*
+    echo "LOCKED|START=2026120300000000|WRITER=LEDGERBOL-BATCH|OPEN=0002" > "$work/older-bad/master/batch.lock"
+    printf 'X' | dd of="$work/older-bad/master/master.g0002" bs=1 seek=20 conv=notrunc 2>/dev/null
+    expect_recovery older-bad 1 "UNVERIFIED-NO-MANIFEST"
+    # A period close of an older release that stopped before its commit
+    cp -r "$work/base" "$work/older-period"
+    echo "LOCKED|WRITER=LEDGERBOL-CLOSE" > "$work/older-period/master/batch.lock"
+    expect_recovery older-period 0 "did not commit. Run it again"
+
+    # GnuCOBOL reads a file that ends in a bare carriage return without end
+    for d in journal.g0001 journal.g0002 holds.g0002 manifest.g0002 control.dat; do
+        cp -r "$work/base" "$work/cr"; printf '\r' >> "$work/cr/master/$d"
+        rc=0; (cd "$work/cr" && timeout 20 "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null 2>&1) || rc=$?
+        [ "$rc" -eq 1 ] || { echo "FAIL: verify returned $rc on $d with a trailing carriage return, expected 1"; exit 1; }
+        rm -rf "$work/cr"
+    done
+    echo "PASS: verify reports a trailing carriage return and ends"
+    rm -rf "$work"
+}
+
+run_hostile_inbox_tests() {
+    echo "=== Running hostile inbox files: one agent cannot stop the close (#19) ==="
+    local work d rc n
+    work="$(mktemp -d /tmp/ledgerbol-hostile.XXXXXX)"
+    mkdir -p "$work/base/inbox" "$work/base/master" "$work/base/schedules" "$work/base/reports/advice"
+    (
+        cd "$work/base"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        printf 'H|RESEARCHER|1|20261202|20000001\nD|HOST-1|XFR|20000001|20000002| |1.00|0|NONE|MEMO@TEXT\n' > ../bad.pipe
+        printf 'H|CODER|1|20261202|20000002\nD|GOOD-1|XFR|20000002|20000001| |2.00|0|NONE|HONEST\n' > ../good.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD ../bad.pipe inbox/RESEARCHER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD ../good.pipe inbox/CODER.txn >/dev/null
+    )
+    for d in return tab nul escape endless blank blank-approval plain; do
+        cp -r "$work/base" "$work/$d"
+        case "$d" in
+            return)  printf '\r' >> "$work/$d/inbox/RESEARCHER.txn" ;;
+            tab)     sed -i 's/MEMO@/MEMO\t/' "$work/$d/inbox/RESEARCHER.txn" ;;
+            nul)     sed -i 's/MEMO@/MEMO\x00/' "$work/$d/inbox/RESEARCHER.txn" ;;
+            escape)  sed -i 's/MEMO@/MEMO\x1b/' "$work/$d/inbox/RESEARCHER.txn" ;;
+            blank|blank-approval)
+                if [ "$d" = blank ]; then n="HLD|20000001|20000002| |5.00|20261231"; else n="XFR|20000001|20000002| |350.00|0"; fi
+                printf 'H|RESEARCHER|1|20261202|20000001\nD| |%s|NONE|MEMO\n' "$n" > "$work/blank.pipe"
+                (cd "$work/$d" && "$ROOT_DIR/bin/ledgerbol-inbox" BUILD ../blank.pipe inbox/RESEARCHER.txn >/dev/null) ;;
+            endless) yes X | head -5000 >> "$work/$d/inbox/RESEARCHER.txn" || true ;;
+        esac
+        rc=0; (cd "$work/$d" && timeout 30 "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >../out.log 2>&1) || rc=$?
+        [ "$rc" -eq 0 ] || { echo "FAIL: hostile file ($d) stopped the close (rc=$rc)"; tail -5 "$work/out.log"; exit 1; }
+        grep -q 'GOOD-1' "$work/$d/master/journal.g0001" || { echo "FAIL: ($d) the honest agent was not posted"; exit 1; }
+        n="$(grep -c 'E008' "$work/$d/master/rejects.g0001" || true)"
+        if [ "$d" = plain ]; then
+            [ "$n" -eq 0 ] && grep -q 'HOST-1' "$work/$d/master/journal.g0001" || { echo "FAIL: the unchanged file was refused"; exit 1; }
+        else
+            [ "$n" -eq 1 ] && [ "$(wc -l < "$work/$d/master/rejects.g0001")" -eq 1 ] && ! grep -q 'HOST-1' "$work/$d/master/journal.g0001" \
+                || { echo "FAIL: ($d) expected one E008 row and no posting"; cat "$work/$d/master/rejects.g0001"; exit 1; }
+        fi
+        (cd "$work/$d" && timeout 30 "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null) || { echo "FAIL: ($d) verify failed"; exit 1; }
+    done
+    echo "PASS: control characters, a blank reference, a trailing carriage return and an endless file each give one E008 row"
+
+    # The same file again, now grown to 1 TB (sparse, about 4 KB on disk)
+    truncate -s 1T "$work/plain/inbox/RESEARCHER.txn"
+    rc=0; (cd "$work/plain" && timeout 20 "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >../out.log 2>&1) || rc=$?
+    [ "$rc" -eq 0 ] && grep -q 'E008' "$work/plain/master/rejects.g0002" && grep -q 'E003' "$work/plain/master/rejects.g0002" \
+        || { echo "FAIL: a replayed file of 1 TB stopped the close (rc=$rc)"; tail -3 "$work/out.log"; exit 1; }
+    rm "$work/plain/inbox/RESEARCHER.txn"
+
+    # A signature file without an end does not count as signed
+    cp -r "$work/base" "$work/sig"
+    (
+        cd "$work/sig"
+        "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN hostile-sig 01 ../sig.pub >/dev/null
+        printf '%-12s|01|%s\n' RESEARCHER "$(cut -d'|' -f3 ../sig.pub)" > schedules/pq-keys.dat
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN hostile-sig 01 0000 RESEARCHER inbox/RESEARCHER.txn ../good.sig >/dev/null
+        { grep -v '^SIG-END' ../good.sig; printf '\r'; } > inbox/RESEARCHER.sig
+        cp -r . ../sig-good; cp ../good.sig ../sig-good/inbox/RESEARCHER.sig
+        timeout 10 "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        grep -q 'RESEARCHER.*E040' master/rejects.g0001 && ! grep -q HOST-1 master/journal.g0001
+        cd ../sig-good && "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null && grep -q HOST-1 master/journal.g0001
+    ) || { echo "FAIL: a signature file without an end stalled the close or was accepted"; exit 1; }
+    echo "PASS: a replayed file of any size and a signature file without an end are refused quickly"
+
+    # A key or revocation that does not fit, or a schedule without an end, stops the close
+    for d in keys revoked cr; do
+        cp -r "$work/base" "$work/cfg"
+        case "$d" in
+            keys)    for n in $(seq 65); do printf 'AGENT%07d|01|%064d\n' "$n" 1; done > "$work/cfg/schedules/pq-keys.dat" ;;
+            revoked) for n in $(seq 33); do printf 'REV-ROOT|%064d\n' "$n"; done > "$work/cfg/schedules/revoked.dat" ;;
+            cr)      printf '# keys\n\r' > "$work/cfg/schedules/pq-keys.dat" ;;
+        esac
+        rc=0; (cd "$work/cfg" && timeout 20 "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >../out.log 2>&1) || rc=$?
+        [ "$rc" -eq 2 ] && grep -q 'BATCH FATAL' "$work/out.log" && [ ! -e "$work/cfg/master/master.g0001" ] \
+            || { echo "FAIL: schedule fault ($d) was not refused (rc=$rc)"; exit 1; }
+        rm -rf "$work/cfg"
+    done
+    echo "PASS: too many keys or revocations, or a schedule without an end, stop the close"
+
+    # 3 x 256 refused records: every one must be on the register
+    cp -r "$work/base" "$work/many"
+    (
+        cd "$work/many"; rm inbox/*
+        for d in RESEARCHER:20000001 CODER:20000002 DESIGNER:20000003; do
+            { printf 'H|%s|1|20261202|%s\n' "${d%%:*}" "${d##*:}"
+              for n in $(seq 1 256); do printf 'D|M%05d|XFR|%s|20999999| |1.00|0|NONE|NOBODY\n' "$n" "${d##*:}"; done
+            } > ../many.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD ../many.pipe "inbox/${d%%:*}.txn" >/dev/null
+        done
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        n="$(wc -l < master/rejects.g0001)"
+        [ "$n" -eq 768 ] || { echo "FAIL: 768 records refused but $n on the register"; exit 1; }
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+        cp master/control.dat ../before.ctl
+        rc=0; "$ROOT_DIR/bin/ledgerbol-batch" 20261201 >/dev/null 2>&1 || rc=$?
+        [ "$rc" -eq 2 ] && cmp master/control.dat ../before.ctl && [ ! -e master/master.g0002 ] \
+            || { echo "FAIL: a close for an earlier date was not refused (rc=$rc)"; exit 1; }
+        rc=0; "$ROOT_DIR/bin/ledgerbol-close" 20261201 >/dev/null 2>&1 || rc=$?
+        [ "$rc" -eq 2 ] && cmp master/control.dat ../before.ctl && [ ! -e master/master.g0002 ] \
+            || { echo "FAIL: a period close for an earlier date was not refused (rc=$rc)"; exit 1; }
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+    )
+    echo "PASS: all 768 refused records are on the register, and an earlier business date is refused"
+    rm -rf "$work"
+}
+
+# Two seeds of the window experiment must give the committed figures exactly
+run_window_smoke() {
+    echo "=== Running a small window experiment (#15) ==="
+    local out
+    out="$(mktemp /tmp/ledgerbol-window.XXXXXX)"
+    bash tools/window.sh 2 "$out" | tail -1
+    cmp "$out" test/data/window-smoke.csv || { echo "FAIL: the window experiment gives other figures"; exit 1; }
+    rm -f "$out"
+}
+
+# Closes seeded nights of valid and hostile files and compares every balance,
+# hold, approval, reject and journal leg with an independent model.
+# Usage: run_model_tests [seed:nights ...]
+run_model_tests() {
+    echo "=== Running seeded nights against the independent model (#19) ==="
+    local work cases
+    if [ "$#" -gt 0 ]; then cases=("$@"); else
+        mapfile -t cases < <(for s in $(seq 1 24); do echo "$s:6"; done; echo 37:40)
+    fi
+    work="$(mktemp -d /tmp/ledgerbol-model.XXXXXX)"
+    if ! printf '%s\n' "${cases[@]}" | BIN="$ROOT_DIR/bin" WORK="$work" xargs -P "$BUILD_JOBS" -I{} bash -c '
+        seed="${1%%:*}"; nights="${1##*:}"; d="$WORK/$seed"
+        mkdir -p "$d/inbox" "$d/master" "$d/schedules" "$d/reports/advice"; cd "$d"
+        "$BIN/ledgerbol-init" 20261201 >/dev/null || exit 1
+        for ((i = 1; i <= nights; i++)); do
+            day="$(date -d "20261201 +$i day" +%Y%m%d)"
+            for step in "sim-gen $seed $i $day inbox" "ledgerbol-batch $day" "sim-model $seed $i $day inbox"; do
+                if ! timeout 60 "$BIN/"$step > step.log 2>&1; then
+                    { echo "FAIL: seed $seed night $i: $step"; head -20 step.log; } > "$WORK/$seed.fail"
+                    exit 1
+                fi
+            done
+        done
+        "$BIN/ledgerbol-verify" > step.log 2>&1 || { echo "FAIL: seed $seed: verify" > "$WORK/$seed.fail"; exit 1; }
+        echo "$nights" > "$WORK/$seed.ok"
+    ' _ {}; then
+        cat "$work"/*.fail; rm -rf "$work"; exit 1
+    fi
+    [ "$(cat "$work"/*.ok | wc -l)" -eq "${#cases[@]}" ] || { echo "FAIL: not every seed finished"; exit 1; }
+    echo "PASS: ${#cases[@]} seeds, $(cat "$work"/*.ok | awk '{ n += $1 } END { print n }') nights equal to the model"
+    rm -rf "$work"
+}
+
 run_wave22_tests() {
     if [ ! -x bin/test-bench-oracle ] || [ ! -x bin/ledgerbol-gen ]; then
         return 0
@@ -1842,6 +2107,10 @@ run_tests() {
     run_wave18_tests
     run_wave21_tests
     run_evidence_hardening_tests
+    run_recovery_tests
+    run_hostile_inbox_tests
+    run_model_tests
+    run_window_smoke
     run_wave22_tests
     run_wave19_tests
     run_wave20_tests
@@ -1864,6 +2133,19 @@ elif [ "${1:-}" = "bench" ]; then
     shift
     run_benchmarks "$@"
     echo "=== BENCHMARKS COMPLETE ==="
+elif [ "${1:-}" = "model" ]; then
+    shift
+    run_model_tests "$@"
+    echo "=== MODEL CHECKS PASSED ==="
+elif [ "${1:-}" = "window" ]; then
+    shift
+    bash tools/window.sh "$@"
+    echo "=== WINDOW EXPERIMENT COMPLETE ==="
+elif [ "${1:-}" = "faults" ]; then
+    shift
+    run_recovery_tests
+    bash tools/faults.sh "$@"
+    echo "=== FAULT SIMULATION COMPLETE ==="
 elif [ "${1:-}" = "test-v3" ]; then
     run_v3_pq_htlc_tests
     echo "=== V3 CHECKS PASSED ==="

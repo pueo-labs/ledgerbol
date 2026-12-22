@@ -669,7 +669,7 @@ PRINT-SECTION-5-HOLDS-AND-HITL.
             READ HOLD-FILE INTO HOLD-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF HOLD-ID NOT = SPACES
+                    IF HOLD-REC NOT = SPACES
                         ADD 1 TO WS-ROW-CNT
                         MOVE HOLD-AMOUNT TO WS-MNY-FMT-IN
                         PERFORM FORMAT-MONEY
@@ -712,7 +712,7 @@ PRINT-SECTION-5-HOLDS-AND-HITL.
             READ PEND-FILE INTO PEND-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF PEND-ID NOT = SPACES
+                    IF PEND-REC NOT = SPACES
                         ADD 1 TO WS-ROW-CNT
                         MOVE PEND-AMOUNT TO WS-MNY-FMT-IN
                         PERFORM FORMAT-MONEY

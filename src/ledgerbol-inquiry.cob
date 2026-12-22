@@ -517,7 +517,7 @@ LOAD-ALL-STATE.
             READ HOLD-FILE INTO HOLD-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF HOLD-ID NOT = SPACES AND WS-HOLD-CNT < 128
+                    IF HOLD-REC NOT = SPACES AND WS-HOLD-CNT < 128
                         ADD 1 TO WS-HOLD-CNT
                         MOVE HOLD-ID          TO IH-ID(WS-HOLD-CNT)
                         MOVE HOLD-PAYER-ACCT  TO IH-PAYER(WS-HOLD-CNT)
@@ -526,7 +526,7 @@ LOAD-ALL-STATE.
                         MOVE HOLD-EXPIRY-DATE TO IH-EXPIRY(WS-HOLD-CNT)
                         MOVE HOLD-STATUS      TO IH-STATUS(WS-HOLD-CNT)
                     ELSE
-                        IF HOLD-ID NOT = SPACES MOVE 1 TO WS-CUT END-IF
+                        IF HOLD-REC NOT = SPACES MOVE 1 TO WS-CUT END-IF
                     END-IF
             END-READ
         END-PERFORM
@@ -541,7 +541,7 @@ LOAD-ALL-STATE.
             READ PEND-FILE INTO PEND-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF PEND-ID NOT = SPACES AND WS-PEND-CNT < 128
+                    IF PEND-REC NOT = SPACES AND WS-PEND-CNT < 128
                         ADD 1 TO WS-PEND-CNT
                         MOVE PEND-ID       TO IP-ID(WS-PEND-CNT)
                         MOVE PEND-AGENT-ID TO IP-AGENT(WS-PEND-CNT)
@@ -550,7 +550,7 @@ LOAD-ALL-STATE.
                         MOVE PEND-AMOUNT   TO IP-MNY-AMT(WS-PEND-CNT)
                         MOVE PEND-STATUS   TO IP-STATUS(WS-PEND-CNT)
                     ELSE
-                        IF PEND-ID NOT = SPACES MOVE 1 TO WS-CUT END-IF
+                        IF PEND-REC NOT = SPACES MOVE 1 TO WS-CUT END-IF
                     END-IF
             END-READ
         END-PERFORM

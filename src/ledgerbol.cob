@@ -169,7 +169,7 @@ MAIN-PARA.
     STOP RUN.
 
 PRINT-HELP.
-    DISPLAY "ledgerbol 5.0.0 - 100% pure-COBOL post-quantum verifiable research ledger"
+    DISPLAY "ledgerbol 5.1.0 - 100% pure-COBOL post-quantum verifiable research ledger"
     DISPLAY "Synthetic units only. Read-only inspection never mutates authoritative state."
     DISPLAY " "
     DISPLAY "SAFE FRONT-DOOR COMMANDS:"
@@ -195,7 +195,7 @@ PRINT-HELP.
     .
 
 PRINT-VERSION.
-    DISPLAY "ledgerbol 5.0.0 (100% pure COBOL, GnuCOBOL 3.2, synthetic research units only)"
+    DISPLAY "ledgerbol 5.1.0 (100% pure COBOL, GnuCOBOL 3.2, synthetic research units only)"
     .
 
 PARSE-SNAPSHOT-OPTIONS.
@@ -510,24 +510,54 @@ EMIT-RECEIPT.
 
 DO-EXPLAIN.
     EVALUATE FUNCTION TRIM(WS-EXPLAIN-CODE)
+        WHEN "E001"
+            DISPLAY "E001: Missing, malformed or misplaced H header. Entire inbox file rejected."
+        WHEN "E002"
+            DISPLAY "E002: Header agent ID does not match the inbox file name. Entire file rejected."
         WHEN "E003"
             DISPLAY "E003: Identical replay skipped idempotently (same seq and exact inbox digest)."
+        WHEN "E004"
+            DISPLAY "E004: Missing or malformed T trailer, or a detail after it. Entire file rejected."
         WHEN "E005"
             DISPLAY "E005: Trailer detail count mismatch. Entire inbox file rejected; rebuild via ledgerbol-inbox."
+        WHEN "E006"
+            DISPLAY "E006: Trailer amount sum mismatch, or a sum too large to hold. Entire file rejected."
+        WHEN "E007"
+            DISPLAY "E007: Trailer account hash mismatch. Entire file rejected; rebuild via ledgerbol-inbox."
         WHEN "E008"
-            DISPLAY "E008: Malformed detail record or inbox exceeds 256-record envelope cap."
+            DISPLAY "E008: Non-numeric field, unknown record type or over 256 details (file rejected), or unknown code (record)."
+        WHEN "E010"
+            DISPLAY "E010: Unknown debit or credit account. Check the account numbers."
         WHEN "E011"
             DISPLAY "E011: Debit account is frozen (status F). Operator must unfreeze (UFR) before debiting."
+        WHEN "E012"
+            DISPLAY "E012: Debit or credit account is suspended (S) or closed (C)."
         WHEN "E013"
-            DISPLAY "E013: Unauthorized debit account (agent attempted to debit another principal's account)."
+            DISPLAY "E013: Debit account belongs to another agent, or a direct entry on escrow account 29000000."
         WHEN "E014"
             DISPLAY "E014: Single-transaction guardrail cap exceeded. Split payment or request operator LIM update."
         WHEN "E015"
             DISPLAY "E015: Daily velocity guardrail cap exceeded. Wait for next business day or update LIM."
         WHEN "E016"
             DISPLAY "E016: Insufficient funds or credit/overdraft limit exceeded."
+        WHEN "E017"
+            DISPLAY "E017: Amount must be greater than 0.00."
+        WHEN "E018"
+            DISPLAY "E018: Compound or split group refused as a whole: unbalanced, an invalid leg, or over a limit."
+        WHEN "E020"
+            DISPLAY "E020: Escrow hold not found or no longer open."
+        WHEN "E021"
+            DISPLAY "E021: Duplicate hold, approval or reversal ID, or 256 items already open."
         WHEN "E022"
             DISPLAY "E022: Unauthorized escrow capture/release, or payer attempted early cancel of active HTLC."
+        WHEN "E030"
+            DISPLAY "E030: Approval ID not found or no longer pending."
+        WHEN "E031"
+            DISPLAY "E031: Operator-only transaction code sent by another agent."
+        WHEN "E032"
+            DISPLAY "E032: Account cannot be closed: system account, balance not 0.00, or open holds."
+        WHEN "E033"
+            DISPLAY "E033: Entry cannot be reversed: not in the previous generation, an escrow entry, or over 64 legs."
         WHEN "E040"
             DISPLAY "E040: Missing or invalid post-quantum L-LMS-SHA256 signature or leaf-index mismatch."
         WHEN "E041"

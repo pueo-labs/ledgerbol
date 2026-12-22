@@ -16,8 +16,14 @@ All ledgerbol CLI programs are 100% pure ISO COBOL, parse arguments via `ARGUMEN
 - `bin/ledgerbol` (no args) or `bin/ledgerbol help`: prints safe help with zero workspace side effects.
 - `bin/ledgerbol status [--workspace <dir>] [--json]`: read-only close cockpit summary (`evidenceState`, `trialBalance`, counts, `chainSeal`, `merkleSumRoot`, `manifestSeal`).
 - `bin/ledgerbol receipt [--workspace <dir>] [--out <file>] [--json]`: writes a reproducible shift handoff receipt (exact decimal strings, schema `ledgerbol.receipt.v1`).
-- `bin/ledgerbol explain <code>`: plain-English explanation and next operator action for reason codes `E003`-`E047` and `H001`.
+- `bin/ledgerbol explain <code>`: plain-English explanation and next operator action for every reason code the close can write (`E001`-`E047`, `H001`).
 - `--json` mode emits exactly one valid JSON value on `stdout` with zero banners or color escape codes.
+
+## Recovery (`bin/ledgerbol-recover`)
+- `bin/ledgerbol-recover`: reports what an interrupted close left behind and changes nothing. Exit `0` when there is nothing to do, `3` when recovery is needed.
+- `bin/ledgerbol-recover --writer-stopped`: recovers and releases the lock. Exit `1` when the evidence does not allow it, `4` on an I/O failure.
+- A close refuses to start (exit `3`) while the lock is held or `master/control.next` exists. See [recovery.md](recovery.md).
+- A close for a business date before the committed one exits `2` and changes nothing. The same date can be closed again.
 
 ## Evidence states
 

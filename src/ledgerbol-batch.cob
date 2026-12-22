@@ -12,6 +12,9 @@ PROGRAM-ID. LEDGERBOL-BATCH.
 *> - Supports DRY-RUN mode and generates per-agent settlement advice files
 
 ENVIRONMENT DIVISION.
+CONFIGURATION SECTION.
+SPECIAL-NAMES.
+    CLASS TEXT-ONLY IS X"20" THRU X"FF".
 INPUT-OUTPUT SECTION.
 FILE-CONTROL.
     SELECT CTRL-FILE ASSIGN TO "master/control.dat"
@@ -237,6 +240,20 @@ COPY "sched-rec.cpy".
 01  WS-INB-STAT               PIC XX VALUE SPACES.
 01  WS-EOF                    PIC 9 VALUE 0.
 01  WS-ABORT-FLAG             PIC 9 VALUE 0.
+01  WS-CALC-OVER              PIC 9 VALUE 0.
+01  WS-LOCK-OPEN              PIC X(4) VALUE SPACES.
+01  WS-REPLAY-DUE             PIC 9 VALUE 0.
+01  WS-CFG-LINES              PIC 9(9) COMP-5 VALUE 0.
+01  WS-SIG-LINES              PIC 9(9) COMP-5 VALUE 0.
+01  WS-REV-REFUSE             PIC 9 VALUE 0.
+01  WS-OPEN-NOW               PIC 9(4) COMP-5 VALUE 0.
+01  WS-DROP-IDX               PIC 9(4) COMP-5 VALUE 0.
+01  WS-DROP-ID                PIC X(12) VALUE SPACES.
+01  WS-PAYER-OWNER            PIC X(12) VALUE SPACES.
+*> A projection too large to hold is above every limit, so it takes this value
+*> and the ordinary limit check refuses the one transaction. Only totals that
+*> already passed those checks may stop the batch.
+01  WS-MNY-TOP                PIC S9(13)V99 COMP-3 VALUE 9999999999999.99.
 
 *> Command line and generation paths
 01  WS-CMD-LINE               PIC X(128) VALUE SPACES.
@@ -457,7 +474,7 @@ COPY "sched-rec.cpy".
 *> Reject in-memory list (also written to rejects.gNNNN & advice files)
 01  WS-REJ-CNT                PIC 9(4) COMP-5 VALUE 0.
 01  WS-REJ-TBL.
-    05 WS-REJ-ITEM OCCURS 512 TIMES.
+    05 WS-REJ-ITEM OCCURS 16384 TIMES.
        10 WRJ-AGENT-ID        PIC X(12).
        10 WRJ-REC-NUM         PIC 9(6).
        10 WRJ-TXN-REF         PIC X(12).
@@ -536,6 +553,22 @@ COPY "sched-rec.cpy".
 *> Wave 13: Post-Quantum Keys, M-of-N Operator Quorum, HTLC Locks & Merkle Sum
 01  WS-PQ-KEY-CNT             PIC 9(3) COMP-5 VALUE 0.
 01  WS-PQ-KEYS-MODIFIED       PIC 9 VALUE 0.
+01  WS-COMMIT-OP              PIC X(1) VALUE SPACES.
+01  WS-COMMIT-REC             PIC X(160) VALUE SPACES.
+01  WS-COMMIT-ERR             PIC 9 VALUE 0.
+
+*> What this program wrote to each output file, proved before the commit
+01  WS-OUT-CNT                PIC 9(4) COMP-5 VALUE 0.
+01  WS-OUT-I                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-OUT-LEN                PIC 9(4) COMP-5 VALUE 0.
+01  WS-OUT-OP                 PIC X(1) VALUE SPACES.
+01  WS-OUT-ERR                PIC 9 VALUE 0.
+01  WS-OUT-NAME               PIC X(256) VALUE SPACES.
+01  WS-OUT-TBL.
+    05 WS-OUT OCCURS 12 TIMES.
+       10 WO-PATH             PIC X(256).
+       10 WO-RECS             PIC 9(9) COMP-5.
+       10 WO-BYTES            PIC 9(9) COMP-5.
 01  WS-PQ-TBL.
     05 WS-PQ-ITEM OCCURS 64 TIMES.
        10 WPQ-AGENT-ID        PIC X(12).
@@ -709,11 +742,18 @@ MAIN-PARA.
     PERFORM LOAD-SCHEDULES
     PERFORM LOAD-PQ-AND-HTLC
     PERFORM LOAD-REPLAY-TABLE
+    IF WS-ABORT-FLAG = 1
+        PERFORM RELEASE-LOCK-ABORT
+        MOVE 2 TO RETURN-CODE
+        STOP RUN
+    END-IF
     PERFORM BUILD-OUTPUT-PATHS
     MOVE FUNCTION CURRENT-DATE TO WS-T-LOAD
     PERFORM READ-PEAK-MEMORY
     MOVE WS-HWM-NOW TO WS-HWM-LOAD
 
+    MOVE WS-NEW-JRN-PATH TO WS-OUT-NAME
+    PERFORM BEGIN-OUTPUT
     OPEN OUTPUT JRN-UNSORTED-FILE
     IF WS-FSTAT NOT = "00"
         DISPLAY "BATCH FATAL: Cannot open unsorted journal temp file (status=" WS-FSTAT ")"
@@ -780,7 +820,7 @@ MAIN-PARA.
 
     PERFORM COMPUTE-SEALS-AND-COMMIT
     IF WS-ABORT-FLAG = 1
-        DISPLAY "BATCH FATAL: Commit/seal I/O error; inspect master/batch.lock before retry"
+        DISPLAY "BATCH FATAL: Commit/seal I/O error; run ledgerbol-recover before retry"
             UPON SYSERR
         MOVE 4 TO RETURN-CODE
         STOP RUN
@@ -906,6 +946,14 @@ ACQUIRE-WRITER-LOCK.
     IF WS-DRY-RUN = "Y"
         EXIT PARAGRAPH
     END-IF
+    MOVE "Q" TO WS-COMMIT-OP
+    CALL "COMMIT-CONTROL" USING WS-COMMIT-OP WS-COMMIT-REC WS-COMMIT-ERR
+    IF WS-COMMIT-ERR NOT = 0
+        DISPLAY "BATCH REFUSED: an interrupted commit was never finished; use ledgerbol-recover"
+            UPON SYSERR
+        MOVE 3 TO RETURN-CODE
+        STOP RUN
+    END-IF
     OPEN INPUT LOCK-FILE
     IF WS-LOCK-STAT = "00"
         MOVE SPACES TO FD-LOCK-REC
@@ -918,11 +966,22 @@ ACQUIRE-WRITER-LOCK.
                 UPON SYSERR
             DISPLAY "  Lock record: " FUNCTION TRIM(FD-LOCK-REC)
                 UPON SYSERR
-            DISPLAY "  Verify master/control.dat & manifest before clearing master/batch.lock"
+            DISPLAY "  If no close is running, use ledgerbol-recover to find and restore the standing generation"
                 UPON SYSERR
             MOVE 3 TO RETURN-CODE
             STOP RUN
         END-IF
+    END-IF
+    *> The lock names the generation this close started from, so recovery can
+    *> tell for certain whether it committed
+    MOVE "????" TO WS-LOCK-OPEN
+    OPEN INPUT CTRL-FILE
+    IF WS-FSTAT = "00"
+        READ CTRL-FILE
+            AT END CONTINUE
+            NOT AT END MOVE CTRL-REC(1:4) TO WS-LOCK-OPEN
+        END-READ
+        CLOSE CTRL-FILE
     END-IF
     OPEN OUTPUT LOCK-FILE
     IF WS-LOCK-STAT NOT = "00"
@@ -932,12 +991,33 @@ ACQUIRE-WRITER-LOCK.
         STOP RUN
     END-IF
     MOVE SPACES TO FD-LOCK-REC
-    STRING "LOCKED|START=" WS-T-START(1:16) "|WRITER=LEDGERBOL-BATCH"
+    STRING "LOCKED|START=" WS-T-START(1:16) "|WRITER=LEDGERBOL-BATCH|OPEN="
+           WS-LOCK-OPEN
         DELIMITED BY SIZE INTO FD-LOCK-REC
     END-STRING
+    *> A lock that did not reach the disk excludes nobody
+    MOVE "P" TO WS-OUT-OP
+    MOVE "master/batch.lock" TO WS-OUT-NAME
+    MOVE 1 TO WO-RECS(1)
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-LOCK-REC TRAILING)) TO WO-BYTES(1)
     WRITE FD-LOCK-REC
     CLOSE LOCK-FILE
+    CALL "FILE-PROOF" USING WS-OUT-OP WS-OUT-NAME WO-RECS(1) WO-BYTES(1) WS-OUT-ERR
+    IF WS-OUT-ERR NOT = 0
+        DISPLAY "FATAL: Cannot write master/batch.lock (disk full?)" UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        STOP RUN
+    END-IF
     MOVE 1 TO WS-LOCK-HELD
+    *> A leftover control.next must never describe an earlier commit
+    MOVE "E" TO WS-COMMIT-OP
+    CALL "COMMIT-CONTROL" USING WS-COMMIT-OP WS-COMMIT-REC WS-COMMIT-ERR
+    IF WS-COMMIT-ERR NOT = 0
+        DISPLAY "BATCH FATAL: Cannot remove master/control.next" UPON SYSERR
+        PERFORM RELEASE-LOCK-ABORT
+        MOVE 4 TO RETURN-CODE
+        STOP RUN
+    END-IF
     .
 
 RELEASE-LOCK-OK.
@@ -988,6 +1068,17 @@ LOAD-CONTROL-AND-VERIFY-OPENING.
     END-READ
     CLOSE CTRL-FILE
 
+    IF WS-LOCK-HELD = 1 AND CTRL-REC(1:4) NOT = WS-LOCK-OPEN
+        DISPLAY "BATCH FATAL: Another close committed while this one started" UPON SYSERR
+        MOVE 1 TO WS-ABORT-FLAG
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-BUS-DATE NOT = 0 AND WS-BUS-DATE < CTRL-BUS-DATE
+        DISPLAY "BATCH REFUSED: business date " WS-BUS-DATE
+                " is before the committed date " CTRL-BUS-DATE UPON SYSERR
+        MOVE 1 TO WS-ABORT-FLAG
+        EXIT PARAGRAPH
+    END-IF
     MOVE CTRL-GEN-NUM     TO WS-PREV-GEN
     MOVE CTRL-MASTER-HASH TO WS-PREV-MAST-HASH
     MOVE CTRL-CHAIN-HASH  TO WS-PREV-CHAIN-HASH
@@ -1165,6 +1256,7 @@ BUILD-AGENT-LIST.
 
 LOAD-HOLDS-AND-PENDING.
     MOVE 0 TO WS-HOLD-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT OLD-HOLD-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -1172,7 +1264,9 @@ LOAD-HOLDS-AND-PENDING.
             READ OLD-HOLD-FILE INTO HOLD-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF HOLD-ID NOT = SPACES AND WS-HOLD-CNT < 256
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    IF HOLD-REC NOT = SPACES AND WS-HOLD-CNT < 256
                         ADD 1 TO WS-HOLD-CNT
                         MOVE HOLD-ID          TO WH-ID(WS-HOLD-CNT)
                         MOVE HOLD-PAYER-ACCT  TO WH-PAYER-ACCT(WS-HOLD-CNT)
@@ -1190,6 +1284,7 @@ LOAD-HOLDS-AND-PENDING.
     END-IF
 
     MOVE 0 TO WS-PEND-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT OLD-PEND-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -1197,7 +1292,9 @@ LOAD-HOLDS-AND-PENDING.
             READ OLD-PEND-FILE INTO PEND-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF PEND-ID NOT = SPACES AND WS-PEND-CNT < 256
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    IF PEND-REC NOT = SPACES AND WS-PEND-CNT < 256
                         ADD 1 TO WS-PEND-CNT
                         MOVE PEND-ID          TO WP-ID(WS-PEND-CNT)
                         MOVE PEND-AGENT-ID    TO WP-AGENT-ID(WS-PEND-CNT)
@@ -1215,8 +1312,25 @@ LOAD-HOLDS-AND-PENDING.
     END-IF
     .
 
+*> GnuCOBOL never reports the end of a file whose last byte is a carriage return
+COUNT-CONFIG-LINE.
+    ADD 1 TO WS-CFG-LINES
+    IF WS-CFG-LINES > 5000
+        DISPLAY "BATCH FATAL: a schedule or register file has too many lines or no proper end" UPON SYSERR
+        MOVE 1 TO WS-ABORT-FLAG
+    END-IF
+    .
+
+*> A row that does not fit would be ignored, and a key or a revocation that is
+*> ignored lets the wrong file through
+REFUSE-LONG-CONFIG.
+    DISPLAY "BATCH FATAL: too many rows in " FUNCTION TRIM(WS-OUT-NAME) UPON SYSERR
+    MOVE 1 TO WS-ABORT-FLAG
+    .
+
 LOAD-SCHEDULES.
     MOVE 0 TO WS-RATE-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT RATE-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -1224,7 +1338,14 @@ LOAD-SCHEDULES.
             READ RATE-FILE INTO RATE-SCHED-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF RATE-TIER NOT = SPACES AND WS-RATE-CNT < 32
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    IF RATE-TIER NOT = SPACES
+                        IF WS-RATE-CNT = 32
+                            MOVE "schedules/rates.dat" TO WS-OUT-NAME
+                            PERFORM REFUSE-LONG-CONFIG
+                            EXIT PERFORM
+                        END-IF
                         ADD 1 TO WS-RATE-CNT
                         MOVE RATE-TIER        TO WR-TIER(WS-RATE-CNT)
                         MOVE RATE-BAL-SIDE    TO WR-BAL-SIDE(WS-RATE-CNT)
@@ -1237,6 +1358,7 @@ LOAD-SCHEDULES.
     END-IF
 
     MOVE 0 TO WS-FSCHED-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT FEE-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -1244,7 +1366,14 @@ LOAD-SCHEDULES.
             READ FEE-FILE INTO FEE-SCHED-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF FEE-TXN-CODE NOT = SPACES AND WS-FSCHED-CNT < 16
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    IF FEE-TXN-CODE NOT = SPACES
+                        IF WS-FSCHED-CNT = 16
+                            MOVE "schedules/fees.dat" TO WS-OUT-NAME
+                            PERFORM REFUSE-LONG-CONFIG
+                            EXIT PERFORM
+                        END-IF
                         ADD 1 TO WS-FSCHED-CNT
                         MOVE FEE-TXN-CODE   TO WF-TXN-CODE(WS-FSCHED-CNT)
                         MOVE FEE-FLAT-AMT   TO WF-MNY-FLAT-FEE(WS-FSCHED-CNT)
@@ -1263,6 +1392,7 @@ LOAD-SCHEDULES.
     END-IF
 
     MOVE 0 TO WS-STND-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT STND-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -1270,7 +1400,14 @@ LOAD-SCHEDULES.
             READ STND-FILE INTO STND-SCHED-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF STND-ID NOT = SPACES AND WS-STND-CNT < 64
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    IF STND-ID NOT = SPACES
+                        IF WS-STND-CNT = 64
+                            MOVE "schedules/standing.dat" TO WS-OUT-NAME
+                            PERFORM REFUSE-LONG-CONFIG
+                            EXIT PERFORM
+                        END-IF
                         ADD 1 TO WS-STND-CNT
                         MOVE STND-ID      TO WST-ID(WS-STND-CNT)
                         MOVE STND-RULE    TO WST-RULE(WS-STND-CNT)
@@ -1316,9 +1453,9 @@ PROCESS-ONE-INBOX.
     END-IF
 
     ADD 1 TO WS-FILES-FOUND
-    MOVE 0 TO WS-EOF WS-FILE-BAD WS-HDR-SEEN WS-TRL-SEEN
+    MOVE 0 TO WS-EOF WS-FILE-BAD WS-HDR-SEEN WS-TRL-SEEN WS-REPLAY-DUE
     MOVE 0 TO WS-FILE-SEQ WS-FILE-REC-NO WS-STG-CNT
-    MOVE 0 TO WS-CALC-CNT WS-MNY-CALC-AMT WS-CALC-HASH
+    MOVE 0 TO WS-CALC-CNT WS-MNY-CALC-AMT WS-CALC-HASH WS-CALC-OVER
 
     PERFORM UNTIL WS-EOF = 1
         READ INBOX-FILE INTO INBOX-REC
@@ -1327,9 +1464,23 @@ PROCESS-ONE-INBOX.
             NOT AT END
                 ADD 1 TO WS-FILE-REC-NO
                 PERFORM STAGE-INBOX-LINE
+                *> GnuCOBOL never reports the end of a file whose last byte is a
+                *> carriage return. The largest valid file has 258 lines.
+                IF WS-FILE-REC-NO >= 1000
+                    MOVE 1 TO WS-EOF
+                    MOVE 0 TO WS-REPLAY-DUE
+                    MOVE "E008" TO WS-REJ-CODE-W
+                    MOVE "FILE" TO WS-REJ-REF-W
+                    MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
+                    MOVE "Inbox has too many lines or no proper end" TO WS-REJ-DTL-W
+                    PERFORM REFUSE-FILE
+                END-IF
         END-READ
     END-PERFORM
     CLOSE INBOX-FILE
+    IF WS-REPLAY-DUE = 1
+        PERFORM CHECK-REPLAY-OR-CONFLICT
+    END-IF
 
     IF WS-HDR-SEEN = 0 AND WS-FILE-BAD = 0
         MOVE 1 TO WS-FILE-BAD
@@ -1385,7 +1536,7 @@ PROCESS-ONE-INBOX.
     .
 
 STAGE-INBOX-LINE.
-    IF WS-FILE-BAD = 2
+    IF WS-REPLAY-DUE = 1
         IF INB-REC-TYPE = "D"
             ADD 1 TO WS-STG-CNT
             ADD 1 TO WS-RECS-READ
@@ -1393,69 +1544,83 @@ STAGE-INBOX-LINE.
         EXIT PARAGRAPH
     END-IF
 
+    *> Control characters cannot be stored in the journal, so they stop here
+    IF INBOX-REC IS NOT TEXT-ONLY
+        IF INB-REC-TYPE = "D"
+            ADD 1 TO WS-RECS-READ
+            ADD 1 TO WS-RECS-REJECTED
+        END-IF
+        MOVE "E008" TO WS-REJ-CODE-W
+        MOVE "RECORD" TO WS-REJ-REF-W
+        MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
+        MOVE "Control character in inbox record" TO WS-REJ-DTL-W
+        PERFORM REFUSE-FILE
+        EXIT PARAGRAPH
+    END-IF
+
     EVALUATE INB-REC-TYPE
         WHEN "H"
             IF WS-FILE-REC-NO NOT = 1 OR WS-HDR-SEEN = 1
-                MOVE 1 TO WS-FILE-BAD
                 MOVE "E001" TO WS-REJ-CODE-W
                 MOVE "HEADER" TO WS-REJ-REF-W
                 MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
                 MOVE "Duplicate or misplaced H header record" TO WS-REJ-DTL-W
-                PERFORM RECORD-REJECT
+                PERFORM REFUSE-FILE
                 EXIT PARAGRAPH
             END-IF
             MOVE 1 TO WS-HDR-SEEN
             IF FUNCTION TRIM(HDR-AGENT-ID) NOT = FUNCTION TRIM(WS-CUR-AGENT)
-                MOVE 1 TO WS-FILE-BAD
                 MOVE "E002" TO WS-REJ-CODE-W
                 MOVE "HEADER" TO WS-REJ-REF-W
                 MOVE 1 TO WS-REJ-REC-W
                 MOVE "Header agent ID does not match inbox file owner" TO WS-REJ-DTL-W
-                PERFORM RECORD-REJECT
+                PERFORM REFUSE-FILE
                 EXIT PARAGRAPH
             END-IF
             IF HDR-BATCH-SEQ IS NOT NUMERIC
-                MOVE 1 TO WS-FILE-BAD
                 MOVE "E001" TO WS-REJ-CODE-W
                 MOVE "HEADER" TO WS-REJ-REF-W
                 MOVE 1 TO WS-REJ-REC-W
                 MOVE "Non-numeric batch sequence in header" TO WS-REJ-DTL-W
-                PERFORM RECORD-REJECT
+                PERFORM REFUSE-FILE
                 EXIT PARAGRAPH
             END-IF
             MOVE HDR-BATCH-SEQ TO WS-FILE-SEQ
             IF WS-CUR-PRIM-IDX > 0 AND WS-FILE-SEQ <= WA-LAST-SEQ(WS-CUR-PRIM-IDX)
-                PERFORM CHECK-REPLAY-OR-CONFLICT
+                *> Hashing waits until the whole file proved to be short
+                MOVE 1 TO WS-REPLAY-DUE
                 EXIT PARAGRAPH
             END-IF
 
         WHEN "D"
             ADD 1 TO WS-RECS-READ
             IF WS-TRL-SEEN = 1
-                MOVE 1 TO WS-FILE-BAD
+                ADD 1 TO WS-RECS-REJECTED
                 MOVE "E004" TO WS-REJ-CODE-W
                 MOVE DTL-TXN-REF TO WS-REJ-REF-W
                 MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
                 MOVE "Detail record after T trailer" TO WS-REJ-DTL-W
-                PERFORM RECORD-REJECT
+                PERFORM REFUSE-FILE
                 EXIT PARAGRAPH
             END-IF
-            IF DTL-DR-ACCT IS NOT NUMERIC
+            *> A hold or approval is found again only by its reference
+            IF DTL-TXN-REF = SPACES
+                OR DTL-DR-ACCT IS NOT NUMERIC
                 OR DTL-CR-ACCT IS NOT NUMERIC
                 OR DTL-AMOUNT IS NOT NUMERIC
                 OR DTL-EXPIRY-DATE IS NOT NUMERIC
-                MOVE 1 TO WS-FILE-BAD
+                ADD 1 TO WS-RECS-REJECTED
                 MOVE "E008" TO WS-REJ-CODE-W
                 MOVE DTL-TXN-REF TO WS-REJ-REF-W
                 MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
-                MOVE "Non-numeric field in detail record" TO WS-REJ-DTL-W
-                PERFORM RECORD-REJECT
+                MOVE "Non-numeric field or blank reference in detail record" TO WS-REJ-DTL-W
+                PERFORM REFUSE-FILE
                 EXIT PARAGRAPH
             END-IF
             ADD 1 TO WS-CALC-CNT
             ADD DTL-AMOUNT TO WS-MNY-CALC-AMT
                 ON SIZE ERROR
-                    MOVE 1 TO WS-ABORT-FLAG
+                    MOVE 1 TO WS-CALC-OVER
             END-ADD
             ADD DTL-DR-ACCT TO WS-CALC-HASH
             ADD DTL-CR-ACCT TO WS-CALC-HASH
@@ -1473,13 +1638,12 @@ STAGE-INBOX-LINE.
                 MOVE DTL-MEMO        TO WSG-MEMO(WS-STG-CNT)
                 MOVE 0               TO WSG-DONE(WS-STG-CNT)
             ELSE
-                MOVE 1 TO WS-FILE-BAD
                 ADD 1 TO WS-RECS-REJECTED
                 MOVE "E008" TO WS-REJ-CODE-W
                 MOVE DTL-TXN-REF TO WS-REJ-REF-W
                 MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
                 MOVE "Inbox exceeds maximum 256 detail records (file rejected)" TO WS-REJ-DTL-W
-                PERFORM RECORD-REJECT
+                PERFORM REFUSE-FILE
             END-IF
 
         WHEN "T"
@@ -1487,47 +1651,51 @@ STAGE-INBOX-LINE.
             IF TRL-DETAIL-COUNT IS NOT NUMERIC
                 OR TRL-AMOUNT-SUM IS NOT NUMERIC
                 OR TRL-ACCT-HASH IS NOT NUMERIC
-                MOVE 1 TO WS-FILE-BAD
                 MOVE "E004" TO WS-REJ-CODE-W
                 MOVE "TRAILER" TO WS-REJ-REF-W
                 MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
                 MOVE "Malformed non-numeric trailer fields" TO WS-REJ-DTL-W
-                PERFORM RECORD-REJECT
+                PERFORM REFUSE-FILE
                 EXIT PARAGRAPH
             END-IF
             MOVE TRL-AMOUNT-SUM TO WS-TRL-MNY-AMT
             EVALUATE TRUE
                 WHEN TRL-DETAIL-COUNT NOT = WS-CALC-CNT
-                    MOVE 1 TO WS-FILE-BAD
                     MOVE "E005" TO WS-REJ-CODE-W
                     MOVE "TRAILER" TO WS-REJ-REF-W
                     MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
                     MOVE "Trailer detail count mismatch (entire file rejected)" TO WS-REJ-DTL-W
-                    PERFORM RECORD-REJECT
-                WHEN WS-TRL-MNY-AMT NOT = WS-MNY-CALC-AMT
-                    MOVE 1 TO WS-FILE-BAD
+                    PERFORM REFUSE-FILE
+                WHEN WS-CALC-OVER = 1 OR WS-TRL-MNY-AMT NOT = WS-MNY-CALC-AMT
                     MOVE "E006" TO WS-REJ-CODE-W
                     MOVE "TRAILER" TO WS-REJ-REF-W
                     MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
                     MOVE "Trailer amount control total mismatch (entire file rejected)" TO WS-REJ-DTL-W
-                    PERFORM RECORD-REJECT
+                    PERFORM REFUSE-FILE
                 WHEN TRL-ACCT-HASH NOT = WS-CALC-HASH
-                    MOVE 1 TO WS-FILE-BAD
                     MOVE "E007" TO WS-REJ-CODE-W
                     MOVE "TRAILER" TO WS-REJ-REF-W
                     MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
                     MOVE "Trailer account hash total mismatch (entire file rejected)" TO WS-REJ-DTL-W
-                    PERFORM RECORD-REJECT
+                    PERFORM REFUSE-FILE
             END-EVALUATE
 
         WHEN OTHER
-            MOVE 1 TO WS-FILE-BAD
             MOVE "E008" TO WS-REJ-CODE-W
             MOVE "RECORD" TO WS-REJ-REF-W
             MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
             MOVE "Invalid inbox record type (expected H, D, or T)" TO WS-REJ-DTL-W
-            PERFORM RECORD-REJECT
+            PERFORM REFUSE-FILE
     END-EVALUATE
+    .
+
+REFUSE-FILE.
+    *> One refused file gets one register row, for the first fault found. Later
+    *> faults are often only a consequence of it.
+    IF WS-FILE-BAD = 0
+        MOVE 1 TO WS-FILE-BAD
+        PERFORM RECORD-REJECT
+    END-IF
     .
 
 POST-STAGED-DETAILS.
@@ -1596,25 +1764,16 @@ HANDLE-XFR.
         PERFORM REJECT-CURR-E010
         EXIT PARAGRAPH
     END-IF
-    IF WA-STATUS(WS-DR-IDX) NOT = "A"
+    *> Only holds may move escrow, or INV-5 would stop every agent's night
+    IF WSG-DR-ACCT(WS-I) = 29000000 OR WSG-CR-ACCT(WS-I) = 29000000
         ADD 1 TO WS-RECS-REJECTED
-        MOVE "E011" TO WS-REJ-CODE-W
+        MOVE "E013" TO WS-REJ-CODE-W
         MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
         MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
-        MOVE "Debit account no longer active for HITL approval" TO WS-REJ-DTL-W
+        MOVE "Escrow account 29000000 accepts no direct entries" TO WS-REJ-DTL-W
         PERFORM RECORD-REJECT
         EXIT PARAGRAPH
     END-IF
-    IF WA-STATUS(WS-CR-IDX) NOT = "A" AND WA-STATUS(WS-CR-IDX) NOT = "F"
-        ADD 1 TO WS-RECS-REJECTED
-        MOVE "E012" TO WS-REJ-CODE-W
-        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
-        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
-        MOVE "Credit account suspended or closed for HITL approval" TO WS-REJ-DTL-W
-        PERFORM RECORD-REJECT
-        EXIT PARAGRAPH
-    END-IF
-
     IF WA-STATUS(WS-DR-IDX) = "F"
         ADD 1 TO WS-RECS-REJECTED
         MOVE "E011" TO WS-REJ-CODE-W
@@ -1659,7 +1818,7 @@ HANDLE-XFR.
     END-IF
 
     ADD WA-MNY-DAILY-DEBIT(WS-DR-IDX) WSG-MNY-AMT(WS-I) GIVING WS-MNY-PROJ-DAILY
-        ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+        ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-DAILY
     END-ADD
     IF WS-CUR-AGENT NOT = "OPERATOR"
         AND WA-MNY-DAILY-LIMIT(WS-DR-IDX) > 0
@@ -1684,6 +1843,9 @@ HANDLE-XFR.
                 EXIT PERFORM
             END-IF
         END-PERFORM
+        IF WS-CMP-DUP = 0 AND WS-PEND-CNT >= 256
+            PERFORM DROP-OLDEST-CLOSED-PENDING
+        END-IF
         IF WS-CMP-DUP = 1 OR WS-PEND-CNT >= 256
             ADD 1 TO WS-RECS-REJECTED
             MOVE "E021" TO WS-REJ-CODE-W
@@ -1724,10 +1886,10 @@ HANDLE-XFR.
 
     IF WA-CLASS(WS-DR-IDX) = 2
         ADD WA-MNY-WORK-BAL(WS-DR-IDX) WSG-MNY-AMT(WS-I) GIVING WS-MNY-PROJ-BAL
-            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+            ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
         END-ADD
         ADD WS-MNY-FEE-CALC TO WS-MNY-PROJ-BAL
-            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+            ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
         END-ADD
         IF WS-MNY-PROJ-BAL > WA-MNY-CREDIT-LIMIT(WS-DR-IDX)
             ADD 1 TO WS-RECS-REJECTED
@@ -1781,6 +1943,8 @@ HANDLE-CMP-GROUP.
             AND WSG-TXN-CODE(WS-J) = "CMP"
             AND WSG-TXN-REF(WS-J) = WS-CMP-REF
             IF WSG-MNY-AMT(WS-J) <= 0
+                OR (WSG-DC-FLAG(WS-J) = "D" AND WSG-DR-ACCT(WS-J) = 29000000)
+                OR (WSG-DC-FLAG(WS-J) = "C" AND WSG-CR-ACCT(WS-J) = 29000000)
                 MOVE 1 TO WS-CMP-BAD
             END-IF
             EVALUATE WSG-DC-FLAG(WS-J)
@@ -1798,7 +1962,7 @@ HANDLE-CMP-GROUP.
                             MOVE 1 TO WS-CMP-BAD
                         END-IF
                         ADD WSG-MNY-AMT(WS-J) TO WS-MNY-CMP-DR-TOT
-                            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                            ON SIZE ERROR MOVE 1 TO WS-CMP-BAD
                         END-ADD
                         IF WS-CUR-AGENT NOT = "OPERATOR"
                             IF WA-MNY-TXN-LIMIT(WS-FIND-IDX) > 0
@@ -1811,7 +1975,7 @@ HANDLE-CMP-GROUP.
                             END-IF
                             ADD WA-MNY-DAILY-DEBIT(WS-FIND-IDX) WS-MNY-CMP-DR-TOT
                                 GIVING WS-MNY-PROJ-DAILY
-                                ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                                ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-DAILY
                             END-ADD
                             IF WA-MNY-DAILY-LIMIT(WS-FIND-IDX) > 0
                                 AND WS-MNY-PROJ-DAILY > WA-MNY-DAILY-LIMIT(WS-FIND-IDX)
@@ -1821,7 +1985,7 @@ HANDLE-CMP-GROUP.
                         IF WA-CLASS(WS-FIND-IDX) = 2
                             ADD WA-MNY-WORK-BAL(WS-FIND-IDX) WS-MNY-CMP-DR-TOT
                                 GIVING WS-MNY-PROJ-BAL
-                                ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                                ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
                             END-ADD
                             IF WS-MNY-PROJ-BAL > WA-MNY-CREDIT-LIMIT(WS-FIND-IDX)
                                 MOVE 1 TO WS-CMP-BAD
@@ -1829,7 +1993,7 @@ HANDLE-CMP-GROUP.
                         END-IF
                     END-IF
                     ADD WSG-MNY-AMT(WS-J) TO WS-MNY-CMP-NET
-                        ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                        ON SIZE ERROR MOVE 1 TO WS-CMP-BAD
                     END-ADD
                 WHEN "C"
                     MOVE WSG-CR-ACCT(WS-J) TO WS-FIND-ACCT
@@ -1843,7 +2007,7 @@ HANDLE-CMP-GROUP.
                         END-IF
                     END-IF
                     SUBTRACT WSG-MNY-AMT(WS-J) FROM WS-MNY-CMP-NET
-                        ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                        ON SIZE ERROR MOVE 1 TO WS-CMP-BAD
                     END-SUBTRACT
                 WHEN OTHER
                     MOVE 1 TO WS-CMP-BAD
@@ -1934,12 +2098,23 @@ HANDLE-HLD.
         PERFORM REJECT-CURR-E010
         EXIT PARAGRAPH
     END-IF
-    IF WS-HOLD-CNT >= 256
+    *> Only holds may move escrow, or INV-5 would stop every agent's night
+    IF WSG-DR-ACCT(WS-I) = 29000000 OR WSG-CR-ACCT(WS-I) = 29000000
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E013" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Escrow account 29000000 accepts no direct entries" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM COUNT-OPEN-HOLDS
+    IF WS-OPEN-NOW >= 256
         ADD 1 TO WS-RECS-REJECTED
         MOVE "E021" TO WS-REJ-CODE-W
         MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
         MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
-        MOVE "Escrow hold register at capacity" TO WS-REJ-DTL-W
+        MOVE "Escrow hold register holds 256 open items" TO WS-REJ-DTL-W
         PERFORM RECORD-REJECT
         EXIT PARAGRAPH
     END-IF
@@ -1984,7 +2159,7 @@ HANDLE-HLD.
         EXIT PARAGRAPH
     END-IF
     ADD WA-MNY-DAILY-DEBIT(WS-DR-IDX) WSG-MNY-AMT(WS-I) GIVING WS-MNY-PROJ-DAILY
-        ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+        ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-DAILY
     END-ADD
     IF WS-CUR-AGENT NOT = "OPERATOR"
         AND WA-MNY-DAILY-LIMIT(WS-DR-IDX) > 0
@@ -2009,10 +2184,10 @@ HANDLE-HLD.
 
     IF WA-CLASS(WS-DR-IDX) = 2
         ADD WA-MNY-WORK-BAL(WS-DR-IDX) WSG-MNY-AMT(WS-I) GIVING WS-MNY-PROJ-BAL
-            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+            ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
         END-ADD
         ADD WS-MNY-FEE-CALC TO WS-MNY-PROJ-BAL
-            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+            ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
         END-ADD
         IF WS-MNY-PROJ-BAL > WA-MNY-CREDIT-LIMIT(WS-DR-IDX)
             ADD 1 TO WS-RECS-REJECTED
@@ -2025,29 +2200,33 @@ HANDLE-HLD.
         END-IF
     END-IF
 
-    IF WS-HOLD-CNT >= 256
-        ADD 1 TO WS-RECS-REJECTED
-        MOVE "E021" TO WS-REJ-CODE-W
-        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
-        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
-        MOVE "Escrow hold register at 256-entry capacity" TO WS-REJ-DTL-W
-        PERFORM RECORD-REJECT
-        EXIT PARAGRAPH
-    END-IF
-
     *> Wave 13: Validate 64-hex SHA-256 hashlock before locking funds if HTLC
     IF WSG-FEE-CODE(WS-I) = "HTLC"
         MOVE WSG-MEMO(WS-I)(1:64) TO WS-HEX-STR
         PERFORM CHECK-HEX-64
-        IF WS-HEX-OK = 0 OR WS-HTLC-CNT >= 256
+        IF WS-HEX-OK = 0
             ADD 1 TO WS-RECS-REJECTED
             MOVE "E042" TO WS-REJ-CODE-W
             MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
             MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
-            MOVE "Invalid 64-hex HTLC hashlock or HTLC table full" TO WS-REJ-DTL-W
+            MOVE "Invalid 64-hex HTLC hashlock" TO WS-REJ-DTL-W
             PERFORM RECORD-REJECT
             EXIT PARAGRAPH
         END-IF
+    END-IF
+
+    IF WS-HOLD-CNT >= 256
+        PERFORM DROP-OLDEST-CLOSED-HOLD
+    END-IF
+    *> A hash-locked hold without its lock could be captured by the payer
+    IF WSG-FEE-CODE(WS-I) = "HTLC" AND WS-HTLC-CNT >= 256
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E042" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "HTLC table full" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
     END-IF
 
     *> Lock funds on-ledger: DR payer, CR 29000000 Escrow Liability
@@ -2099,6 +2278,62 @@ HANDLE-HLD.
     END-IF
     .
 
+COUNT-OPEN-HOLDS.
+    MOVE 0 TO WS-OPEN-NOW
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-HOLD-CNT
+        IF WH-STATUS(WS-J) = "O"
+            ADD 1 TO WS-OPEN-NOW
+        END-IF
+    END-PERFORM
+    .
+
+DROP-OLDEST-CLOSED-HOLD.
+    *> The register keeps the newest 256 holds. Open holds are never dropped,
+    *> and the journal keeps every entry of a dropped one.
+    MOVE 0 TO WS-DROP-IDX
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-HOLD-CNT OR WS-DROP-IDX > 0
+        IF WH-STATUS(WS-J) NOT = "O"
+            MOVE WS-J TO WS-DROP-IDX
+        END-IF
+    END-PERFORM
+    IF WS-DROP-IDX = 0
+        EXIT PARAGRAPH
+    END-IF
+    MOVE WH-ID(WS-DROP-IDX) TO WS-DROP-ID
+    PERFORM VARYING WS-J FROM WS-DROP-IDX BY 1 UNTIL WS-J >= WS-HOLD-CNT
+        MOVE WS-HOLD-ITEM(WS-J + 1) TO WS-HOLD-ITEM(WS-J)
+    END-PERFORM
+    SUBTRACT 1 FROM WS-HOLD-CNT
+    MOVE 0 TO WS-DROP-IDX
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-HTLC-CNT OR WS-DROP-IDX > 0
+        IF WHT-HOLD-ID(WS-J) = WS-DROP-ID
+            MOVE WS-J TO WS-DROP-IDX
+        END-IF
+    END-PERFORM
+    IF WS-DROP-IDX > 0
+        PERFORM VARYING WS-J FROM WS-DROP-IDX BY 1 UNTIL WS-J >= WS-HTLC-CNT
+            MOVE WS-HTLC-ITEM(WS-J + 1) TO WS-HTLC-ITEM(WS-J)
+        END-PERFORM
+        SUBTRACT 1 FROM WS-HTLC-CNT
+    END-IF
+    .
+
+DROP-OLDEST-CLOSED-PENDING.
+    MOVE 0 TO WS-DROP-IDX
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-PEND-CNT OR WS-DROP-IDX > 0
+        IF WP-STATUS(WS-J) NOT = "P"
+            MOVE WS-J TO WS-DROP-IDX
+        END-IF
+    END-PERFORM
+    IF WS-DROP-IDX = 0
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM VARYING WS-J FROM WS-DROP-IDX BY 1 UNTIL WS-J >= WS-PEND-CNT
+        MOVE WS-PEND-ITEM(WS-J + 1) TO WS-PEND-ITEM(WS-J)
+    END-PERFORM
+    SUBTRACT 1 FROM WS-PEND-CNT
+    .
+
 HANDLE-CAP.
     MOVE 1 TO WSG-DONE(WS-I)
     MOVE 0 TO WS-HOLD-IDX
@@ -2116,6 +2351,12 @@ HANDLE-CAP.
         MOVE "Escrow hold ID not found or not open" TO WS-REJ-DTL-W
         PERFORM RECORD-REJECT
         EXIT PARAGRAPH
+    END-IF
+    MOVE WH-PAYER-ACCT(WS-HOLD-IDX) TO WS-FIND-ACCT
+    PERFORM FIND-ACCOUNT
+    MOVE SPACES TO WS-PAYER-OWNER
+    IF WS-FIND-IDX > 0
+        MOVE WA-AGENT-ID(WS-FIND-IDX) TO WS-PAYER-OWNER
     END-IF
     *> Check whether hold is HTLC hash-locked (allows trustless preimage capture!)
     MOVE 0 TO WS-HTLC-IDX
@@ -2145,7 +2386,7 @@ HANDLE-CAP.
         END-IF
     ELSE
         IF WS-CUR-AGENT NOT = "OPERATOR"
-            AND WH-AGENT-ID(WS-HOLD-IDX) NOT = WS-CUR-AGENT
+            AND WS-PAYER-OWNER NOT = WS-CUR-AGENT
             ADD 1 TO WS-RECS-REJECTED
             MOVE "E022" TO WS-REJ-CODE-W
             MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
@@ -2194,6 +2435,12 @@ HANDLE-REL.
         PERFORM RECORD-REJECT
         EXIT PARAGRAPH
     END-IF
+    MOVE WH-PAYER-ACCT(WS-HOLD-IDX) TO WS-FIND-ACCT
+    PERFORM FIND-ACCOUNT
+    MOVE SPACES TO WS-PAYER-OWNER
+    IF WS-FIND-IDX > 0
+        MOVE WA-AGENT-ID(WS-FIND-IDX) TO WS-PAYER-OWNER
+    END-IF
     MOVE WH-PAYEE-ACCT(WS-HOLD-IDX) TO WS-FIND-ACCT
     PERFORM FIND-ACCOUNT
     *> Check whether this hold is HTLC hash-locked
@@ -2218,7 +2465,7 @@ HANDLE-REL.
         END-IF
     ELSE
         IF WS-CUR-AGENT NOT = "OPERATOR"
-            AND WH-AGENT-ID(WS-HOLD-IDX) NOT = WS-CUR-AGENT
+            AND WS-PAYER-OWNER NOT = WS-CUR-AGENT
             AND (WS-FIND-IDX = 0 OR WA-AGENT-ID(WS-FIND-IDX) NOT = WS-CUR-AGENT)
             ADD 1 TO WS-RECS-REJECTED
             MOVE "E022" TO WS-REJ-CODE-W
@@ -2283,6 +2530,15 @@ HANDLE-APR.
         PERFORM REJECT-CURR-E010
         EXIT PARAGRAPH
     END-IF
+    IF WP-DR-ACCT(WS-PEND-IDX) = 29000000 OR WP-CR-ACCT(WS-PEND-IDX) = 29000000
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E013" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Escrow account 29000000 accepts no direct entries" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
     IF WA-STATUS(WS-DR-IDX) NOT = "A"
         ADD 1 TO WS-RECS-REJECTED
         MOVE "E011" TO WS-REJ-CODE-W
@@ -2303,7 +2559,7 @@ HANDLE-APR.
     END-IF
     IF WA-CLASS(WS-DR-IDX) = 2
         ADD WA-MNY-WORK-BAL(WS-DR-IDX) WP-MNY-AMT(WS-PEND-IDX) GIVING WS-MNY-PROJ-BAL
-            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+            ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
         END-ADD
         IF WS-MNY-PROJ-BAL > WA-MNY-CREDIT-LIMIT(WS-DR-IDX)
             ADD 1 TO WS-RECS-REJECTED
@@ -2624,7 +2880,7 @@ HANDLE-SPL-GROUP.
                     ADD 1 TO WS-SPL-DR-CNT
                     MOVE WS-J TO WS-SPL-DR-ROW
                     MOVE WSG-MNY-AMT(WS-J) TO WS-SPL-MNY-TOT
-                    IF WSG-MNY-AMT(WS-J) <= 0
+                    IF WSG-MNY-AMT(WS-J) <= 0 OR WSG-DR-ACCT(WS-J) = 29000000
                         MOVE 1 TO WS-SPL-BAD
                     END-IF
                     MOVE WSG-DR-ACCT(WS-J) TO WS-FIND-ACCT
@@ -2643,6 +2899,7 @@ HANDLE-SPL-GROUP.
                     END-IF
                 WHEN "C"
                     IF WS-SPL-CR-CNT >= 16 OR WSG-EXPIRY-DATE(WS-J) = 0
+                        OR WSG-CR-ACCT(WS-J) = 29000000
                         MOVE 1 TO WS-SPL-BAD
                     ELSE
                         MOVE WSG-CR-ACCT(WS-J) TO WS-FIND-ACCT
@@ -2677,7 +2934,7 @@ HANDLE-SPL-GROUP.
             MOVE 1 TO WS-SPL-BAD
         END-IF
         ADD WA-MNY-DAILY-DEBIT(WS-DR-IDX) WS-SPL-MNY-TOT GIVING WS-MNY-PROJ-DAILY
-            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+            ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-DAILY
         END-ADD
         IF WA-MNY-DAILY-LIMIT(WS-DR-IDX) > 0
             AND WS-MNY-PROJ-DAILY > WA-MNY-DAILY-LIMIT(WS-DR-IDX)
@@ -2686,7 +2943,7 @@ HANDLE-SPL-GROUP.
     END-IF
     IF WS-SPL-BAD = 0 AND WA-CLASS(WS-DR-IDX) = 2
         ADD WA-MNY-WORK-BAL(WS-DR-IDX) WS-SPL-MNY-TOT GIVING WS-MNY-PROJ-BAL
-            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+            ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
         END-ADD
         IF WS-MNY-PROJ-BAL > WA-MNY-CREDIT-LIMIT(WS-DR-IDX)
             MOVE 1 TO WS-SPL-BAD
@@ -2763,7 +3020,7 @@ HANDLE-REV.
         PERFORM REJECT-CURR-E031
         EXIT PARAGRAPH
     END-IF
-    MOVE 0 TO WS-REV-CNT WS-REV-BAD WS-REV-EOF
+    MOVE 0 TO WS-REV-CNT WS-REV-BAD WS-REV-EOF WS-REV-REFUSE
     *> Block duplicate reversal of the same TXN-REF in one batch
     PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-REV-SEEN-CNT
         IF WS-REV-SEEN-REF(WS-J) = WSG-TXN-REF(WS-I)
@@ -2782,6 +3039,10 @@ HANDLE-REV.
             READ PREV-JRN-FILE INTO JRN-REC
                 AT END MOVE 1 TO WS-REV-EOF
                 NOT AT END
+                    IF JRN-TXN-REF = WSG-TXN-REF(WS-I)
+                        AND (JRN-ACCT-ID = 29000000 OR WS-REV-CNT = 64)
+                        MOVE 1 TO WS-REV-REFUSE
+                    END-IF
                     IF JRN-TXN-REF = WSG-TXN-REF(WS-I) AND WS-REV-CNT < 64
                         IF JRN-SOURCE = "CLSE"
                             MOVE 1 TO WS-REV-BAD
@@ -2804,6 +3065,15 @@ HANDLE-REV.
         MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
         MOVE "Reversal target TXN-REF not found in previous generation journal"
             TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-REV-REFUSE = 1
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E033" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Escrow entries and entries over 64 legs cannot be reversed" TO WS-REJ-DTL-W
         PERFORM RECORD-REJECT
         EXIT PARAGRAPH
     END-IF
@@ -2871,7 +3141,8 @@ COMPUTE-TXN-FEE.
                           WS-MNY-FEE-CALC
                           WS-MATH-ERR
     IF WS-MATH-ERR NOT = 0
-        MOVE 1 TO WS-ABORT-FLAG
+        *> Only an amount too large to price fails here; no account can fund it
+        MOVE WS-MNY-TOP TO WS-MNY-FEE-CALC
     END-IF
     .
 
@@ -3061,7 +3332,12 @@ EMIT-JOURNAL-LEG.
     MOVE WS-P-SRC     TO JRN-SOURCE
     MOVE WS-P-MEMO    TO JRN-MEMO
     MOVE JRN-REC TO FD-JRN-UNSORT-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-JRN-UNSORT-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-JRN-UNSORT-REC
+    IF WS-FSTAT NOT = "00"
+        MOVE 1 TO WS-ABORT-FLAG
+    END-IF
 
     *> Maintain running working balance and transaction-balance sum
     MOVE WS-P-ACCT TO WS-FIND-ACCT
@@ -3093,6 +3369,9 @@ SORT-AND-MERGE-MASTER.
         ON ASCENDING KEY SW-ACCT-ID SW-ENTRY-SEQ
         USING JRN-UNSORTED-FILE
         GIVING JRN-SORTED-FILE
+    IF SORT-RETURN NOT = 0
+        MOVE 1 TO WS-ABORT-FLAG
+    END-IF
 
     *> Sequential master + sorted-journal -> new-master merge (supports OPN/LIM/CLS)
     OPEN INPUT JRN-SORTED-FILE
@@ -3148,6 +3427,9 @@ SORT-AND-MERGE-MASTER.
         MOVE NM-LAST-POST-DATE TO WA-LAST-POST-DATE(WS-I)
         MOVE NM-POST-COUNT     TO WA-POST-COUNT(WS-I)
         WRITE NM-REC
+        IF WS-FSTAT NOT = "00"
+            MOVE 1 TO WS-ABORT-FLAG
+        END-IF
     END-PERFORM
 
     CLOSE JRN-SORTED-FILE
@@ -3163,6 +3445,8 @@ READ-NEXT-JRN.
     .
 
 WRITE-HOLDS-PENDING-REJECTS.
+    MOVE WS-NEW-HOLD-PATH TO WS-OUT-NAME
+    PERFORM BEGIN-OUTPUT
     OPEN OUTPUT NEW-HOLD-FILE
     MOVE 0 TO WS-OPEN-HOLD-CNT
     MOVE 0 TO WS-MNY-ESCROW-REG
@@ -3178,6 +3462,8 @@ WRITE-HOLDS-PENDING-REJECTS.
         MOVE WH-AGENT-ID(WS-I)    TO HOLD-AGENT-ID
         MOVE WH-MEMO(WS-I)        TO HOLD-MEMO
         MOVE HOLD-REC TO FD-NEW-HOLD-REC
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-NEW-HOLD-REC TRAILING)) TO WS-OUT-LEN
+        PERFORM NOTE-RECORD
         WRITE FD-NEW-HOLD-REC
         IF WH-STATUS(WS-I) = "O"
             ADD 1 TO WS-OPEN-HOLD-CNT
@@ -3188,6 +3474,8 @@ WRITE-HOLDS-PENDING-REJECTS.
     END-PERFORM
     CLOSE NEW-HOLD-FILE
 
+    MOVE WS-NEW-PEND-PATH TO WS-OUT-NAME
+    PERFORM BEGIN-OUTPUT
     OPEN OUTPUT NEW-PEND-FILE
     MOVE 0 TO WS-OPEN-PEND-CNT
     PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-PEND-CNT
@@ -3202,6 +3490,8 @@ WRITE-HOLDS-PENDING-REJECTS.
         MOVE WP-STATUS(WS-I)      TO PEND-STATUS
         MOVE WP-MEMO(WS-I)        TO PEND-MEMO
         MOVE PEND-REC TO FD-NEW-PEND-REC
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-NEW-PEND-REC TRAILING)) TO WS-OUT-LEN
+        PERFORM NOTE-RECORD
         WRITE FD-NEW-PEND-REC
         IF WP-STATUS(WS-I) = "P"
             ADD 1 TO WS-OPEN-PEND-CNT
@@ -3209,6 +3499,8 @@ WRITE-HOLDS-PENDING-REJECTS.
     END-PERFORM
     CLOSE NEW-PEND-FILE
 
+    MOVE WS-NEW-REJ-PATH TO WS-OUT-NAME
+    PERFORM BEGIN-OUTPUT
     OPEN OUTPUT REJ-FILE
     PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-REJ-CNT
         INITIALIZE REJ-REC
@@ -3220,17 +3512,23 @@ WRITE-HOLDS-PENDING-REJECTS.
         MOVE WRJ-CODE(WS-I)     TO REJ-CODE
         MOVE WRJ-DETAIL(WS-I)   TO REJ-DETAIL
         MOVE REJ-REC TO FD-REJ-REC
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-REJ-REC TRAILING)) TO WS-OUT-LEN
+        PERFORM NOTE-RECORD
         WRITE FD-REJ-REC
     END-PERFORM
     CLOSE REJ-FILE
 
     *> Wave 13: Persist HTLC hashlocks for all holds
+    MOVE WS-NEW-HTLC-PATH TO WS-OUT-NAME
+    PERFORM BEGIN-OUTPUT
     OPEN OUTPUT NEW-HTLC-FILE
     PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-HTLC-CNT
         MOVE SPACES TO FD-NEW-HTLC-REC
         STRING WHT-HOLD-ID(WS-I) WHT-LOCK(WS-I)
             DELIMITED BY SIZE INTO FD-NEW-HTLC-REC
         END-STRING
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-NEW-HTLC-REC TRAILING)) TO WS-OUT-LEN
+        PERFORM NOTE-RECORD
         WRITE FD-NEW-HTLC-REC
     END-PERFORM
     CLOSE NEW-HTLC-FILE
@@ -3319,6 +3617,8 @@ COMPUTE-SEALS-AND-COMMIT.
     END-IF
 
     *> Write generation summary scorecard
+    MOVE WS-NEW-SUM-PATH TO WS-OUT-NAME
+    PERFORM BEGIN-OUTPUT
     OPEN OUTPUT SUM-FILE
     INITIALIZE SUMMARY-REC
     MOVE WS-NEXT-GEN         TO SUM-GEN-NUM
@@ -3349,6 +3649,8 @@ COMPUTE-SEALS-AND-COMMIT.
     MOVE WS-NEW-MAST-HASH    TO SUM-MAST-HASH
     MOVE WS-NEW-JRN-HASH     TO SUM-JRN-HASH
     MOVE WS-NEW-CHAIN-HASH   TO SUM-CHAIN-HASH
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(SUMMARY-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE SUMMARY-REC
     CLOSE SUM-FILE
 
@@ -3368,6 +3670,8 @@ COMPUTE-SEALS-AND-COMMIT.
         MOVE WS-MST-DEPTH   TO WS-MST-DEPTH-D
         MOVE WS-ACCT-CNT    TO WS-MST-CNT-D
         MOVE WS-MST-MNY-SUM TO WS-MST-BAL-FMT
+        MOVE WS-NEW-MERK-PATH TO WS-OUT-NAME
+        PERFORM BEGIN-OUTPUT
         OPEN OUTPUT MERK-FILE
         IF WS-FSTAT NOT = "00"
             MOVE 1 TO WS-ABORT-FLAG
@@ -3378,6 +3682,8 @@ COMPUTE-SEALS-AND-COMMIT.
                WS-MST-CNT-D "|" WS-MST-BAL-FMT "|" WS-MST-ROOT
             DELIMITED BY SIZE INTO FD-MERK-REC
         END-STRING
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MERK-REC TRAILING)) TO WS-OUT-LEN
+        PERFORM NOTE-RECORD
         WRITE FD-MERK-REC
         IF WS-FSTAT NOT = "00"
             MOVE 1 TO WS-ABORT-FLAG
@@ -3389,6 +3695,8 @@ COMPUTE-SEALS-AND-COMMIT.
     END-IF
 
     *> Wave 15: Write generation-scoped PQ key snapshot (master/pq-keys.gNNNN)
+    MOVE WS-NEW-PQSNAP-PATH TO WS-OUT-NAME
+    PERFORM BEGIN-OUTPUT
     OPEN OUTPUT PQ-SNAP-FILE
     IF WS-FSTAT NOT = "00"
         MOVE 1 TO WS-ABORT-FLAG
@@ -3399,6 +3707,8 @@ COMPUTE-SEALS-AND-COMMIT.
         STRING WPQ-AGENT-ID(WS-I) "|" WPQ-HEIGHT(WS-I) "|" WPQ-ROOT(WS-I)
             DELIMITED BY SIZE INTO FD-PQ-SNAP-REC
         END-STRING
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-PQ-SNAP-REC TRAILING)) TO WS-OUT-LEN
+        PERFORM NOTE-RECORD
         WRITE FD-PQ-SNAP-REC
         IF WS-FSTAT NOT = "00"
             MOVE 1 TO WS-ABORT-FLAG
@@ -3407,6 +3717,8 @@ COMPUTE-SEALS-AND-COMMIT.
     CLOSE PQ-SNAP-FILE
 
     *> Wave 15: Write generation-scoped replay digest table (master/replay.gNNNN)
+    MOVE WS-NEW-REPLAY-PATH TO WS-OUT-NAME
+    PERFORM BEGIN-OUTPUT
     OPEN OUTPUT NEW-REPLAY-FILE
     IF WS-FSTAT NOT = "00"
         MOVE 1 TO WS-ABORT-FLAG
@@ -3417,6 +3729,8 @@ COMPUTE-SEALS-AND-COMMIT.
         STRING WRP-AGENT-ID(WS-I) "|" WRP-SEQ(WS-I) "|" WRP-HASH(WS-I)
             DELIMITED BY SIZE INTO FD-NEW-REPLAY-REC
         END-STRING
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-NEW-REPLAY-REC TRAILING)) TO WS-OUT-LEN
+        PERFORM NOTE-RECORD
         WRITE FD-NEW-REPLAY-REC
         IF WS-FSTAT NOT = "00"
             MOVE 1 TO WS-ABORT-FLAG
@@ -3432,9 +3746,8 @@ COMPUTE-SEALS-AND-COMMIT.
 
     *> Commit control.dat ONLY if NOT DRY-RUN and ALL artifacts + manifest succeeded
     IF WS-DRY-RUN = "N"
-        OPEN OUTPUT CTRL-FILE
-        IF WS-FSTAT NOT = "00"
-            MOVE 1 TO WS-ABORT-FLAG
+        PERFORM PROVE-OUTPUTS
+        IF WS-ABORT-FLAG = 1
             EXIT PARAGRAPH
         END-IF
         INITIALIZE CTRL-REC
@@ -3446,29 +3759,85 @@ COMPUTE-SEALS-AND-COMMIT.
         MOVE WS-OPEN-HOLD-CNT  TO CTRL-HOLD-COUNT
         MOVE WS-OPEN-PEND-CNT  TO CTRL-PEND-COUNT
         MOVE "OK"              TO CTRL-STATUS
-        WRITE CTRL-REC
-        IF WS-FSTAT NOT = "00"
+        MOVE CTRL-REC TO WS-COMMIT-REC
+        MOVE "C" TO WS-COMMIT-OP
+        CALL "COMMIT-CONTROL" USING WS-COMMIT-OP WS-COMMIT-REC WS-COMMIT-ERR
+        IF WS-COMMIT-ERR NOT = 0
             MOVE 1 TO WS-ABORT-FLAG
-            CLOSE CTRL-FILE
             EXIT PARAGRAPH
         END-IF
-        CLOSE CTRL-FILE
 
         *> Sync schedules/pq-keys.dat ONLY AFTER authoritative control.dat cutover
         IF WS-PQ-KEYS-MODIFIED = 1
+            *> A failure here keeps the lock, so ledgerbol-recover restores the
+            *> registry from the snapshot and the old key never comes back.
+            MOVE "schedules/pq-keys.dat" TO WS-OUT-NAME
+            PERFORM BEGIN-OUTPUT
             OPEN OUTPUT PQ-KEYS-FILE
-            IF WS-FSTAT = "00"
+            IF WS-FSTAT NOT = "00"
+                MOVE 1 TO WS-ABORT-FLAG
+            ELSE
                 PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-PQ-KEY-CNT
                     MOVE SPACES TO FD-PQ-REC
                     STRING WPQ-AGENT-ID(WS-I) "|" WPQ-HEIGHT(WS-I) "|" WPQ-ROOT(WS-I)
                         DELIMITED BY SIZE INTO FD-PQ-REC
                     END-STRING
+                    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-PQ-REC TRAILING)) TO WS-OUT-LEN
+                    PERFORM NOTE-RECORD
                     WRITE FD-PQ-REC
+                    IF WS-FSTAT NOT = "00"
+                        MOVE 1 TO WS-ABORT-FLAG
+                    END-IF
                 END-PERFORM
                 CLOSE PQ-KEYS-FILE
+                *> An empty registry would switch signature checks off
+                MOVE "P" TO WS-OUT-OP
+                CALL "FILE-PROOF" USING WS-OUT-OP WO-PATH(WS-OUT-CNT)
+                    WO-RECS(WS-OUT-CNT) WO-BYTES(WS-OUT-CNT) WS-OUT-ERR
+                IF WS-OUT-ERR NOT = 0
+                    MOVE 1 TO WS-ABORT-FLAG
+                END-IF
+            END-IF
+        END-IF
+        *> Nothing is left to finish. From here on recovery must not touch the
+        *> key registry again, because the operator may have edited it.
+        IF WS-ABORT-FLAG = 0
+            MOVE "E" TO WS-COMMIT-OP
+            CALL "COMMIT-CONTROL" USING WS-COMMIT-OP WS-COMMIT-REC WS-COMMIT-ERR
+            IF WS-COMMIT-ERR NOT = 0
+                MOVE 1 TO WS-ABORT-FLAG
             END-IF
         END-IF
     END-IF
+    .
+
+BEGIN-OUTPUT.
+    ADD 1 TO WS-OUT-CNT
+    MOVE WS-OUT-NAME TO WO-PATH(WS-OUT-CNT)
+    MOVE 0 TO WO-RECS(WS-OUT-CNT) WO-BYTES(WS-OUT-CNT)
+    .
+
+NOTE-RECORD.
+    ADD 1 TO WO-RECS(WS-OUT-CNT)
+    ADD WS-OUT-LEN TO WO-BYTES(WS-OUT-CNT)
+    .
+
+PROVE-OUTPUTS.
+    *> The master is fixed length and every WRITE to it is checked
+    MOVE "S" TO WS-OUT-OP
+    MOVE WS-NEW-MAST-PATH TO WS-OUT-NAME
+    CALL "FILE-PROOF" USING WS-OUT-OP WS-OUT-NAME WO-RECS(1) WO-BYTES(1) WS-OUT-ERR
+    IF WS-OUT-ERR NOT = 0 MOVE 1 TO WS-ABORT-FLAG END-IF
+    MOVE "P" TO WS-OUT-OP
+    PERFORM VARYING WS-OUT-I FROM 1 BY 1 UNTIL WS-OUT-I > WS-OUT-CNT
+        CALL "FILE-PROOF" USING WS-OUT-OP WO-PATH(WS-OUT-I)
+            WO-RECS(WS-OUT-I) WO-BYTES(WS-OUT-I) WS-OUT-ERR
+        IF WS-OUT-ERR NOT = 0
+            DISPLAY "FATAL: " FUNCTION TRIM(WO-PATH(WS-OUT-I))
+                    " does not hold what was written to it (disk full?)" UPON SYSERR
+            MOVE 1 TO WS-ABORT-FLAG
+        END-IF
+    END-PERFORM
     .
 
 WRITE-AGENT-ADVICE-FILES.
@@ -3575,7 +3944,10 @@ FIND-ACCOUNT.
     .
 
 RECORD-REJECT.
-    IF WS-REJ-CNT < 512
+    *> 64 agents with at most 256 rows each always fit
+    IF WS-REJ-CNT >= 16384
+        MOVE 1 TO WS-ABORT-FLAG
+    ELSE
         ADD 1 TO WS-REJ-CNT
         MOVE WS-CUR-AGENT  TO WRJ-AGENT-ID(WS-REJ-CNT)
         MOVE WS-REJ-REC-W  TO WRJ-REC-NUM(WS-REJ-CNT)
@@ -3616,6 +3988,7 @@ LOAD-PQ-AND-HTLC.
     *> Optional PQ agent key registry: schedules/pq-keys.dat
     *> Format: AGENT(12)|HH(2)|ROOT(64)
     MOVE 0 TO WS-PQ-KEY-CNT WS-PQ-KEYS-MODIFIED
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT PQ-KEYS-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -3623,8 +3996,14 @@ LOAD-PQ-AND-HTLC.
             READ PQ-KEYS-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                     IF FD-PQ-REC(1:1) NOT = "#" AND FD-PQ-REC NOT = SPACES
-                        AND WS-PQ-KEY-CNT < 64
+                        IF WS-PQ-KEY-CNT = 64
+                            MOVE "schedules/pq-keys.dat" TO WS-OUT-NAME
+                            PERFORM REFUSE-LONG-CONFIG
+                            EXIT PERFORM
+                        END-IF
                         ADD 1 TO WS-PQ-KEY-CNT
                         MOVE FD-PQ-REC(1:12)  TO WPQ-AGENT-ID(WS-PQ-KEY-CNT)
                         MOVE FD-PQ-REC(14:2)  TO WPQ-HEIGHT(WS-PQ-KEY-CNT)
@@ -3637,6 +4016,7 @@ LOAD-PQ-AND-HTLC.
 
     *> Optional M-of-N PQ operator quorum: schedules/quorum.dat
     MOVE 0 TO WS-QUORUM-M WS-QUORUM-N WS-QRM-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT QUORUM-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -3644,18 +4024,23 @@ LOAD-PQ-AND-HTLC.
             READ QUORUM-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                     EVALUATE FD-QRM-REC(1:6)
                         WHEN "Q-HDR|"
                             MOVE FUNCTION NUMVAL(FD-QRM-REC(7:2))  TO WS-QUORUM-M
                             MOVE FUNCTION NUMVAL(FD-QRM-REC(10:2)) TO WS-QUORUM-N
                         WHEN "Q-KEY|"
-                            IF WS-QRM-CNT < 16
-                                ADD 1 TO WS-QRM-CNT
-                                MOVE FD-QRM-REC(7:12)  TO WQM-SIGNER(WS-QRM-CNT)
-                                MOVE FD-QRM-REC(20:2)  TO WQM-HEIGHT(WS-QRM-CNT)
-                                MOVE FD-QRM-REC(23:64) TO WQM-ROOT(WS-QRM-CNT)
-                                MOVE 0                 TO WQM-USED(WS-QRM-CNT)
+                            IF WS-QRM-CNT = 16
+                                MOVE "schedules/quorum.dat" TO WS-OUT-NAME
+                                PERFORM REFUSE-LONG-CONFIG
+                                EXIT PERFORM
                             END-IF
+                            ADD 1 TO WS-QRM-CNT
+                            MOVE FD-QRM-REC(7:12)  TO WQM-SIGNER(WS-QRM-CNT)
+                            MOVE FD-QRM-REC(20:2)  TO WQM-HEIGHT(WS-QRM-CNT)
+                            MOVE FD-QRM-REC(23:64) TO WQM-ROOT(WS-QRM-CNT)
+                            MOVE 0                 TO WQM-USED(WS-QRM-CNT)
                     END-EVALUATE
             END-READ
         END-PERFORM
@@ -3664,6 +4049,7 @@ LOAD-PQ-AND-HTLC.
 
     *> Optional previous-generation HTLC hashlocks: master/htlc.g<prev>
     MOVE 0 TO WS-HTLC-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT OLD-HTLC-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -3671,6 +4057,8 @@ LOAD-PQ-AND-HTLC.
             READ OLD-HTLC-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                     IF FD-OLD-HTLC-REC NOT = SPACES AND WS-HTLC-CNT < 256
                         ADD 1 TO WS-HTLC-CNT
                         MOVE FD-OLD-HTLC-REC(1:12)  TO WHT-HOLD-ID(WS-HTLC-CNT)
@@ -3684,6 +4072,7 @@ LOAD-PQ-AND-HTLC.
     *> Wave 17: Optional hardened PQ policy (schedules/pq-policy.dat)
     MOVE 0 TO WS-POL-STRICT WS-POL-REQ-V2 WS-POL-REQ-DUAL
     MOVE "LEDGERBOL-SYNTHETIC-V3" TO WS-POL-LEDGER-ID
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT PQ-POLICY-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -3691,6 +4080,8 @@ LOAD-PQ-AND-HTLC.
             READ PQ-POLICY-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                     EVALUATE TRUE
                         WHEN FD-POL-REC(1:13) = "POLICY|STRICT"
                             MOVE 1 TO WS-POL-STRICT
@@ -3710,6 +4101,7 @@ LOAD-PQ-AND-HTLC.
 
     *> Wave 17: Optional revocation list (schedules/revoked.dat)
     MOVE 0 TO WS-REV-AGENT-CNT WS-REV-ROOT-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT REVOKED-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -3717,13 +4109,23 @@ LOAD-PQ-AND-HTLC.
             READ REVOKED-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                     EVALUATE TRUE
                         WHEN FD-REV-REC(1:10) = "REV-AGENT|"
-                            AND WS-REV-AGENT-CNT < 32
+                            IF WS-REV-AGENT-CNT = 32
+                                MOVE "schedules/revoked.dat" TO WS-OUT-NAME
+                                PERFORM REFUSE-LONG-CONFIG
+                                EXIT PERFORM
+                            END-IF
                             ADD 1 TO WS-REV-AGENT-CNT
                             MOVE FD-REV-REC(11:12) TO WRA-ID(WS-REV-AGENT-CNT)
                         WHEN FD-REV-REC(1:9) = "REV-ROOT|"
-                            AND WS-REV-ROOT-CNT < 32
+                            IF WS-REV-ROOT-CNT = 32
+                                MOVE "schedules/revoked.dat" TO WS-OUT-NAME
+                                PERFORM REFUSE-LONG-CONFIG
+                                EXIT PERFORM
+                            END-IF
                             ADD 1 TO WS-REV-ROOT-CNT
                             MOVE FD-REV-REC(10:64) TO WRR-ROOT(WS-REV-ROOT-CNT)
                     END-EVALUATE
@@ -3832,11 +4234,18 @@ VERIFY-AGENT-PQ-SIG.
     MOVE 1 TO WS-SIG-VER
     MOVE SPACES TO WS-SIG-LEDGER WS-SIG-PURPOSE WS-SIG-ALGO WS-SIG-EXPIRY
                    WS-SIG-SHA512-FILE WS-SIG-SHA3-FILE
-    MOVE 0 TO WS-SIG-EOF WS-SIG-IDX WS-PQ-H WS-PQ-LEAF
+    MOVE 0 TO WS-SIG-EOF WS-SIG-IDX WS-PQ-H WS-PQ-LEAF WS-SIG-LINES
     PERFORM UNTIL WS-SIG-EOF = 1
         READ SIG-FILE
             AT END MOVE 1 TO WS-SIG-EOF
             NOT AT END
+                ADD 1 TO WS-SIG-LINES
+                *> One signature has about 150 lines. A longer file, or one without
+                *> a proper end, does not count as signed.
+                IF WS-SIG-LINES > 1000
+                    INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+                    EXIT PERFORM
+                END-IF
                 EVALUATE TRUE
                     WHEN FD-SIG-REC(1:9) = "SIG-VER|2"
                         MOVE 2 TO WS-SIG-VER
@@ -3995,11 +4404,14 @@ VERIFY-OPERATOR-QUORUM.
     MOVE 1 TO WS-SIG-VER
     MOVE SPACES TO WS-SIG-LEDGER WS-SIG-PURPOSE WS-SIG-ALGO WS-SIG-EXPIRY
                    WS-SIG-SHA512-FILE WS-SIG-SHA3-FILE
-    MOVE 0 TO WS-SIG-EOF WS-SIG-IN-BLK WS-SIG-IDX
+    MOVE 0 TO WS-SIG-EOF WS-SIG-IN-BLK WS-SIG-IDX WS-SIG-LINES
     PERFORM UNTIL WS-SIG-EOF = 1
         READ SIG-FILE
             AT END MOVE 1 TO WS-SIG-EOF
             NOT AT END
+                ADD 1 TO WS-SIG-LINES
+                *> At most 16 signers of about 150 lines each
+                IF WS-SIG-LINES > 10000 EXIT PERFORM END-IF
                 EVALUATE TRUE
                     WHEN FD-SIG-REC(1:9) = "SIG-VER|2"
                         MOVE 2 TO WS-SIG-VER
@@ -4262,6 +4674,7 @@ CHECK-HEX-64.
 
 LOAD-REPLAY-TABLE.
     MOVE 0 TO WS-REPLAY-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT OLD-REPLAY-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -4269,6 +4682,8 @@ LOAD-REPLAY-TABLE.
             READ OLD-REPLAY-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                     IF FD-OLD-REPLAY-REC NOT = SPACES AND WS-REPLAY-CNT < 256
                         ADD 1 TO WS-REPLAY-CNT
                         MOVE FD-OLD-REPLAY-REC(1:12)  TO WRP-AGENT-ID(WS-REPLAY-CNT)
@@ -4417,59 +4832,95 @@ WRITE-GENERATION-MANIFEST.
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-SEAL WS-SHA-ERR
     IF WS-SHA-ERR NOT = 0 MOVE 1 TO WS-ABORT-FLAG EXIT PARAGRAPH END-IF
 
+    MOVE WS-NEW-MANIF-PATH TO WS-OUT-NAME
+    PERFORM BEGIN-OUTPUT
     OPEN OUTPUT MANIFEST-FILE
     IF WS-FSTAT NOT = "00"
         MOVE 1 TO WS-ABORT-FLAG
         EXIT PARAGRAPH
     END-IF
     MOVE "MF-VER|1" TO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3" TO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-GEN|" WS-NEXT-GEN-STR DELIMITED BY SIZE INTO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-DATE|" WS-BUS-DATE DELIMITED BY SIZE INTO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-PARENT|" WS-PREV-CHAIN-HASH DELIMITED BY SIZE INTO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-SHA|MASTER|" WS-NEW-MAST-HASH DELIMITED BY SIZE INTO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-SHA|JOURNAL|" WS-NEW-JRN-HASH DELIMITED BY SIZE INTO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-SHA|HOLDS|" WS-MF-H-HOLD DELIMITED BY SIZE INTO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-SHA|PENDING|" WS-MF-H-PEND DELIMITED BY SIZE INTO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-SHA|REJECTS|" WS-MF-H-REJ DELIMITED BY SIZE INTO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-SHA|HTLC|" WS-MF-H-HTLC DELIMITED BY SIZE INTO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-SHA|MERKLE|" WS-MF-H-MERK DELIMITED BY SIZE INTO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-SHA|PQKEYS|" WS-MF-H-PQ DELIMITED BY SIZE INTO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-SHA|REPLAY|" WS-MF-H-RPL DELIMITED BY SIZE INTO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-SHA|SUMMARY|" WS-MF-H-SUM DELIMITED BY SIZE INTO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-CHAIN|" WS-NEW-CHAIN-HASH DELIMITED BY SIZE INTO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-SEAL|" WS-MF-SEAL DELIMITED BY SIZE INTO FD-MANIF-REC
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+    PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
     IF WS-FSTAT NOT = "00"
         MOVE 1 TO WS-ABORT-FLAG

@@ -14,12 +14,17 @@ ledgerbol is a deterministic, replayable gate between untrusted agent proposals 
 
 | Order | Wave | Exit gate |
 | --- | --- | --- |
-| 26 | Seeded fault simulation for the close ([#19](https://github.com/pueo-labs/ledgerbol/issues/19)) | Interrupted at every write boundary, the ledger is always the old or the complete new generation; every failure replays from its seed |
-| 27 | Measure the central claim ([#15](https://github.com/pueo-labs/ledgerbol/issues/15)) | Identical runaway-agent traces through instant and batched arms, with predictions written first and negative results reported |
 | 28 | Approval binding and outcome lookup ([#20](https://github.com/pueo-labs/ledgerbol/issues/20)) | An approval for changed details is refused; an interrupted agent gets exactly one answer per item |
 | 29 | Witnessed checkpoints ([#16](https://github.com/pueo-labs/ledgerbol/issues/16)) | A separate witness program refuses forks and rollbacks across crashes |
 | 30 | Standard LMS with official vectors ([#17](https://github.com/pueo-labs/ledgerbol/issues/17)) | RFC 8554 test cases match byte for byte |
 | 31 | Independent verifier and ledger corpus ([#18](https://github.com/pueo-labs/ledgerbol/issues/18)) | A verifier written only from the specification reports the same verdicts |
+
+## Waves 26-27: closes that survive interruption, and the central claim measured (complete in v5.1.0)
+
+| Wave | Status & verified deliverable |
+| --- | --- |
+| 26. Seeded fault simulation ([#19](https://github.com/pueo-labs/ledgerbol/issues/19)) | **Complete:** `tools/faults.sh` stops a nightly close, a period close and recovery at every call that changes a file, and the ledger is always the old or the complete new generation. `ledgerbol-recover` finishes an interrupted commit. Every artifact is synced, read back and counted before the commit, and the sync order is checked from the system call trace. An independent model (`test/sim-model.cob`) agrees with 184 seeded nights of valid and hostile inbox files. Details and known gaps: [docs/recovery.md](docs/recovery.md). |
+| 27. Does the window help? ([#15](https://github.com/pueo-labs/ledgerbol/issues/15)) | **Complete:** identical seeded traces through instant and batched arms, with and without limits, with the predictions committed first. The window helps only when someone looks before the close; limits and window cover different faults. One prediction was wrong. Results: [docs/window-experiment.md](docs/window-experiment.md). |
 
 ## Waves 21-25: evidence you can lean on (complete in v5.0.0)
 

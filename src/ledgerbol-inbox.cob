@@ -11,6 +11,9 @@ PROGRAM-ID. LEDGERBOL-INBOX.
 *> CHECK pre-flight validates any .txn file before the nightly batch window.
 
 ENVIRONMENT DIVISION.
+CONFIGURATION SECTION.
+SPECIAL-NAMES.
+    CLASS TEXT-ONLY IS X"20" THRU X"FF".
 INPUT-OUTPUT SECTION.
 FILE-CONTROL.
     SELECT IN-FILE ASSIGN TO WS-IN-PATH
@@ -107,11 +110,17 @@ DO-BUILD.
         EXIT PARAGRAPH
     END-IF
 
-    MOVE 0 TO WS-EOF WS-CNT WS-MNY-SUM WS-HASH WS-HDR-OK
+    MOVE 0 TO WS-EOF WS-LINE-NO WS-CNT WS-MNY-SUM WS-HASH WS-HDR-OK
     PERFORM UNTIL WS-EOF = 1
         READ IN-FILE
             AT END MOVE 1 TO WS-EOF
             NOT AT END
+                ADD 1 TO WS-LINE-NO
+                IF WS-LINE-NO >= 100000 OR IN-REC IS NOT TEXT-ONLY
+                    DISPLAY "INBOX BUILD ERROR: Control character or no proper end at line " WS-LINE-NO
+                    ADD 1 TO WS-ERRS
+                    EXIT PERFORM
+                END-IF
                 IF FUNCTION TRIM(IN-REC) NOT = SPACES
                     AND IN-REC(1:1) NOT = "#"
                     PERFORM PARSE-AND-EMIT-PIPE
@@ -221,6 +230,11 @@ DO-CHECK.
             AT END MOVE 1 TO WS-EOF
             NOT AT END
                 ADD 1 TO WS-LINE-NO
+                IF WS-LINE-NO >= 1000 OR IN-REC IS NOT TEXT-ONLY
+                    DISPLAY "INBOX CHECK FAIL: Control character or too many lines at line " WS-LINE-NO
+                    ADD 1 TO WS-ERRS
+                    EXIT PERFORM
+                END-IF
                 MOVE IN-REC(1:128) TO INBOX-REC
                 EVALUATE INB-REC-TYPE
                     WHEN "H"
