@@ -66,6 +66,8 @@ COPY "custody-area.cpy".
 *> One line for each accepted checkpoint. The last one counts.
 01  WS-STATE-LINE.
     05 WSL-TAG                PIC X(7) VALUE "WIT-V1|".
+    05 WSL-NO                 PIC 9(6) VALUE 0.
+    05 FILLER                 PIC X(1) VALUE "|".
     05 WSL-SEEN               PIC X(1) VALUE "N".
     05 FILLER                 PIC X(1) VALUE "|".
     05 WSL-GEN                PIC 9(4) VALUE 0.
@@ -80,6 +82,8 @@ COPY "custody-area.cpy".
     05 WSL-END                PIC X(4) VALUE "|END".
 01  WS-IN-LINE.
     05 WIL-TAG                PIC X(7).
+    05 WIL-NO                 PIC X(6).
+    05 WIL-S0                 PIC X(1).
     05 WIL-SEEN               PIC X(1).
     05 WIL-S1                 PIC X(1).
     05 WIL-GEN                PIC X(4).
@@ -92,11 +96,12 @@ COPY "custody-area.cpy".
     05 WIL-S5                 PIC X(1).
     05 WIL-LEDGER             PIC X(24).
     05 WIL-END                PIC X(4).
-    05 WIL-REST               PIC X(45).
+    05 WIL-REST               PIC X(38).
 01  WS-STATE-OK               PIC 9 VALUE 0.
 01  WS-STATE-LINES            PIC 9(6) COMP-5 VALUE 0.
-01  WS-CUT                    PIC 9 VALUE 0.
-01  WS-NEW-LINE               PIC X(175) VALUE SPACES.
+01  WS-NEW-LINE               PIC X(182) VALUE SPACES.
+01  WS-LAST-NO                PIC 9(6) VALUE 0.
+01  WS-LONG-ARG               PIC X(4096) VALUE SPACES.
 
 01  WS-CHK-OK                 PIC 9 VALUE 0.
 01  WS-CHK-GEN                PIC 9(4) VALUE 0.
@@ -134,7 +139,14 @@ MAIN-PARA.
     MOVE SPACES TO WS-ARGS
     ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
     PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-ARGC OR WS-I > 11
-        ACCEPT WS-ARG(WS-I) FROM ARGUMENT-VALUE
+        MOVE SPACES TO WS-LONG-ARG
+        ACCEPT WS-LONG-ARG FROM ARGUMENT-VALUE
+        IF WS-LONG-ARG(241:) NOT = SPACES
+            DISPLAY "WITNESS FAIL: argument " WS-I " is longer than 240 characters" UPON SYSERR
+            MOVE 2 TO RETURN-CODE
+            STOP RUN
+        END-IF
+        MOVE WS-LONG-ARG TO WS-ARG(WS-I)
     END-PERFORM
     MOVE 2 TO WS-RC
     MOVE WS-ARG(2) TO WS-STATE-PATH
@@ -427,7 +439,7 @@ TAKE-HISTORY-ROW.
 *> A crash can cut the last line. That checkpoint was not signed, so the line before
 *> counts. Any other damage is refused: it could hide what was signed.
 READ-STATE.
-    MOVE 0 TO WS-STATE-OK WS-STATE-LINES WS-CUT
+    MOVE 0 TO WS-STATE-OK WS-STATE-LINES WS-LAST-NO
     MOVE 3 TO WS-RC
     OPEN INPUT STATE-FILE
     IF WS-FSTAT NOT = "00"
@@ -455,14 +467,18 @@ READ-STATE.
 TAKE-STATE-LINE.
     MOVE STATE-REC TO WS-IN-LINE
     IF WIL-TAG = "WIT-V1|" AND (WIL-SEEN = "S" OR WIL-SEEN = "N") AND WIL-GEN IS NUMERIC
-        AND WIL-S1 = "|" AND WIL-S2 = "|" AND WIL-S3 = "|" AND WIL-S4 = "|" AND WIL-S5 = "|"
+        AND WIL-NO IS NUMERIC AND WIL-S0 = "|" AND WIL-S1 = "|" AND WIL-S2 = "|" AND WIL-S3 = "|" AND WIL-S4 = "|" AND WIL-S5 = "|"
         AND WIL-END = "|END" AND WIL-REST = SPACES
+        *> Lines are numbered. Two with one number come from two processes that got past
+        *> the lock through a link, and could stand for two histories.
+        IF WIL-NO NOT = WS-LAST-NO + 1 MOVE 0 TO WS-STATE-OK END-IF
+        MOVE WIL-NO TO WS-LAST-NO
         *> The generation never goes down
         IF WSL-VALUE NOT = SPACES
             AND (WIL-GEN < WSL-GEN OR WIL-LEDGER NOT = WSL-LEDGER OR (WSL-SEEN = "S" AND WIL-SEEN = "N"))
             MOVE 0 TO WS-STATE-OK
         END-IF
-        MOVE STATE-REC(1:175) TO WS-STATE-LINE
+        MOVE STATE-REC(1:182) TO WS-STATE-LINE
     ELSE
         IF WIL-END NOT = SPACES OR WSL-VALUE = SPACES MOVE 0 TO WS-STATE-OK END-IF
     END-IF
@@ -470,6 +486,7 @@ TAKE-STATE-LINE.
 
 STORE-STATE.
     MOVE 0 TO WS-STATE-OK
+    ADD 1 TO WSL-NO
     MOVE WS-STATE-LINE TO WS-NEW-LINE
     OPEN EXTEND STATE-FILE
     IF WS-FSTAT = "35" OPEN OUTPUT STATE-FILE END-IF
