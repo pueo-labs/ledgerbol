@@ -147,6 +147,7 @@ Rules that hold for every code:
 - **One agent cannot stop the close.** A bad record, or an amount too large to add up, refuses that file or transaction with a reason code. It never aborts the batch. Only the operator can: an operator entry, or a limit set by the operator, that takes a balance past 9,999,999,999,999.99 stops the batch with `F099`.
 - **A file is accepted or refused as a whole** for `E001` to `E008`: one non-numeric field, blank transaction reference, unknown record type or detail after the trailer refuses the file, and each of its details counts as rejected. An unknown transaction code (`E008`) refuses only its own record. Control totals too large to hold give `E006`. A refused file gets one row on the reject register, for the first fault found.
 - **Control characters are refused.** A byte below `x'20'` anywhere in a record, or a file with 1,000 lines or more, refuses the file (`E008`).
+- **One file number per agent, not per account.** It is kept on the agent's lowest account and carried over when the operator opens a lower one.
 - **Business dates never go back.** A nightly or period close for a date before the committed one is refused (exit `2`) and changes nothing.
 - **Registers keep the newest 256 holds and the newest 256 approvals.** When a register is full, the oldest item that is no longer open makes room. `E021` is given only when all 256 are open. The ID of a dropped item can be used again.
 - **An approval is bound to the item.** The digest is the SHA-256 of the open row in `master/pending.gNNNN`, without trailing spaces or line end. It covers the reference, agent, both accounts, amount, both dates and memo. `ledgerbol pending` and the cockpit show it with those fields. An item keeps the first 56 of the 68 memo characters, so nothing after them is approved or posted.
@@ -159,7 +160,7 @@ Rules that hold for every code:
 - `master/holds.gNNNN` (128 bytes, LINE SEQUENTIAL): Open and closed escrow holds carried forward each night.
 - `master/pending.gNNNN` (128 bytes, LINE SEQUENTIAL): HITL pending approvals awaiting operator action or expiry.
 - `master/rejects.gNNNN` (160 bytes, LINE SEQUENTIAL): Every file-level and record-level rejection with reason code and details. If the file had a usable number, the details end with `SEQ=nnnnnn` in columns 105 to 114, row columns 151 to 160.
-- `master/replay.gNNNN` (LINE SEQUENTIAL): `AGENT(12)|FILE-NUMBER(6)|SHA-256(64)|GENERATION(4)` for the newest 256 accepted files. The generation is the one that processed the file. It is missing in rows from before v5.2.0.
+- `master/replay.gNNNN` (LINE SEQUENTIAL): two lists of `AGENT(12)|FILE-NUMBER(6)|SHA-256(64)`. First the register of up to 256 recent files that recognizes a file sent again. A key rotation clears an agent's rows there. Then, from v5.2.0, the line `FILES-ACCEPTED|nnn` and the files this generation itself accepted. The second list is only ever read by `ledgerbol lookup`.
 
 ### 4.6 Data-driven schedules (`schedules/`)
 

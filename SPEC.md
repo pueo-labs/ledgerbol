@@ -108,7 +108,7 @@ When `schedules/quorum.dat` is present and active (`QUORUM-M > 0`), privileged o
 
 ### 6.1 Approval digest
 
-An `APR` record MUST carry in `DTL-MEMO` the 64-digit hexadecimal SHA-256 of the open row in the previous generation's `pending.gNNNN` with the same `PEND-ID`, taken as raw bytes without trailing spaces and without the line end. For an item held earlier in the same close, the row is the one that close would write with status `P`. A record that names an open item with any other memo is refused with `E034` and changes nothing.
+An `APR` record MUST carry in `DTL-MEMO` the 64-digit hexadecimal SHA-256 of the open row in the previous generation's `pending.gNNNN` with the same `PEND-ID`, taken as raw bytes without trailing spaces and without the line end. A record that names an open item with any other memo is refused with `E034` and changes nothing.
 
 ## 7. Conformance & Security Reason Codes (v3.0 Extensions)
 

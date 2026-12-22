@@ -4,15 +4,18 @@ PROGRAM-ID. ITEM-LOOKUP.
 *> What became of one payment an agent sent (Issue #20). Opens files INPUT only.
 *>
 *> The caller must have checked the newest generation with SNAP-CHECK. Every
-*> older file used here is compared with its own manifest first.
+*> file used here is compared with the manifest of its own generation first.
 *>
 *>   LK-ANSWER : POSTED, HELD, REFUSED, SKIPPED or NOT-SEEN, or
 *>               UNKNOWN when the ledger does not hold enough evidence
 *>   LK-GEN    : the generation the answer comes from
 *>   LK-CODE   : reason code, if there is one
 *>
-*> The replay register names the generation that accepted a file number. The
-*> reject register carries the file number in columns 105 to 114 of its detail.
+*> It reads every generation from the newest back. master/replay.gNNNN ends with
+*> the files that generation accepted, and master/rejects.gNNNN carries the file
+*> number in columns 105 to 114 of its detail. A number can be accepted twice,
+*> because a key rotation starts again at 1. Then POSTED and HELD win, so that
+*> nobody sends a payment again that is there.
 
 ENVIRONMENT DIVISION.
 INPUT-OUTPUT SECTION.
@@ -48,7 +51,19 @@ COPY "pend-rec.cpy".
 01  WS-KEY                    PIC X(20) VALUE SPACES.
 01  WS-WANT                   PIC X(64) VALUE SPACES.
 01  WS-G                      PIC 9(4) VALUE 0.
-01  WS-FROM                   PIC 9(4) VALUE 0.
+01  WS-AT                     PIC 9(4) COMP-5 VALUE 0.
+01  WS-LAST-G                 PIC 9(4) VALUE 0.
+01  WS-DONE                   PIC 9 VALUE 0.
+01  WS-LISTED                 PIC 9 VALUE 0.
+01  WS-HERE                   PIC 9 VALUE 0.
+01  WS-HELD                   PIC 9 VALUE 0.
+01  WS-ACCEPTED               PIC 9 VALUE 0.
+01  WS-ROW-CODE               PIC X(4) VALUE SPACES.
+01  WS-ITEM-CODE              PIC X(4) VALUE SPACES.
+01  WS-ITEM-GEN               PIC 9(4) VALUE 0.
+01  WS-ITEM-NOTE              PIC X(100) VALUE SPACES.
+01  WS-FILE-CODE              PIC X(4) VALUE SPACES.
+01  WS-FILE-GEN               PIC 9(4) VALUE 0.
 01  WS-EOF                    PIC 9 VALUE 0.
 01  WS-OK                     PIC 9 VALUE 0.
 01  WS-FOUND                  PIC 9 VALUE 0.
@@ -79,149 +94,233 @@ PROCEDURE DIVISION USING LK-DIR LK-TIP LK-AGENT LK-SEQ LK-REF
 MAIN-PARA.
     MOVE "UNKNOWN" TO LK-ANSWER
     MOVE LK-TIP TO LK-GEN
-    MOVE SPACES TO LK-CODE LK-NOTE
+    MOVE SPACES TO LK-CODE LK-NOTE WS-SEQ-TAG
     STRING "SEQ=" LK-SEQ DELIMITED BY SIZE INTO WS-SEQ-TAG
-    MOVE 0 TO WS-FOUND WS-FROM WS-LAST-SEQ WS-LAST-KNOWN
+    MOVE 0 TO WS-LAST-SEQ WS-LAST-KNOWN WS-DONE WS-ACCEPTED
+    MOVE SPACES TO WS-ITEM-CODE WS-FILE-CODE WS-ITEM-NOTE
     PERFORM READ-LAST-SEQUENCE
     IF WS-OK = 0 GOBACK END-IF
-    IF LK-SEQ <= WS-LAST-SEQ
-        PERFORM FIND-ACCEPTING-GENERATION
-        IF WS-OK = 0 GOBACK END-IF
+    IF WS-LAST-KNOWN = 0
+        MOVE "No account belongs to this agent. The name must be spelled as in the ledger" TO LK-NOTE
+        GOBACK
     END-IF
-    EVALUATE TRUE
-        WHEN WS-FOUND = 0
-            PERFORM LOOK-FOR-REFUSED-FILE
-        WHEN WS-FROM = 0
-            MOVE "This file was processed before v5.2.0, which kept no item history" TO LK-NOTE
-        WHEN OTHER
-            PERFORM LOOK-IN-ACCEPTED-FILE
-    END-EVALUATE
+    PERFORM VARYING WS-AT FROM LK-TIP BY -1 UNTIL WS-AT = 0 OR WS-DONE = 1
+        PERFORM LOOK-IN-GENERATION
+    END-PERFORM
+    IF WS-DONE = 0 PERFORM DECIDE END-IF
     GOBACK.
 
-*> The register keeps the newest 256 files, so an older one is found by going
-*> back. Without this a payment that posted long ago could be called skipped.
-FIND-ACCEPTING-GENERATION.
-    PERFORM VARYING WS-G FROM LK-TIP BY -1 UNTIL WS-G = 0 OR WS-FOUND = 1
-        MOVE "REPLAY" TO WS-KIND
-        MOVE "replay" TO WS-NAME
-        PERFORM CHECK-FILE
-        IF WS-OK = 0 EXIT PARAGRAPH END-IF
-        PERFORM OPEN-ROWS
-        PERFORM UNTIL WS-EOF = 1
-            READ ROW-FILE
-                AT END MOVE 1 TO WS-EOF
-                NOT AT END
-                    IF FD-ROW-REC(1:12) = LK-AGENT AND FD-ROW-REC(14:6) = LK-SEQ
-                        MOVE 1 TO WS-FOUND
-                        IF FD-ROW-REC(86:4) IS NUMERIC
-                            MOVE FD-ROW-REC(86:4) TO WS-FROM
-                        END-IF
-                    END-IF
-            END-READ
-        END-PERFORM
-        CLOSE ROW-FILE
-    END-PERFORM
+*> Sets WS-DONE when no older generation can change the answer
+LOOK-IN-GENERATION.
+    MOVE WS-AT TO WS-G
+    PERFORM READ-ACCEPTED-FILES
+    IF WS-OK = 0
+        PERFORM STOP-UNKNOWN
+        EXIT PARAGRAPH
+    END-IF
+    EVALUATE TRUE
+        WHEN WS-LISTED = 0
+            PERFORM LOOK-IN-OLD-FORMAT
+        WHEN WS-HERE = 1
+            MOVE 1 TO WS-ACCEPTED
+            PERFORM LOOK-IN-ACCEPTED-FILE
+        WHEN OTHER
+            PERFORM NOTE-REFUSED-FILE
+    END-EVALUATE
     .
 
-LOOK-IN-ACCEPTED-FILE.
-    MOVE WS-FROM TO WS-G LK-GEN
-    MOVE "JOURNAL" TO WS-KIND
-    MOVE "journal" TO WS-NAME
+STOP-UNKNOWN.
+    MOVE "UNKNOWN" TO LK-ANSWER
+    MOVE SPACES TO LK-CODE
+    MOVE WS-G TO LK-GEN
+    MOVE 1 TO WS-DONE
+    .
+
+READ-ACCEPTED-FILES.
+    MOVE 0 TO WS-LISTED WS-HERE
+    MOVE "REPLAY" TO WS-KIND
+    MOVE "replay" TO WS-NAME
     PERFORM CHECK-FILE
     IF WS-OK = 0 EXIT PARAGRAPH END-IF
     PERFORM OPEN-ROWS
     PERFORM UNTIL WS-EOF = 1
+        READ ROW-FILE
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF FD-ROW-REC(1:15) = "FILES-ACCEPTED|"
+                    MOVE 1 TO WS-LISTED
+                ELSE
+                    IF WS-LISTED = 1 AND FD-ROW-REC(1:12) = LK-AGENT
+                        AND FD-ROW-REC(14:6) = LK-SEQ
+                        MOVE 1 TO WS-HERE
+                    END-IF
+                END-IF
+        END-READ
+    END-PERFORM
+    CLOSE ROW-FILE
+    .
+
+*> Before v5.2.0 a generation did not say which file an item came from. If the
+*> reference is there at all, it may be this payment.
+LOOK-IN-OLD-FORMAT.
+    MOVE 0 TO WS-FOUND
+    PERFORM CHECK-JOURNAL
+    IF WS-OK = 1
+        PERFORM UNTIL WS-EOF = 1
+            READ ROW-FILE INTO JRN-REC
+                AT END MOVE 1 TO WS-EOF
+                NOT AT END
+                    IF JRN-AGENT-ID = LK-AGENT AND JRN-TXN-REF = LK-REF MOVE 1 TO WS-FOUND END-IF
+            END-READ
+        END-PERFORM
+        CLOSE ROW-FILE
+        PERFORM CHECK-REJECTS
+    END-IF
+    IF WS-OK = 1
+        PERFORM UNTIL WS-EOF = 1
+            READ ROW-FILE INTO REJ-REC
+                AT END MOVE 1 TO WS-EOF
+                NOT AT END
+                    IF REJ-AGENT-ID = LK-AGENT AND REJ-TXN-REF = LK-REF MOVE 1 TO WS-FOUND END-IF
+            END-READ
+        END-PERFORM
+        CLOSE ROW-FILE
+    END-IF
+    IF WS-OK = 0 OR WS-FOUND = 1
+        IF WS-OK = 1
+            MOVE "This reference is in a generation from before v5.2.0, which did not record file numbers"
+                TO LK-NOTE
+        END-IF
+        PERFORM STOP-UNKNOWN
+    END-IF
+    .
+
+LOOK-IN-ACCEPTED-FILE.
+    MOVE 0 TO WS-FOUND WS-HELD
+    PERFORM CHECK-JOURNAL
+    IF WS-OK = 0
+        PERFORM STOP-UNKNOWN
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM UNTIL WS-EOF = 1
         READ ROW-FILE INTO JRN-REC
             AT END MOVE 1 TO WS-EOF
             NOT AT END
-                *> An approval of an older item with the same reference has HITL
+                *> Approvals, standing orders and interest come from no file of the agent
                 IF JRN-AGENT-ID = LK-AGENT AND JRN-TXN-REF = LK-REF
-                    AND JRN-SOURCE NOT = "HITL"
-                    MOVE "POSTED" TO LK-ANSWER
-                    MOVE 1 TO WS-EOF
+                    AND (JRN-SOURCE = "INBX" OR JRN-SOURCE = "ESCR" OR JRN-SOURCE = "REVS")
+                    MOVE 1 TO WS-FOUND WS-EOF
                 END-IF
         END-READ
     END-PERFORM
     CLOSE ROW-FILE
 
-    PERFORM FIND-REJECT-ROW
-    IF WS-OK = 0
-        MOVE "UNKNOWN" TO LK-ANSWER
-        EXIT PARAGRAPH
-    END-IF
-    IF LK-ANSWER = "POSTED"
-        IF WS-FOUND = 1
-            MOVE "Another item in this file with the same reference was held or refused" TO LK-NOTE
-        END-IF
-        EXIT PARAGRAPH
-    END-IF
-    IF WS-FOUND = 1
-        MOVE REJ-CODE TO LK-CODE
-        IF REJ-CODE = "H001"
-            PERFORM FOLLOW-HELD-ITEM
-        ELSE
-            MOVE "REFUSED" TO LK-ANSWER
-        END-IF
-        EXIT PARAGRAPH
-    END-IF
-
-    *> Freezing an account or denying an item, for example, leaves no such row
-    IF LK-AGENT = "OPERATOR"
-        MOVE "This file was processed. It may hold an operator action, which has no row of its own" TO LK-NOTE
-        EXIT PARAGRAPH
-    END-IF
-
-    *> Not in the file that was processed. A different file with the same number
-    *> may have been refused since.
-    PERFORM VARYING WS-G FROM WS-FROM BY 1 UNTIL WS-G > LK-TIP
-        PERFORM FIND-CONFLICT-ROW
-        IF WS-OK = 0 EXIT PARAGRAPH END-IF
-        IF WS-FOUND = 1
-            MOVE "REFUSED" TO LK-ANSWER
-            MOVE "E044" TO LK-CODE
-            MOVE WS-G TO LK-GEN
-            MOVE "Another file with this number was processed before, without this reference" TO LK-NOTE
-            EXIT PARAGRAPH
-        END-IF
-        IF WS-G = 9999 EXIT PERFORM END-IF
-    END-PERFORM
-    MOVE "NOT-SEEN" TO LK-ANSWER
-    MOVE "This file was processed, and no payment in it has this reference" TO LK-NOTE
-    .
-
-*> The first row for this agent, file number and reference in generation WS-G
-FIND-REJECT-ROW.
-    MOVE 0 TO WS-FOUND
+    *> One file can use a reference twice. A held item is never refused as well,
+    *> so it counts more than a refused one.
+    MOVE SPACES TO WS-ROW-CODE
     PERFORM CHECK-REJECTS
-    IF WS-OK = 0 EXIT PARAGRAPH END-IF
+    IF WS-OK = 0
+        PERFORM STOP-UNKNOWN
+        EXIT PARAGRAPH
+    END-IF
     PERFORM UNTIL WS-EOF = 1
         READ ROW-FILE INTO REJ-REC
             AT END MOVE 1 TO WS-EOF
             NOT AT END
                 IF REJ-AGENT-ID = LK-AGENT AND REJ-TXN-REF = LK-REF
                     AND REJ-DETAIL(105:10) = WS-SEQ-TAG
-                    MOVE 1 TO WS-FOUND WS-EOF
+                    IF REJ-CODE = "H001" MOVE 1 TO WS-HELD END-IF
+                    IF WS-ROW-CODE = SPACES MOVE REJ-CODE TO WS-ROW-CODE END-IF
+                END-IF
+        END-READ
+    END-PERFORM
+    CLOSE ROW-FILE
+
+    EVALUATE TRUE
+        WHEN WS-FOUND = 1
+            MOVE "POSTED" TO LK-ANSWER
+            MOVE WS-AT TO LK-GEN
+            MOVE 1 TO WS-DONE
+            IF WS-ROW-CODE NOT = SPACES
+                MOVE "Another item in this file with the same reference was held or refused" TO LK-NOTE
+            END-IF
+        WHEN WS-HELD = 1
+            PERFORM FOLLOW-HELD-ITEM
+        WHEN WS-ROW-CODE NOT = SPACES AND WS-ITEM-CODE = SPACES
+            MOVE WS-ROW-CODE TO WS-ITEM-CODE
+            MOVE WS-AT TO WS-ITEM-GEN
+    END-EVALUATE
+    .
+
+*> The newest generation that refused or skipped a whole file with this number
+NOTE-REFUSED-FILE.
+    PERFORM CHECK-REJECTS
+    IF WS-OK = 0
+        PERFORM STOP-UNKNOWN
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM UNTIL WS-EOF = 1
+        READ ROW-FILE INTO REJ-REC
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF REJ-AGENT-ID = LK-AGENT AND REJ-DETAIL(105:10) = WS-SEQ-TAG
+                    AND (WS-FILE-CODE = SPACES OR (WS-FILE-CODE = "E003" AND REJ-CODE NOT = "E003"))
+                    MOVE REJ-CODE TO WS-FILE-CODE
+                    MOVE WS-AT TO WS-FILE-GEN
                 END-IF
         END-READ
     END-PERFORM
     CLOSE ROW-FILE
     .
 
-FIND-CONFLICT-ROW.
-    MOVE 0 TO WS-FOUND
-    PERFORM CHECK-REJECTS
-    IF WS-OK = 0 EXIT PARAGRAPH END-IF
-    PERFORM UNTIL WS-EOF = 1
-        READ ROW-FILE INTO REJ-REC
-            AT END MOVE 1 TO WS-EOF
-            NOT AT END
-                IF REJ-AGENT-ID = LK-AGENT AND REJ-CODE = "E044"
-                    AND REJ-DETAIL(105:10) = WS-SEQ-TAG
-                    MOVE 1 TO WS-FOUND WS-EOF
-                END-IF
-        END-READ
-    END-PERFORM
-    CLOSE ROW-FILE
+*> The item is in no journal and not waiting
+DECIDE.
+    MOVE LK-TIP TO LK-GEN
+    MOVE SPACES TO LK-CODE LK-NOTE
+    EVALUATE TRUE
+        WHEN WS-ITEM-CODE NOT = SPACES
+            MOVE "REFUSED" TO LK-ANSWER
+            MOVE WS-ITEM-CODE TO LK-CODE
+            MOVE WS-ITEM-GEN TO LK-GEN
+            MOVE WS-ITEM-NOTE TO LK-NOTE
+        *> Freezing an account or denying an item, for example, leaves no row
+        WHEN WS-ACCEPTED = 1 AND LK-AGENT = "OPERATOR"
+            MOVE "UNKNOWN" TO LK-ANSWER
+            MOVE "This file was processed. It may hold an operator action, which has no row of its own"
+                TO LK-NOTE
+        WHEN WS-ACCEPTED = 1 AND (WS-FILE-CODE = SPACES OR WS-FILE-CODE = "E003")
+            MOVE "NOT-SEEN" TO LK-ANSWER
+            MOVE "This file was processed, and no payment in it has this reference" TO LK-NOTE
+        WHEN WS-FILE-CODE = "E003"
+            MOVE "SKIPPED" TO LK-ANSWER
+            MOVE WS-FILE-CODE TO LK-CODE
+            MOVE WS-FILE-GEN TO LK-GEN
+            MOVE "A higher file number was processed before this one" TO LK-NOTE
+        WHEN WS-FILE-CODE NOT = SPACES
+            MOVE "REFUSED" TO LK-ANSWER
+            MOVE WS-FILE-CODE TO LK-CODE
+            MOVE WS-FILE-GEN TO LK-GEN
+            IF LK-SEQ > WS-LAST-SEQ
+                MOVE "The whole file was refused. The number can be used again" TO LK-NOTE
+            ELSE
+                MOVE "The whole file was refused. To send it again, use a new number" TO LK-NOTE
+            END-IF
+        WHEN OTHER
+            MOVE "NOT-SEEN" TO LK-ANSWER
+            IF LK-SEQ > WS-LAST-SEQ
+                MOVE "No trace of this payment" TO LK-NOTE
+            ELSE
+                MOVE "No trace of this payment. A higher file number was processed, so use a new one"
+                    TO LK-NOTE
+            END-IF
+    END-EVALUATE
+    .
+
+CHECK-JOURNAL.
+    MOVE "JOURNAL" TO WS-KIND
+    MOVE "journal" TO WS-NAME
+    PERFORM CHECK-FILE
+    IF WS-OK = 1 PERFORM OPEN-ROWS END-IF
     .
 
 CHECK-REJECTS.
@@ -233,41 +332,44 @@ CHECK-REJECTS.
 
 *> A held item is decided in a later close: approved, denied or expired
 FOLLOW-HELD-ITEM.
-    MOVE SPACES TO WS-ITEM-KEY
-    PERFORM VARYING WS-G FROM WS-FROM BY 1 UNTIL WS-G > LK-TIP
+    MOVE SPACES TO WS-ITEM-KEY WS-ST
+    PERFORM VARYING WS-G FROM WS-AT BY 1 UNTIL WS-G > LK-TIP
         MOVE "PENDING" TO WS-KIND
         MOVE "pending" TO WS-NAME
         PERFORM CHECK-FILE
         IF WS-OK = 0
-            MOVE "UNKNOWN" TO LK-ANSWER
+            PERFORM STOP-UNKNOWN
             EXIT PARAGRAPH
         END-IF
         PERFORM READ-ITEM-STATUS
-        MOVE WS-G TO LK-GEN
-        EVALUATE WS-ST
-            WHEN "P"
-                MOVE "HELD" TO LK-ANSWER
-                MOVE "Waiting for a person to approve or deny it" TO LK-NOTE
-            WHEN "A"
-                MOVE "POSTED" TO LK-ANSWER
-                MOVE "Held first, then approved" TO LK-NOTE
-                MOVE SPACES TO LK-CODE
-                EXIT PARAGRAPH
-            WHEN "D"
-                MOVE "REFUSED" TO LK-ANSWER
-                MOVE "Held first, then denied by the operator" TO LK-NOTE
-                EXIT PARAGRAPH
-            WHEN "E"
-                MOVE "REFUSED" TO LK-ANSWER
-                MOVE "Held first, then expired without a decision" TO LK-NOTE
-                EXIT PARAGRAPH
-            WHEN OTHER
-                MOVE "UNKNOWN" TO LK-ANSWER
-                MOVE "The held item is no longer on the register" TO LK-NOTE
-                EXIT PARAGRAPH
-        END-EVALUATE
-        IF WS-G = 9999 EXIT PERFORM END-IF
+        MOVE WS-G TO WS-LAST-G
+        IF WS-ST NOT = "P" OR WS-G = 9999 EXIT PERFORM END-IF
     END-PERFORM
+    MOVE WS-LAST-G TO LK-GEN
+    EVALUATE WS-ST
+        WHEN "P"
+            MOVE "HELD" TO LK-ANSWER
+            MOVE "H001" TO LK-CODE
+            MOVE "Waiting for a person to approve or deny it" TO LK-NOTE
+            MOVE 1 TO WS-DONE
+        WHEN "A"
+            MOVE "POSTED" TO LK-ANSWER
+            MOVE "Held first, then approved" TO LK-NOTE
+            MOVE 1 TO WS-DONE
+        WHEN "D"
+            MOVE "Held first, then denied by the operator" TO LK-NOTE
+        WHEN "E"
+            MOVE "Held first, then expired without a decision" TO LK-NOTE
+        WHEN OTHER
+            MOVE WS-LAST-G TO WS-G
+            MOVE "The held item is no longer on the register" TO LK-NOTE
+            PERFORM STOP-UNKNOWN
+    END-EVALUATE
+    IF (WS-ST = "D" OR WS-ST = "E") AND WS-ITEM-CODE = SPACES
+        MOVE "H001" TO WS-ITEM-CODE
+        MOVE WS-LAST-G TO WS-ITEM-GEN
+        MOVE LK-NOTE TO WS-ITEM-NOTE
+    END-IF
     .
 
 *> A reference is on the register once. After it is dropped it can be used again,
@@ -290,47 +392,6 @@ READ-ITEM-STATUS.
         END-READ
     END-PERFORM
     CLOSE ROW-FILE
-    .
-
-*> The number was never accepted. The newest trace of it decides.
-LOOK-FOR-REFUSED-FILE.
-    PERFORM VARYING WS-G FROM LK-TIP BY -1 UNTIL WS-G = 0
-        PERFORM CHECK-REJECTS
-        IF WS-OK = 0 EXIT PARAGRAPH END-IF
-        PERFORM UNTIL WS-EOF = 1
-            READ ROW-FILE INTO REJ-REC
-                AT END MOVE 1 TO WS-EOF
-                NOT AT END
-                    IF REJ-AGENT-ID = LK-AGENT AND REJ-DETAIL(105:10) = WS-SEQ-TAG
-                        MOVE 1 TO WS-FOUND WS-EOF
-                    END-IF
-            END-READ
-        END-PERFORM
-        CLOSE ROW-FILE
-        IF WS-FOUND = 1
-            MOVE WS-G TO LK-GEN
-            MOVE REJ-CODE TO LK-CODE
-            IF REJ-CODE = "E003"
-                MOVE "SKIPPED" TO LK-ANSWER
-                MOVE "A file with this or a higher number was processed before" TO LK-NOTE
-            ELSE
-                MOVE "REFUSED" TO LK-ANSWER
-                MOVE "The whole file was refused. The number can be used again" TO LK-NOTE
-            END-IF
-            EXIT PARAGRAPH
-        END-IF
-    END-PERFORM
-
-    MOVE LK-TIP TO LK-GEN
-    MOVE "NOT-SEEN" TO LK-ANSWER
-    EVALUATE TRUE
-        WHEN WS-LAST-KNOWN = 0
-            MOVE "No account belongs to this agent" TO LK-NOTE
-        WHEN LK-SEQ <= WS-LAST-SEQ
-            MOVE "A higher file number was processed, so this one can no longer be used" TO LK-NOTE
-        WHEN OTHER
-            MOVE "No file with this number was processed or refused with a readable header" TO LK-NOTE
-    END-EVALUATE
     .
 
 *> The operator's file number is kept on account 12000000

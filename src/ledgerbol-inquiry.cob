@@ -164,6 +164,7 @@ COPY "rej-rec.cpy".
        10 IP-MNY-AMT          PIC S9(13)V99 COMP-3.
        10 IP-STATUS           PIC X(1).
        10 IP-ROW              PIC X(128).
+01  WS-PEND-CUT               PIC 9 VALUE 0.
 01  WS-OPEN-CNT               PIC 9(3) COMP-5 VALUE 0.
 01  WS-DISP-OPEN              PIC ZZ9.
 01  WS-ITEM-HEX               PIC X(64) VALUE SPACES.
@@ -541,7 +542,7 @@ LOAD-ALL-STATE.
         CLOSE HOLD-FILE
     END-IF
 
-    MOVE 0 TO WS-PEND-CNT
+    MOVE 0 TO WS-PEND-CNT WS-PEND-CUT
     OPEN INPUT PEND-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -559,7 +560,7 @@ LOAD-ALL-STATE.
                         MOVE PEND-STATUS   TO IP-STATUS(WS-PEND-CNT)
                         MOVE PEND-REC      TO IP-ROW(WS-PEND-CNT)
                     ELSE
-                        IF PEND-REC NOT = SPACES MOVE 1 TO WS-CUT END-IF
+                        IF PEND-REC NOT = SPACES MOVE 1 TO WS-CUT WS-PEND-CUT END-IF
                     END-IF
             END-READ
         END-PERFORM
@@ -857,7 +858,7 @@ RENDER-APPROVAL.
     END-PERFORM
     IF WS-OPEN-CNT = 0
         MOVE "    (NO ITEMS AWAITING APPROVAL)" TO WS-LINE(4)
-        IF WS-CUT = 1
+        IF WS-PEND-CUT = 1
             MOVE "    (NONE IN THE FIRST 128 ROWS. RUN: ledgerbol pending)" TO WS-LINE(4)
         END-IF
         EXIT PARAGRAPH
@@ -904,7 +905,7 @@ RENDER-APPROVAL.
     END-IF
     MOVE "    DIGEST TO PUT IN THE APR MEMO:" TO WS-LINE(16)
     STRING "    " WS-ITEM-HEX DELIMITED BY SIZE INTO WS-LINE(17)
-    IF WS-CUT = 1
+    IF WS-PEND-CUT = 1
         MOVE "    MORE THAN 128 ROWS EXIST. FOR ALL OF THEM RUN: ledgerbol pending" TO WS-LINE(19)
     END-IF
     .

@@ -33,12 +33,15 @@ The first line is the answer, the generation it is based on, and the reason code
 | `SKIPPED` | The file number was not above the last processed one, and this file was never processed |
 | `NOT-SEEN` | No trace of it in any generation up to the current one. A file still in the inbox is not seen yet |
 | `UNKNOWN` | The evidence does not allow an answer. Exit `1` |
+| `WITHHELD` | The current generation is not `VERIFIED-MANIFEST`. Exit `1` |
 
 - The file number is part of the question, because the same reference can be used in two files.
-- The current generation must be `VERIFIED-MANIFEST`. Otherwise there is no answer, only `WITHHELD` and exit `1`. Each older file that is used must match its own manifest, or the answer is `UNKNOWN`. A generation whose manifest was replaced too is found only by `ledgerbol-verify`.
-- `UNKNOWN` is also the answer for a file processed before v5.2.0, and for an operator action without a journal or reject row, such as `FRZ` or `REJ`.
+- The agent and the reference must be spelled exactly as in the ledger. An agent without an account gives `UNKNOWN`, so a typing error is not taken for a missing payment.
+- It reads every generation from the newest back until it finds the payment. Going back 200 generations took about 4.5 seconds on the development machine. Each file it uses must match the manifest of its generation, or the answer is `UNKNOWN`. A generation whose manifest was replaced too is found only by `ledgerbol-verify`.
+- Generations from before v5.2.0 do not say which file an item came from. If the agent used the reference there, the answer is `UNKNOWN`.
+- An operator action without a journal or reject row, such as `FRZ` or `REJ`, is `UNKNOWN` too.
 - A file refused because of its header (`E001`, `E002`) leaves no usable number. It is `NOT-SEEN`, and nothing in it posted.
-- If one file uses a reference more than once and one of them posted, the answer is `POSTED` with a note.
+- A reference or a file number can occur more than once, for example after a key rotation, which starts again at 1. `POSTED` then wins over `HELD`, and both over `REFUSED`.
 - `ledgerbol.lookup.v1` has the fields `answer`, `generation`, `checkedUpTo`, `reasonCode` and `note`.
 
 ## Recovery (`bin/ledgerbol-recover`)

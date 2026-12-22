@@ -1966,7 +1966,8 @@ IN
         expect "REFUSED g0001 E014" RESEARCHER 1 TOO-BIG
         expect "NOT-SEEN g0001" RESEARCHER 1 PAY-9
         expect "NOT-SEEN g0001" RESEARCHER 2 PAY-1
-        expect "NOT-SEEN g0001" NOBODY 1 PAY-1
+        expect "UNKNOWN g0001" NOBODY 1 PAY-1
+        expect "UNKNOWN g0001" researcher 1 PAY-1
         echo "PASS: lookup before the drop, before the close and after it"
 
         # What the approver sees is the held row, and the digest matches sha256sum
@@ -2097,6 +2098,7 @@ IN
 
         # A period close carries the evidence forward
         "$ROOT_DIR/bin/ledgerbol-close" 20261209 >/dev/null
+        [ "$(tail -n 1 master/replay.g0010)" = "FILES-ACCEPTED|000" ] || { echo "FAIL: a period close claims to have accepted files"; exit 1; }
         expect "POSTED g0009" CODER 2 PAY-7
         expect "POSTED g0001" RESEARCHER 1 PAY-1
         "$L" lookup --agent CODER --seq 2 --ref PAY-7 --json | python3 -c '
@@ -2112,14 +2114,47 @@ assert (d["answer"], d["generation"], d["checkedUpTo"], d["reasonCode"]) == ("PO
             [ "$i" -eq 2 ] || { echo "FAIL: 'ledgerbol $a' returned $i, expected 2"; exit 1; }
         done
 
+        # A key rotation starts file numbers again. What was sent before must stay visible.
+        send RESEARCHER 7 20261210 20000001 <<'IN'
+D|ROT-1|XFR|20000001|20000002| |4.00|0|NONE|SAME CLOSE AS THE ROTATION
+D|TWICE|XFR|20000001|20000002| |450.00|0|NONE|REFUSED
+D|TWICE|XFR|20000001|20000002| |340.00|0|NONE|THEN HELD
+IN
+        send OPERATOR 4 20261210 12000000 <<'IN'
+D|OPEN-L|OPN|20000050|20000050| |0.00|0|NONE|helper      LOWERCASE NAME          OPER000000500000030000000200
+D|FUND-L|XFR|51000000|20000050| |50.00|0|NONE|START
+IN
+        night 20261210
+        expect "HELD g0011 H001" RESEARCHER 7 TWICE
+        { "$L" pending | sed -n 's/^  \(D|TWICE|APR.*\)/\1/p'
+          echo "D|ROT-R|ROT|20000001|20000001| |0.00|4|NONE|$(printf '%064d' 7)"
+          echo "D|OPEN-M|OPN|20000040|20000040| |0.00|0|NONE|helper      LOWER ACCOUNT NUMBER    OPER000000500000030000000200"; } | send OPERATOR 5 20261211 12000000
+        rm inbox/RESEARCHER.txn
+        send helper 1 20261211 20000050 <<'IN'
+D|LOW-1|XFR|20000050|20000002| |20.00|0|NONE|FROM A LOWERCASE AGENT
+IN
+        night 20261211
+        for i in 1 2; do
+            expect "POSTED g0011" RESEARCHER 7 ROT-1
+            expect "POSTED g0012" RESEARCHER 7 TWICE
+            expect "POSTED g0001" RESEARCHER 1 PAY-1
+            expect "REFUSED g0001 E014" RESEARCHER 1 TOO-BIG
+            expect "POSTED g0012" helper 1 LOW-1
+            # The file stays in the inbox after a lower account was opened
+            night 20261212
+            [ "$(grep -l LOW-1 master/journal.g* | wc -l)" -eq 1 ] || { echo "FAIL: opening a lower account posted a file twice"; exit 1; }
+        done
+        ! grep -q ' SEQ=' reports/advice/*.txt 2>/dev/null || { echo "FAIL: cut file number in an advice file"; exit 1; }
+        echo "PASS: rotation, a reference used twice, lowercase names and a new lower account"
+
         # Damaged evidence: never an answer about a payment
         cp -r . ../b; cd ../b
         echo "x" >> master/journal.g0001
         expect "UNKNOWN g0001" RESEARCHER 1 PAY-1
         expect "POSTED g0009" CODER 2 PAY-7
         echo "x" >> master/rejects.g0004
-        expect "UNKNOWN g0010" RESEARCHER 9 PAY-9
-        echo "x" >> master/pending.g0010
+        expect "UNKNOWN g0004" RESEARCHER 9 PAY-9
+        echo "x" >> master/pending.g0014
         for a in "pending" "lookup --agent RESEARCHER --seq 9 --ref PAY-9" "lookup --agent CODER --seq 2 --ref PAY-7"; do
             i=0
             # shellcheck disable=SC2086
@@ -2127,6 +2162,7 @@ assert (d["answer"], d["generation"], d["checkedUpTo"], d["reasonCode"]) == ("PO
             [ "$i" -eq 1 ] && grep -q '^WITHHELD' out.txt && ! grep -q 'NOT-SEEN\|POSTED\|Digest' out.txt \
                 || { echo "FAIL: 'ledgerbol $a' on a changed snapshot returned $i"; cat out.txt; exit 1; }
         done
+        { "$L" lookup --agent CODER --seq 2 --ref PAY-7 --json 2>/dev/null || true; } | python3 -c 'import json, sys; assert json.load(sys.stdin)["answer"] == "WITHHELD"'
         echo "PASS: changed files give UNKNOWN or nothing, never NOT-SEEN"
     )
     (

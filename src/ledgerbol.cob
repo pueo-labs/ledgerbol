@@ -322,7 +322,7 @@ TAKE-LOOKUP-VALUE.
     ELSE
         IF WS-ARG-VAL(13:) = SPACES
             IF WS-EXPECT = "A"
-                MOVE WS-ARG-UP TO WS-LU-AGENT
+                MOVE WS-ARG-VAL TO WS-LU-AGENT
             ELSE
                 MOVE WS-ARG-VAL TO WS-LU-REF
             END-IF
@@ -527,6 +527,11 @@ REQUIRE-EVIDENCE.
     .
 
 EMIT-LOOKUP.
+    IF WS-JSON-MODE = 1 AND FUNCTION TRIM(WS-EVID-STATE) NOT = "VERIFIED-MANIFEST"
+        DISPLAY '{"schema":"ledgerbol.lookup.v1","syntheticOnly":true,"answer":"WITHHELD","generation":"g'
+                WS-GEN-STR '","checkedUpTo":null,"reasonCode":"","note":"'
+                FUNCTION TRIM(WS-EVID-STATE) ": " FUNCTION TRIM(WS-EVID-REASON) '"}'
+    END-IF
     PERFORM REQUIRE-EVIDENCE
     MOVE WS-GEN-STR TO WS-LU-TIP
     CALL "ITEM-LOOKUP" USING WS-WORKSPACE WS-LU-TIP WS-LU-AGENT WS-LU-SEQ WS-LU-REF
@@ -597,7 +602,11 @@ SHOW-ONE-PENDING.
     MOVE 0 TO WS-UNSAFE WS-BARS
     MOVE PEND-ID TO WS-SAFE-TEXT
     PERFORM MAKE-SAFE
-    DISPLAY "  Reference : " FUNCTION TRIM(WS-SAFE-TEXT)
+    DISPLAY "  Reference : " FUNCTION TRIM(WS-SAFE-TEXT TRAILING)
+    IF PEND-ID(1:1) = SPACE
+        DISPLAY "  WARNING   : the reference starts with a space"
+        MOVE 1 TO WS-BARS
+    END-IF
     DISPLAY "  Agent     : " PEND-AGENT-ID
     DISPLAY "  Pay from  : " PEND-DR-ACCT "   to: " PEND-CR-ACCT
     DISPLAY "  Amount    : " FUNCTION TRIM(WS-MNY-ED)
@@ -613,7 +622,7 @@ SHOW-ONE-PENDING.
         DISPLAY "  WARNING   : over the credit limit, would be refused with E016 today"
     END-IF
     DISPLAY "  Digest    : " WS-PEND-HEX
-    *> A bar in the reference would split the line
+    *> A bar or a leading space in the reference would be lost in the line
     INSPECT PEND-ID TALLYING WS-BARS FOR ALL "|"
     IF WS-UNSAFE = 0 AND WS-BARS = 0
         MOVE PEND-AMOUNT TO WS-MNY-PLAIN

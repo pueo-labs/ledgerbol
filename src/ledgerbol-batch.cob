@@ -283,7 +283,14 @@ COPY "sched-rec.cpy".
        10 WRP-AGENT-ID        PIC X(12).
        10 WRP-SEQ             PIC 9(6).
        10 WRP-HASH            PIC X(64).
-       10 WRP-GEN             PIC X(4).
+*> The files this close accepts. A key rotation does not touch this list.
+01  WS-ACC-CNT                PIC 9(3) COMP-5 VALUE 0.
+01  WS-DISP-ACC               PIC 9(3) VALUE 0.
+01  WS-ACC-TBL.
+    05 WS-ACC-ITEM OCCURS 64 TIMES.
+       10 WAC-AGENT-ID        PIC X(12).
+       10 WAC-SEQ             PIC 9(6).
+       10 WAC-HASH            PIC X(64).
 01  WS-CUR-INB-HASH           PIC X(64) VALUE SPACES.
 01  WS-REPLAY-MATCH           PIC 9 VALUE 0.
 01  WS-MF-H-HOLD              PIC X(64) VALUE SPACES.
@@ -1251,6 +1258,15 @@ BUILD-AGENT-LIST.
                 ADD 1 TO WS-AGENT-CNT
                 MOVE WA-AGENT-ID(WS-I) TO WAGT-ID(WS-AGENT-CNT)
                 MOVE WS-I TO WAGT-PRIM-IDX(WS-AGENT-CNT)
+            END-IF
+            *> The file number is kept on the lowest account. If the operator opened
+            *> a lower one since, it is still on the old one, and starting again at
+            *> 0 would post the last file a second time.
+            IF WS-K > 0
+                IF WA-LAST-SEQ(WS-I) > WA-LAST-SEQ(WAGT-PRIM-IDX(WS-K))
+                    MOVE WA-LAST-SEQ(WS-I) TO WA-LAST-SEQ(WAGT-PRIM-IDX(WS-K))
+                                              WA-NEW-SEQ(WAGT-PRIM-IDX(WS-K))
+                END-IF
             END-IF
         END-IF
     END-PERFORM
@@ -3753,9 +3769,27 @@ COMPUTE-SEALS-AND-COMMIT.
     END-IF
     PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-REPLAY-CNT
         MOVE SPACES TO FD-NEW-REPLAY-REC
-        STRING WRP-AGENT-ID(WS-I) "|" WRP-SEQ(WS-I) "|" WRP-HASH(WS-I) "|" WRP-GEN(WS-I)
+        STRING WRP-AGENT-ID(WS-I) "|" WRP-SEQ(WS-I) "|" WRP-HASH(WS-I)
             DELIMITED BY SIZE INTO FD-NEW-REPLAY-REC
         END-STRING
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-NEW-REPLAY-REC TRAILING)) TO WS-OUT-LEN
+        PERFORM NOTE-RECORD
+        WRITE FD-NEW-REPLAY-REC
+        IF WS-FSTAT NOT = "00"
+            MOVE 1 TO WS-ABORT-FLAG
+        END-IF
+    END-PERFORM
+    *> This line is there even when nothing was accepted, so that a reader can tell
+    *> "none" from a generation that kept no list
+    MOVE WS-ACC-CNT TO WS-DISP-ACC
+    MOVE SPACES TO FD-NEW-REPLAY-REC
+    STRING "FILES-ACCEPTED|" WS-DISP-ACC DELIMITED BY SIZE INTO FD-NEW-REPLAY-REC
+    PERFORM VARYING WS-I FROM 0 BY 1 UNTIL WS-I > WS-ACC-CNT
+        IF WS-I > 0
+            MOVE SPACES TO FD-NEW-REPLAY-REC
+            STRING WAC-AGENT-ID(WS-I) "|" WAC-SEQ(WS-I) "|" WAC-HASH(WS-I)
+                DELIMITED BY SIZE INTO FD-NEW-REPLAY-REC
+        END-IF
         MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-NEW-REPLAY-REC TRAILING)) TO WS-OUT-LEN
         PERFORM NOTE-RECORD
         WRITE FD-NEW-REPLAY-REC
@@ -3932,7 +3966,7 @@ WRITE-AGENT-ADVICE-FILES.
                         MOVE SPACES TO FD-ADV-REC
                         STRING "NOTICE [" WRJ-CODE(WS-J) "] REF="
                                FUNCTION TRIM(WRJ-TXN-REF(WS-J)) " "
-                               FUNCTION TRIM(WRJ-DETAIL(WS-J))
+                               FUNCTION TRIM(WRJ-DETAIL(WS-J)(1:104))
                             DELIMITED BY SIZE INTO FD-ADV-REC
                         END-STRING
                         WRITE FD-ADV-REC
@@ -4716,13 +4750,14 @@ LOAD-REPLAY-TABLE.
                 NOT AT END
                     PERFORM COUNT-CONFIG-LINE
                     IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    *> What follows is the list of the old generation itself
+                    IF FD-OLD-REPLAY-REC(1:15) = "FILES-ACCEPTED|" EXIT PERFORM END-IF
                     IF FD-OLD-REPLAY-REC NOT = SPACES AND WS-REPLAY-CNT < 256
                         ADD 1 TO WS-REPLAY-CNT
                         MOVE FD-OLD-REPLAY-REC(1:12)  TO WRP-AGENT-ID(WS-REPLAY-CNT)
                         MOVE FUNCTION NUMVAL(FD-OLD-REPLAY-REC(14:6))
                             TO WRP-SEQ(WS-REPLAY-CNT)
                         MOVE FD-OLD-REPLAY-REC(21:64) TO WRP-HASH(WS-REPLAY-CNT)
-                        MOVE FD-OLD-REPLAY-REC(86:4) TO WRP-GEN(WS-REPLAY-CNT)
                     END-IF
             END-READ
         END-PERFORM
@@ -4776,13 +4811,18 @@ RECORD-REPLAY-ENTRY.
     MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-INBOX-PATH)) TO WS-SHA-LEN
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-CUR-INB-HASH WS-SHA-ERR
 
+    *> At most 64 agents with one file each
+    ADD 1 TO WS-ACC-CNT
+    MOVE WS-CUR-AGENT    TO WAC-AGENT-ID(WS-ACC-CNT)
+    MOVE WS-FILE-SEQ     TO WAC-SEQ(WS-ACC-CNT)
+    MOVE WS-CUR-INB-HASH TO WAC-HASH(WS-ACC-CNT)
+
     *> Update existing (agent, seq) entry or append new one (bounded FIFO at 256)
     MOVE 0 TO WS-REPLAY-MATCH
     PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-REPLAY-CNT
         IF FUNCTION TRIM(WRP-AGENT-ID(WS-J)) = FUNCTION TRIM(WS-CUR-AGENT)
             AND WRP-SEQ(WS-J) = WS-FILE-SEQ
             MOVE WS-CUR-INB-HASH TO WRP-HASH(WS-J)
-            MOVE WS-NEXT-GEN-STR TO WRP-GEN(WS-J)
             MOVE 1 TO WS-REPLAY-MATCH
             EXIT PERFORM
         END-IF
@@ -4798,7 +4838,6 @@ RECORD-REPLAY-ENTRY.
         MOVE WS-CUR-AGENT    TO WRP-AGENT-ID(WS-REPLAY-CNT)
         MOVE WS-FILE-SEQ     TO WRP-SEQ(WS-REPLAY-CNT)
         MOVE WS-CUR-INB-HASH TO WRP-HASH(WS-REPLAY-CNT)
-        MOVE WS-NEXT-GEN-STR TO WRP-GEN(WS-REPLAY-CNT)
     END-IF
     .
 
