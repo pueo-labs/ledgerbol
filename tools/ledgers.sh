@@ -193,10 +193,10 @@ l = case("opening-unbalanced", "FAIL", "2", "Genesis trial balance nonzero"); l.
 def order(l, g):
     r = l.accounts(g); r[1], r[2] = r[2], r[1]; l.put("master.g%04d" % g, b"".join(r)); l.reseal(max(g, 1))
 order(case("opening-not-in-order", "FAIL", "2", "[g0000]: Master record that is damaged or not in order"), 0)
-def sign(l, g, zero):
+def sign(l, g, zero, half=0xa):
     r = l.accounts(g)
     for i, x in enumerate(r):
-        if (l.cents(x) == 0) == zero: r[i] = x[:57] + (b"\x0d" if zero else bytes([x[57] & 0xf0 | 0xa])) + x[58:]; break
+        if (l.cents(x) == 0) == zero: r[i] = x[:57] + (b"\x0d" if zero else bytes([x[57] & 0xf0 | half])) + x[58:]; break
     l.put("master.g%04d" % g, b"".join(r)); l.reseal(max(g, 1))
 # Rule 3
 for f in ("master", "journal", "summary"):
@@ -220,6 +220,7 @@ r = l.get("journal.g0002").split(b"\n"); r[1], r[2] = r[2], r[1]; l.put("journal
 l = case("journal-cut-last-line", "FAIL", "4", "master/journal.g0002 is not lines"); l.put("journal.g0002", l.get("journal.g0002")[:-1]); l.reseal(2)
 # Rule 5
 order(case("master-not-in-order", "FAIL", "5", "[g0004]: Master record that is damaged or not in order"), 4)
+sign(case("balance-unsigned", "FAIL", "5", "[g0004]: Master record that is damaged or not in order"), 4, False, 0xf)
 sign(case("balance-bad-sign", "FAIL", "5", "[g0004]: Master record that is damaged or not in order"), 4, False)
 l = case("master-extra-bytes", "FAIL", "5", "[g0004]: Master is not whole records"); l.put("master.g0004", l.get("master.g0004") + b"0" * 60); l.reseal(4)
 l = case("escrow-account-twice", "FAIL", "5", "[g0004]: Master record that is damaged or not in order")

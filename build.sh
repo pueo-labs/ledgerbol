@@ -2416,6 +2416,7 @@ standing~1s/51000000/29000000/
 fees~1s/^\(XFR\).\{15\}/\1           0.05/
 fees~1s/40000000/40000009/
 standing~1s/DAILY /WEEKLY/
+standing~1s/STIPEND/A\tB/
 standing~1s/51000000/5100000X/
 standing~1s/$/ AND SO ON AND SO ON AND SO ON AND SO ON AND SO ON AND SO ON AND SO ON AND SO ON/
 IN
@@ -2456,9 +2457,10 @@ IN
     (
         # New accounts: limits that are not digits, and the 65th agent
         bank o
-        { for i in $(seq -w 1 55); do printf 'D|OPN-%s|OPN|200001%s|0| |0|0|NONE|%-12s%-24s%-4s%8s%8s%8s\n' "$i" "$i" "AGENT-$i" NEW OPER 00001000 "" ""; done; } | raw OPERATOR 1 20261202 12000000
+        { for i in $(seq -w 1 55); do printf 'D|OPN-%s|OPN|200001%s|0| |0|0|NONE|%-12s%-24s%-4s%8s%8s%8s\n' "$i" "$i" "AGENT-$i" NEW OPER 00001000 "" ""; done
+          printf 'D|SPACE|OPN|20000301|0| |0|0|NONE|MY BOT      NEW\nD|SLASH|OPN|20000302|0| |0|0|NONE|A/B         NEW\n'; } | raw OPERATOR 1 20261202 12000000
         night 20261202
-        code g0001 OPERATOR OPN-55 ''
+        code g0001 OPERATOR OPN-55 ''; code g0001 OPERATOR SPACE E008; code g0001 OPERATOR SLASH E008
         { printf 'D|A|OPN|20000201|0| |0|0|NONE|%-12s%-24s%-4s%8s%8s%8s\n' AGENT-56 NEW OPER "" "" 1,000.00
           printf 'D|B|OPN|20000202|0| |0|0|NONE|%-12s%-24s%-4s%8s%8s%8s\n' AGENT-56 NEW OPER 00001000 "" ""
           printf 'D|C|OPN|20000203|0| |0|0|NONE|%-12s%-24s%-4s\n' AGENT-57 NEW OPER
@@ -3966,28 +3968,41 @@ run_benchmarks() {
     done
 }
 
+# Usage: beside <name> <functions...> ; runs them in the background. join_all prints the
+# logs in the same order and stops at the first group that failed. Only functions that
+# work in a directory of their own may run beside others.
+BESIDE=()
+beside() {
+    local name="$1" log
+    shift
+    log="$(mktemp /tmp/ledgerbol-beside.XXXXXX)"
+    ( for f in "$@"; do "$f"; done ) > "$log" 2>&1 &
+    BESIDE+=("$! $log $name")
+}
+join_all() {
+    local pid log name
+    for pid in "${BESIDE[@]}"; do
+        read -r pid log name <<< "$pid"
+        echo "=== $name (ran in the background) ==="
+        wait "$pid" || { cat "$log"; echo "FAIL: $name"; exit 1; }
+        cat "$log"
+        rm -f "$log"
+    done
+}
+
 run_tests() {
     test_audit_planted
     run_phosphor_test
-    # Key generation and vectors take long and share no files with the rest, so they run beside it
-    local lms_log lms_pid
-    lms_log="$(mktemp /tmp/ledgerbol-lmslog.XXXXXX)"
-    { run_lms_tests; run_lms_vectors; } > "$lms_log" 2>&1 &
-    lms_pid=$!
-    local wit_log wit_pid
-    wit_log="$(mktemp /tmp/ledgerbol-witlog.XXXXXX)"
-    run_witness_tests > "$wit_log" 2>&1 &
-    wit_pid=$!
+    beside "Standard LMS" run_lms_tests run_lms_vectors
+    beside "Witnesses" run_witness_tests
+    beside "Ledgers and tools" run_ledger_corpus run_cli_hardening_tests run_evidence_review_tests run_file_block_tests
+    beside "Batch rules" run_reference_tests run_batch_hardening_tests run_approval_tests
     for bin_test in bin/test-math bin/test-rounding-drift bin/test-sha256 bin/test-sha512 bin/test-sha3-512 bin/test-negzero bin/test-merkle bin/test-conformance bin/test-pq; do
         if [ -x "$bin_test" ]; then
             echo "=== Running ${bin_test} ==="
             "./${bin_test}"
         fi
     done
-    run_file_block_tests
-    run_ledger_corpus
-    run_evidence_review_tests
-    run_cli_hardening_tests
     run_batch_tests
     run_security_tests
     run_v2_tests
@@ -3998,9 +4013,6 @@ run_tests() {
     run_wave21_tests
     run_evidence_hardening_tests
     run_recovery_tests
-    run_approval_tests
-    run_reference_tests
-    run_batch_hardening_tests
     run_hostile_inbox_tests
     run_model_tests
     run_window_smoke
@@ -4011,13 +4023,7 @@ run_tests() {
     run_v3_pq_htlc_tests
     run_sim_7day
     run_sim_30day
-    echo "=== Standard LMS (ran in the background) ==="
-    wait "$lms_pid" || { cat "$lms_log"; echo "FAIL: standard LMS"; exit 1; }
-    cat "$lms_log"
-    echo "=== Witnesses (ran in the background) ==="
-    wait "$wit_pid" || { cat "$wit_log"; echo "FAIL: witnesses"; exit 1; }
-    cat "$wit_log"
-    rm -f "$lms_log" "$wit_log"
+    join_all
 }
 
 # A misspelled command must not look like tests that passed

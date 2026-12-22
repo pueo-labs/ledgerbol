@@ -95,7 +95,7 @@ All inputs to `SHA-256` use explicit ASCII domain prefixes:
 | `SIG-END` | End of this signature. A quorum file has several signatures |
 
 - **Verification:** the algorithm name must be one of the known ones, the public key must have the registered value and the types of the registered height, the signature must have the exact length, its leaf number must be `HDR-BATCH-SEQ - 1` for an agent, and it must verify as in RFC 8554 section 5.4. Otherwise the file gets `E040`. In a quorum such a signature does not count.
-- **Private key:** derived from the seed file, with the height in the hashed text. One-time elements as in RFC 8554 Appendix A. The randomizer uses the same formula with index `0xFFFD`.
+- **Private key:** derived from the seed file, with the height in the hashed text. One-time elements as in RFC 8554 Appendix A. The randomizer uses the same formula with index `0xFFFD`. A seed file is one line. A key generator MUST refuse a seed of fewer than 32 or more than 256 characters, with control characters, or followed by other text. A signer MUST refuse a blank first line. Each empty line at the end of the state file counts as one used leaf.
 - **Leaf state:** a signer adds a line with the next leaf number to the state file, syncs it, and reads the file back. It releases the signature only if its line is there, has the highest number, and is the only one with that number. Lines are never removed. This holds for two signers on one file, also through a link.
 - **Limit of the sync:** GnuCOBOL does not report an error of the sync itself. If the disk fails at that moment and power is lost afterwards, the line can be missing although a signature was released. Replace a key (`ROT`) after a disk error on the machine that signs.
 
@@ -127,6 +127,7 @@ An escrow hold (`HLD`) may optionally carry a 64-hex `HOLD-HASHLOCK` (`SHA256(pr
 - **Early-cancel protection:** While an HTLC hold is open and unexpired, the payer cannot unilaterally release (`REL`) it; only the payee or `OPERATOR` may release it early, preserving cross-bank swap atomicity until `HOLD-EXPIRY-DATE`.
 - **Timeout refund:** If no valid preimage is presented by `HOLD-EXPIRY-DATE`, the batch automatically unwinds the hold back to `HOLD-PAYER-ACCT` on-ledger.
 - **Cross-bank atomic swaps:** Two independent air-gapped ledgerbol instances (Bank A and Bank B) can settle an atomic swap using the same `H = SHA256(S)` with staggered expiry windows (`T_A > T_B`). When Agent B claims on Bank B by revealing `S` in Bank B's journal, Agent A reads `S` and claims on Bank A before `T_A`. Zero network connection between banks is required.
+- **Swap receipt:** a swap is `FINAL` or `REFUNDED` only if the newest generation of both ledgers is verified against its manifest, the ledgers have different chain seals at the newest generation that both have, and each has exactly one hold and one hashlock of 64 lowercase hexadecimal digits with the swap ID, the hashlocks being equal.
 
 ## 6. M-of-N Post-Quantum Quorum Governance
 
@@ -180,7 +181,7 @@ A verifier reads only the files in `master/` and answers `PASS` or `FAIL`. It MU
 
 - **Digests** are SHA-256 over the raw bytes of a file, written as 64 lowercase hexadecimal digits.
 - **`g`** is the number of a generation. In file names, lines and hashed text it always has 4 digits.
-- **`master.gNNNN`** has records of 115 bytes without separators. A file size that is not a multiple of 115, or zero, breaks rule 2 or 5. `S9(13)V99 COMP-3` is 8 bytes: 15 decimal digits in 15 half bytes, most significant first, then a sign half byte. `C` and `F` are positive, `D` is negative, anything else is a failure. The value counts cents. Zero with the sign `D` is a failure.
+- **`master.gNNNN`** has records of 115 bytes without separators. A file size that is not a multiple of 115, or zero, breaks rule 2 or 5. `S9(13)V99 COMP-3` is 8 bytes: 15 decimal digits in 15 half bytes, most significant first, then a sign half byte. `C` is positive, `D` is negative, anything else is a failure. The value counts cents. Zero with the sign `D` is a failure.
 - **All other files** are lines that end with one line feed, the last line too. Spaces at the end of a line are not written, so a short line stands for one filled with spaces. A verifier accepts such spaces if they are there. Column numbers begin at 1. `journal` and `holds` have no carriage return, no zero byte and no line of spaces only, and an empty file is allowed.
 - **Files that only have a digest.** The rules look into `pending` only for the count of rule 9. `rejects`, `htlc`, `pq-keys`, `replay` and all other uses of `pending` are covered by the digest in the manifest alone.
 - **Signed amounts in text** are 16 characters: `+` or `-` and 15 digits of cents. Zero has `+` in every hashed text and in `merkle.g`. A close writes no other zero either, but a verifier takes `-` before fifteen zeros as zero in a journal row and in the summary.

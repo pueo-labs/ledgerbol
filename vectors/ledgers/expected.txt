@@ -26,6 +26,7 @@ journal-row-other-date      |FAIL|4 |Journal row that is damaged or from another
 journal-not-in-order        |FAIL|4 |[g0002]: Journal rows not in order
 journal-cut-last-line       |FAIL|4 |master/journal.g0002 is not lines
 master-not-in-order         |FAIL|5 |[g0004]: Master record that is damaged or not in order
+balance-unsigned            |FAIL|5 |[g0004]: Master record that is damaged or not in order
 balance-bad-sign            |FAIL|5 |[g0004]: Master record that is damaged or not in order
 master-extra-bytes          |FAIL|5 |[g0004]: Master is not whole records
 escrow-account-twice        |FAIL|5 |[g0004]: Master record that is damaged or not in order
