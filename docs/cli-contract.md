@@ -17,7 +17,33 @@ All ledgerbol CLI programs are 100% pure ISO COBOL, parse arguments via `ARGUMEN
 - `bin/ledgerbol status [--workspace <dir>] [--json]`: read-only close cockpit summary (`evidenceState`, `trialBalance`, counts, `chainSeal`, `merkleSumRoot`, `manifestSeal`).
 - `bin/ledgerbol receipt [--workspace <dir>] [--out <file>] [--json]`: writes a reproducible shift handoff receipt (exact decimal strings, schema `ledgerbol.receipt.v1`).
 - `bin/ledgerbol explain <code>`: plain-English explanation and next operator action for every reason code the close can write (`E001`-`E047`, `H001`).
+- `bin/ledgerbol pending [--workspace <dir>]`: every item awaiting approval with all its fields, the payer's balance now and after, the digest, and a line for `ledgerbol-inbox BUILD` that approves exactly that item.
+- `bin/ledgerbol lookup --agent <id> --seq <file-number> --ref <ref> [--workspace <dir>] [--json]`: what became of one payment. See below.
 - `--json` mode emits exactly one valid JSON value on `stdout` with zero banners or color escape codes.
+
+## What became of a payment (`ledgerbol lookup`)
+
+The first line is the answer, the generation it is based on, and the reason code if there is one:
+
+| Answer | Meaning |
+|---|---|
+| `POSTED` | In the journal of that generation |
+| `HELD` | Waiting for a person |
+| `REFUSED` | Not posted: the item or its whole file was refused, or a held item was denied or expired. The note says which |
+| `SKIPPED` | The file number was not above the last processed one, and this file was never processed |
+| `NOT-SEEN` | No trace of it in any generation up to the current one. A file still in the inbox is not seen yet |
+| `UNKNOWN` | The evidence does not allow an answer. Exit `1` |
+| `WITHHELD` | The current generation is not `VERIFIED-MANIFEST`. Exit `1` |
+
+- The file number is part of the question, because the same reference can be used in two files.
+- The agent and the reference must be spelled exactly as in the ledger. An agent without an account gives `UNKNOWN`, so a typing error is not taken for a missing payment.
+- It reads every generation from the newest back until it finds the payment. Going back 200 generations took about 4.5 seconds on the development machine. Each file it uses must match the manifest of its generation, or the answer is `UNKNOWN`. A generation whose manifest was replaced too is found only by `ledgerbol-verify`.
+- Generations from before v5.2.0 do not say which file an item came from. If the agent used the reference there, the answer is `UNKNOWN`.
+- An operator action without a journal or reject row, such as `FRZ` or `REJ`, is `UNKNOWN` too.
+- The question is about payments. An agent's own key rotation (`ROT`) is not one and leaves no row, so `NOT-SEEN` or `REFUSED` does not say whether it took effect. Its root is in `schedules/pq-keys.dat` when it did.
+- A file refused because of its header (`E001`, `E002`) leaves no usable number. It is `NOT-SEEN`, and nothing in it posted.
+- A reference or a file number can occur more than once, for example after a key rotation, which starts again at 1. The newest `POSTED` or `HELD` then wins, `POSTED` first within one file, and both win over `REFUSED`. The note says when a newer file with this number was refused or its payment did not post, so read it before you rely on the answer.
+- `ledgerbol.lookup.v1` has the fields `answer`, `generation`, `checkedUpTo`, `reasonCode` and `note`.
 
 ## Recovery (`bin/ledgerbol-recover`)
 - `bin/ledgerbol-recover`: reports what an interrupted close left behind and changes nothing. Exit `0` when there is nothing to do, `3` when recovery is needed.
@@ -48,6 +74,7 @@ A genuine zero is shown as `0`. A value that could not be read is `null` in JSON
 
 ## Close-and-Reconcile 3270 Workbench (`bin/ledgerbol-inquiry`)
 - **Close Cockpit (`M`) & Exception Cockpit (`X`):** displays generation, business date, evidence state, explicit `SYNTHETIC-ONLY READ-ONLY SNAPSHOT` indicator, and plain-English explanations before raw reject codes.
+- **Review for approval (`V`):** one held item per page with every field its digest covers, the payer's balance now and after, and the digest. Nothing is shown unless the snapshot is `VERIFIED-MANIFEST`. The cockpit only reads: approving is done with a line in the operator file.
 - **Plain Shift Receipt (`Y`):** exports zero-ANSI plain text to `reports/shift-receipt.gNNNN.txt`.
 - **Three Palettes (`C` / `F2`):** cycles Phosphor Green (`G`), Amber (`A`), and Monochrome High-Contrast (`B`) with zero color-only meaning.
 
@@ -60,6 +87,8 @@ A genuine zero is shown as `0`. A value that could not be read is `null` in JSON
 ./bin/ledgerbol status --workspace ./bank --json                    # read-only close cockpit summary in strict JSON
 ./bin/ledgerbol receipt --workspace ./bank --out receipt.json --json
 ./bin/ledgerbol explain E044                                        # plain-English reason code lookup
+./bin/ledgerbol pending --workspace ./bank                          # items awaiting approval, with digests
+./bin/ledgerbol lookup --agent CODER --seq 4 --ref PAY-17           # what became of one payment
 ./bin/ledgerbol-init 20261201                                       # initialize genesis master.g0000 and schedules
 ./bin/ledgerbol-pq KEYGEN-SAFE seed.txt key.state 02 agent.pub      # durable file-backed PQ keygen (no argv secrets)
 ./bin/ledgerbol-inbox BUILD a.pipe inbox/RESEARCHER.txn             # package 128-byte inbox with control totals

@@ -14,10 +14,16 @@ ledgerbol is a deterministic, replayable gate between untrusted agent proposals 
 
 | Order | Wave | Exit gate |
 | --- | --- | --- |
-| 28 | Approval binding and outcome lookup ([#20](https://github.com/pueo-labs/ledgerbol/issues/20)) | An approval for changed details is refused; an interrupted agent gets exactly one answer per item |
 | 29 | Witnessed checkpoints ([#16](https://github.com/pueo-labs/ledgerbol/issues/16)) | A separate witness program refuses forks and rollbacks across crashes |
 | 30 | Standard LMS with official vectors ([#17](https://github.com/pueo-labs/ledgerbol/issues/17)) | RFC 8554 test cases match byte for byte |
 | 31 | Independent verifier and ledger corpus ([#18](https://github.com/pueo-labs/ledgerbol/issues/18)) | A verifier written only from the specification reports the same verdicts |
+| 32 | Reused payment references ([#24](https://github.com/pueo-labs/ledgerbol/issues/24)) | An agent that resends its payments under a new file number is not paid twice |
+
+## Wave 28: approvals bound to the item, and one answer per payment (complete in v5.2.0)
+
+| Wave | Status & verified deliverable |
+| --- | --- |
+| 28. Approval binding and outcome lookup ([#20](https://github.com/pueo-labs/ledgerbol/issues/20)) | **Complete:** an approval carries the SHA-256 of the exact held row, and anything else is refused with `E034`. `ledgerbol pending` and the cockpit (`V`) show every field it covers and the balance after. `ledgerbol lookup` tells an interrupted agent whether a payment posted, was held, refused, skipped or not seen, from verified files only. |
 
 ## Waves 26-27: closes that survive interruption, and the central claim measured (complete in v5.1.0)
 

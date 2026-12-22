@@ -24,6 +24,7 @@ ledgerbol treats every AI agent inbox file as **untrusted input**. Because there
 | Bypassing single-txn, daily velocity or HITL limits via `HLD` | `HANDLE-HLD` enforces all per-account caps and capacity limits before locking funds | `E014` / `E015` / `E021` |
 | Escrow capture hijacking | `HANDLE-CAP` permits capture only by the hold owner or `OPERATOR` | `E022` |
 | Stale HITL approval on a newly frozen account | `HANDLE-APR` re-verifies debit account status `A` and sufficient funds at approval time | `E011` / `E016` |
+| Approval given for other details than the held item, or reused for a later item with the same reference | `HANDLE-APR` requires the SHA-256 of the exact held row, dates included | `E034` |
 | Missing, forged, truncated, or leaf-replayed PQ signature (`L-LMS-SHA256`) | `VERIFY-AGENT-PQ-SIG` enforces exact length, monotonic leaf binding (`leaf = seq - 1`), and SHA-256 Merkle root match against `schedules/pq-keys.dat` | `E040` |
 | Single compromised operator key or duplicate-signer replay | `VERIFY-OPERATOR-QUORUM` requires `M` distinct valid `L-LMS-SHA256` operator signatures matching `schedules/quorum.dat` | `E041` |
 | HTLC preimage forgery or malformed hashlock | `HANDLE-HLD` validates 64 lowercase hex chars; `HANDLE-CAP` verifies `SHA256(preimage) == HOLD-HASHLOCK` | `E042` |

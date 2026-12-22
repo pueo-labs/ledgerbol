@@ -1923,6 +1923,327 @@ run_recovery_tests() {
     rm -rf "$work"
 }
 
+run_approval_tests() {
+    echo "=== Running approval binding and payment lookup (#20) ==="
+    local work L D old i a acct
+    work="$(mktemp -d /tmp/ledgerbol-approval.XXXXXX)"
+    L="$ROOT_DIR/bin/ledgerbol"
+    # Usage: send <agent> <file-number> <date> <account> ; detail lines on standard input
+    send() {
+        { echo "H|$1|$2|$3|$4"; cat; } > drop.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD drop.pipe "inbox/$1.txn" >/dev/null
+    }
+    night() { "$ROOT_DIR/bin/ledgerbol-batch" "$1" > night.log 2>&1 || { echo "FAIL: close $1"; tail -5 night.log; exit 1; }; }
+    # Usage: expect <answer gNNNN code> <agent> <file-number> <ref>
+    expect() {
+        local got
+        got="$("$L" lookup --agent "$2" --seq "$3" --ref "$4" | head -1 | sed 's/ *$//')" || true
+        [ "$got" = "$1" ] || { echo "FAIL: lookup $2 $3 $4 gave '$got', expected '$1'"; exit 1; }
+    }
+    digest_of() { grep "^$1 " "$2" | tr -d '\n' | sha256sum | cut -d' ' -f1; }
+    (
+        mkdir -p "$work/a/inbox" "$work/a/master" "$work/a/schedules" "$work/a/reports/advice"; cd "$work/a"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        # Genesis has no manifest, so it is no evidence that something is missing
+        expect "" RESEARCHER 1 PAY-1 2>/dev/null
+
+        # An agent restarted before the drop, after it, and after the close
+        send RESEARCHER 1 20261202 20000001 <<'IN'
+D|PAY-1|XFR|20000001|20000002| |25.00|0|NONE|SMALL PAYMENT
+D|BIG-1|XFR|20000001|20000002| |350.00|0|NONE|FIRST LARGE PAYMENT
+D|TOO-BIG|XFR|20000001|20000002| |450.00|0|NONE|OVER THE CAP
+D|ESC-1|HLD|20000001|20000002| |10.00|20261220|NONE|HOLD FOR LATER
+IN
+        send CODER 1 20261202 20000002 <<'IN'
+D|BIG-2|XFR|20000002|20000003| |380.00|0|NONE|SECOND LARGE PAYMENT
+D|BIG-3|XFR|20000002|20000003| |370.00|0|NONE|LEFT ALONE
+IN
+        expect "" RESEARCHER 1 PAY-1 2>/dev/null
+        night 20261202
+        expect "POSTED g0001" RESEARCHER 1 PAY-1
+        expect "POSTED g0001" RESEARCHER 1 ESC-1
+        expect "HELD g0001 H001" RESEARCHER 1 BIG-1
+        expect "REFUSED g0001 E014" RESEARCHER 1 TOO-BIG
+        expect "NOT-SEEN g0001" RESEARCHER 1 PAY-9
+        expect "NOT-SEEN g0001" RESEARCHER 2 PAY-1
+        expect "UNKNOWN g0001" NOBODY 1 PAY-1
+        expect "UNKNOWN g0001" researcher 1 PAY-1
+        echo "PASS: lookup before the drop, before the close and after it"
+
+        # What the approver sees is the held row, and the digest matches sha256sum
+        "$L" pending > pending.txt
+        D="$(digest_of BIG-1 master/pending.g0001)"
+        for a in "Reference : BIG-1" "Agent     : RESEARCHER" "Pay from  : 20000001   to: 20000002" "Amount    : 350.00" \
+                 "Sent      : 20261202   expires: 20261205" "Memo      : FIRST LARGE PAYMENT" "Digest    : $D" \
+                 "D|BIG-1|APR|20000001|20000002| |350.00|0|NONE|$D"; do
+            grep -qF "$a" pending.txt || { echo "FAIL: ledgerbol pending does not show: $a"; cat pending.txt; exit 1; }
+        done
+        python3 - "$ROOT_DIR/bin/ledgerbol-inquiry" "$D" pending.txt <<'PYEOF'
+import os, pty, re, select, subprocess, sys, time
+import struct, fcntl, termios
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+proc = subprocess.Popen([sys.argv[1]], stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+                        env=dict(os.environ, TERM="xterm-256color", LINES="24", COLUMNS="80"))
+os.close(slave)
+def read_until(want, limit=10):
+    out, end = b"", time.time() + limit
+    while time.time() < end and want not in out:
+        if select.select([master], [], [], 0.05)[0]:
+            try:
+                out += os.read(master, 8192)
+            except OSError:
+                break
+    return out
+read_until(b"EVIDENCE")
+os.write(master, b"V\r")
+screen = read_until(sys.argv[2].encode()).decode("latin-1")
+os.write(master, b"Q\r")
+proc.wait(timeout=5)
+after = re.search(r"Payer has : (\S+)\s+after this: (\S+)", open(sys.argv[3]).read())
+for want in ("BIG-1", "RESEARCHER", "20000001", "20000002", "350.00", "20261202", "20261205",
+             "FIRST LARGE PAYMENT", after[1], after[2], sys.argv[2]):
+    if want not in screen:
+        sys.exit(f"FAIL: the approval screen does not show {want}")
+before, left = (float(x.replace(",", "")) for x in after.groups())
+if round(before - left, 2) != 350:
+    sys.exit(f"FAIL: balance goes from {before} to {left}")
+PYEOF
+        echo "PASS: list and screen show every field, the balance after, and the digest sha256sum gives"
+
+        # Approvals for other details: none, another amount, another item, one digit off
+        sed 's/000000000035000/000000000034900/' master/pending.g0001 > changed
+        ! cmp -s changed master/pending.g0001 || { echo "FAIL: the test did not change the amount"; exit 1; }
+        old="$(digest_of BIG-1 changed)"
+        send OPERATOR 1 20261203 12000000 <<IN
+D|BIG-1|APR|20000001|20000002| |350.00|0|NONE|LOOKS FINE TO ME
+D|BIG-1|APR|20000001|20000002| |349.00|0|NONE|$old
+D|BIG-1|APR|20000001|20000002| |350.00|0|NONE|$(digest_of BIG-2 master/pending.g0001)
+D|BIG-1|APR|20000001|20000002| |350.00|0|NONE|${D:0:63}
+D|BIG-1|APR|20000001|20000002| |350.00|0|NONE|${D}0
+IN
+        rm inbox/RESEARCHER.txn inbox/CODER.txn
+        night 20261203
+        [ "$(grep -c 'OPERATOR .*BIG-1 *E034' master/rejects.g0002)" -eq 5 ] || { echo "FAIL: not all five approvals got E034"; cat master/rejects.g0002; exit 1; }
+        ! grep -q BIG-1 master/journal.g0002 || { echo "FAIL: a refused approval posted"; exit 1; }
+        expect "HELD g0002 H001" RESEARCHER 1 BIG-1
+        [ "$(digest_of BIG-1 master/pending.g0002)" = "$D" ] || { echo "FAIL: the digest changed while the item waited"; exit 1; }
+        echo "PASS: an approval without the digest or for other details is refused with E034"
+
+        # The printed line approves it, and the operator denies the other one
+        { "$L" pending | sed -n 's/^  \(D|BIG-1|APR.*\)/\1/p'; echo "D|BIG-2|REJ|20000002|20000003| |380.00|0|NONE|NO"; } | send OPERATOR 2 20261204 12000000
+        # The approval posts BIG-1 in the same close that refuses another BIG-1
+        send RESEARCHER 2 20261204 20000001 <<'IN'
+D|BIG-1|XFR|20000001|20000002| |450.00|0|NONE|SAME REFERENCE, TOO LARGE
+IN
+        night 20261204
+        expect "REFUSED g0003 E014" RESEARCHER 2 BIG-1
+        [ "$(grep -c 'BIG-1' master/journal.g0003)" -eq 2 ] || { echo "FAIL: the printed line did not approve BIG-1"; cat master/rejects.g0003; exit 1; }
+        expect "POSTED g0003" RESEARCHER 1 BIG-1
+        expect "REFUSED g0003 H001" CODER 1 BIG-2
+        expect "HELD g0003 H001" CODER 1 BIG-3
+        # Not a payment row, so the lookup must not guess
+        expect "UNKNOWN g0003" OPERATOR 2 BIG-2
+
+        # The same approval again, and the same references again
+        "$L" pending | grep -q 'BIG-3' && ! "$L" pending | grep -q 'BIG-1' || { echo "FAIL: pending list after the decisions"; exit 1; }
+        send OPERATOR 3 20261205 12000000 <<IN
+D|BIG-1|APR|20000001|20000002| |350.00|0|NONE|$D
+IN
+        send RESEARCHER 3 20261205 20000001 <<'IN'
+D|BIG-1|XFR|20000001|20000003| |350.00|0|NONE|SAME REFERENCE, OTHER PAYEE
+D|PAY-1|XFR|20000001|20000002| |450.00|0|NONE|SAME REFERENCE, TOO LARGE
+IN
+        night 20261205
+        ! grep -q BIG-1 master/journal.g0004 || { echo "FAIL: an old approval posted a reused reference"; exit 1; }
+        expect "REFUSED g0004 E021" RESEARCHER 3 BIG-1
+        expect "POSTED g0003" RESEARCHER 1 BIG-1
+        expect "REFUSED g0004 E014" RESEARCHER 3 PAY-1
+        expect "POSTED g0001" RESEARCHER 1 PAY-1
+        expect "REFUSED g0004 H001" CODER 1 BIG-3
+        echo "PASS: approved, denied, expired and reused references are told apart"
+
+        # Resent file, unused lower number, other content under a used number, broken file
+        rm inbox/*.txn
+        send RESEARCHER 6 20261206 20000001 <<'IN'
+D|PAY-5|XFR|20000001|20000002| |5.00|0|NONE|SKIPS NUMBERS
+IN
+        expect "NOT-SEEN g0004" RESEARCHER 6 PAY-5
+        night 20261206
+        night 20261206
+        expect "POSTED g0005" RESEARCHER 6 PAY-5
+        send RESEARCHER 4 20261207 20000001 <<'IN'
+D|PAY-4|XFR|20000001|20000002| |5.00|0|NONE|TOO LATE
+IN
+        night 20261207
+        expect "SKIPPED g0007 E003" RESEARCHER 4 PAY-4
+        expect "NOT-SEEN g0007" RESEARCHER 5 PAY-3
+        send RESEARCHER 6 20261207 20000001 <<'IN'
+D|PAY-6|XFR|20000001|20000002| |6.00|0|NONE|OTHER CONTENT
+IN
+        send CODER 2 20261207 20000002 <<'IN'
+D|PAY-7|XFR|20000002|20000003| |7.00|0|NONE|BROKEN TRAILER
+IN
+        sed 's/^T000001/T000002/' inbox/CODER.txn > t && mv t inbox/CODER.txn
+        night 20261207
+        expect "REFUSED g0008 E044" RESEARCHER 6 PAY-6
+        expect "POSTED g0005" RESEARCHER 6 PAY-5
+        expect "REFUSED g0008 E005" CODER 2 PAY-7
+        send CODER 2 20261208 20000002 <<'IN'
+D|PAY-7|XFR|20000002|20000003| |7.00|0|NONE|REPAIRED
+IN
+        night 20261208
+        expect "POSTED g0009" CODER 2 PAY-7
+        echo "PASS: resent, late, conflicting and broken files are told apart"
+
+        # A period close carries the evidence forward
+        "$ROOT_DIR/bin/ledgerbol-close" 20261209 >/dev/null
+        [ "$(tail -n 1 master/replay.g0010)" = "FILES-ACCEPTED|000" ] || { echo "FAIL: a period close claims to have accepted files"; exit 1; }
+        expect "POSTED g0009" CODER 2 PAY-7
+        expect "POSTED g0001" RESEARCHER 1 PAY-1
+        "$L" lookup --agent CODER --seq 2 --ref PAY-7 --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert (d["answer"], d["generation"], d["checkedUpTo"], d["reasonCode"]) == ("POSTED", "g0009", "g0010", ""), d'
+        for a in "lookup" "lookup --agent CODER --seq 2" "lookup --agent CODER --seq 0 --ref X" "lookup --agent CODER --seq 2x --ref X" \
+                 "lookup --agent CODER --seq 1234567 --ref X" "lookup --agent CODER --seq 2 --ref THIRTEEN-LONG" "lookup --agent CODER --seq 2 --ref" \
+                 "pending --json" "status --seq 1"; do
+            i=0
+            # shellcheck disable=SC2086
+            "$L" $a >/dev/null 2>&1 || i=$?
+            [ "$i" -eq 2 ] || { echo "FAIL: 'ledgerbol $a' returned $i, expected 2"; exit 1; }
+        done
+
+        # A key rotation starts file numbers again. What was sent before must stay visible.
+        send RESEARCHER 7 20261210 20000001 <<'IN'
+D|ROT-1|XFR|20000001|20000002| |4.00|0|NONE|SAME CLOSE AS THE ROTATION
+D|TWICE|XFR|20000001|20000002| |450.00|0|NONE|REFUSED
+D|TWICE|XFR|20000001|20000002| |340.00|0|NONE|THEN HELD
+IN
+        send OPERATOR 4 20261210 12000000 <<'IN'
+D|OPEN-L|OPN|20000050|20000050| |0.00|0|NONE|helper      LOWERCASE NAME          OPER000000500000030000000200
+D|FUND-L|XFR|51000000|20000050| |50.00|0|NONE|START
+IN
+        night 20261210
+        expect "HELD g0011 H001" RESEARCHER 7 TWICE
+        { "$L" pending | sed -n 's/^  \(D|TWICE|APR.*\)/\1/p'
+          echo "D|ROT-R|ROT|20000001|20000001| |0.00|4|NONE|$(printf '%064d' 7)"
+          echo "D|OPEN-M|OPN|20000040|20000040| |0.00|0|NONE|helper      LOWER ACCOUNT NUMBER    OPER000000500000030000000200"; } | send OPERATOR 5 20261211 12000000
+        rm inbox/RESEARCHER.txn
+        send helper 1 20261211 20000050 <<'IN'
+D|LOW-1|XFR|20000050|20000002| |20.00|0|NONE|FROM A LOWERCASE AGENT
+IN
+        night 20261211
+        for i in 1 2; do
+            expect "POSTED g0011" RESEARCHER 7 ROT-1
+            expect "POSTED g0012" RESEARCHER 7 TWICE
+            expect "POSTED g0001" RESEARCHER 1 PAY-1
+            expect "REFUSED g0001 E014" RESEARCHER 1 TOO-BIG
+            expect "POSTED g0012" helper 1 LOW-1
+            # The file stays in the inbox after a lower account was opened
+            night 20261212
+            [ "$(grep -l LOW-1 master/journal.g* | wc -l)" -eq 1 ] || { echo "FAIL: opening a lower account posted a file twice"; exit 1; }
+        done
+        ! grep -q ' SEQ=' reports/advice/*.txt 2>/dev/null || { echo "FAIL: cut file number in an advice file"; exit 1; }
+        echo "PASS: rotation, a reference used twice, lowercase names and a new lower account"
+
+        # Damaged evidence: never an answer about a payment
+        cp -r . ../b; cd ../b
+        echo "x" >> master/journal.g0001
+        expect "UNKNOWN g0001" RESEARCHER 1 PAY-1
+        expect "POSTED g0009" CODER 2 PAY-7
+        echo "x" >> master/rejects.g0004
+        expect "UNKNOWN g0004" RESEARCHER 9 PAY-9
+        echo "x" >> master/pending.g0014
+        for a in "pending" "lookup --agent RESEARCHER --seq 9 --ref PAY-9" "lookup --agent CODER --seq 2 --ref PAY-7"; do
+            i=0
+            # shellcheck disable=SC2086
+            "$L" $a > out.txt 2>&1 || i=$?
+            [ "$i" -eq 1 ] && grep -q '^WITHHELD' out.txt && ! grep -q 'NOT-SEEN\|POSTED\|Digest' out.txt \
+                || { echo "FAIL: 'ledgerbol $a' on a changed snapshot returned $i"; cat out.txt; exit 1; }
+        done
+        { "$L" lookup --agent CODER --seq 2 --ref PAY-7 --json 2>/dev/null || true; } | python3 -c 'import json, sys; assert json.load(sys.stdin)["answer"] == "WITHHELD"'
+        echo "PASS: changed files give UNKNOWN or nothing, never NOT-SEEN"
+    )
+    (
+        # The replay register keeps 256 files. The first one must still be found.
+        mkdir -p "$work/c/inbox" "$work/c/master" "$work/c/schedules" "$work/c/reports/advice"; cd "$work/c"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        for i in $(seq 1 38); do
+            while read -r a acct; do
+                echo "D|N$i|XFR|$acct|20000006| |1.00|0|NONE|NIGHT $i" | send "$a" "$i" 20261202 "$acct"
+            done <<'IN'
+RESEARCHER 20000001
+CODER 20000002
+REVIEWER 20000003
+DESIGNER 20000004
+OPS 20000005
+ROGUE-BOT 20000007
+OPERATOR 12000000
+IN
+            night 20261202
+        done
+        ! grep -q '^RESEARCHER  |000001|' master/replay.g0038 || { echo "FAIL: the first file is still in the register"; exit 1; }
+        expect "POSTED g0001" RESEARCHER 1 N1
+        expect "POSTED g0038" RESEARCHER 38 N38
+        echo "PASS: a file older than the replay register is still found"
+    )
+    (
+        # File 1 before a rotation posts. File 1 after it uses the same references.
+        mkdir -p "$work/r/inbox" "$work/r/master" "$work/r/schedules" "$work/r/reports/advice"; cd "$work/r"
+        note() {
+            local got
+            got="$("$L" lookup --agent "$2" --seq "$3" --ref "$4")" || true
+            grep -qF "$1" <<< "$got" || { echo "FAIL: note of $2 $3 $4 lacks '$1': $got"; exit 1; }
+        }
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN test-seed-rotation 01 key.pub >/dev/null
+        send RESEARCHER 1 20261202 20000001 <<'IN'
+D|W|XFR|20000001|20000002| |5.00|0|NONE|FIRST
+D|X|XFR|20000001|20000002| |5.00|0|NONE|FIRST
+D|V|XFR|20000001|20000002| |5.00|0|NONE|FIRST
+IN
+        send OPERATOR 1 20261202 12000000 <<'IN'
+D|FRZ-1|FRZ|20000003|20000003| |0.00|0|NONE|FREEZE
+IN
+        night 20261202
+        send RESEARCHER 2 20261203 20000001 <<IN
+D|ROT-1|ROT|20000001|20000001| |0.00|1|NONE|$(cut -d'|' -f3 key.pub)
+IN
+        night 20261203
+        expect "NOT-SEEN g0002" RESEARCHER 2 ROT-1
+        note "a key rotation leaves no row" RESEARCHER 2 ROT-1
+        note "still to be processed" RESEARCHER 1 NEW-1
+        send RESEARCHER 1 20261204 20000001 <<'IN'
+D|W|XFR|20000001|20000002| |450.00|0|NONE|OVER THE CAP
+D|X|XFR|20000001|20000002| |310.00|0|NONE|DENIED LATER
+D|V|XFR|20000001|20000002| |311.00|0|NONE|EXPIRES
+IN
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN test-seed-rotation 01 0000 RESEARCHER inbox/RESEARCHER.txn inbox/RESEARCHER.sig >/dev/null
+        night 20261204
+        expect "HELD g0003 H001" RESEARCHER 1 X
+        expect "POSTED g0001" RESEARCHER 1 W
+        note "did not post (g0003 E014)" RESEARCHER 1 W
+        send OPERATOR 2 20261205 12000000 <<'IN'
+D|X|REJ|20000001|20000002| |310.00|0|NONE|NO
+IN
+        for i in 20261205 20261206 20261207 20261208; do night "$i"; done
+        for a in "X g0004" "V g0006"; do
+            expect "POSTED g0001" RESEARCHER 1 "${a% *}"
+            note "did not post (${a#* } H001)" RESEARCHER 1 "${a% *}"
+            ! "$L" lookup --agent RESEARCHER --seq 1 --ref "${a% *}" | grep -q "Held first" || { echo "FAIL: ${a% *} is called posted and denied"; exit 1; }
+        done
+        # Before v5.2.0 there was no list of accepted files
+        sed '/^FILES-ACCEPTED/,$d' master/replay.g0001 > t && mv t master/replay.g0001
+        sed "s/^MF-SHA|REPLAY|.*/MF-SHA|REPLAY|$(sha256sum master/replay.g0001 | cut -d' ' -f1)/" master/manifest.g0001 > t && mv t master/manifest.g0001
+        expect "UNKNOWN g0007" OPERATOR 1 FRZ-1
+        note "Generations from before v5.2.0" OPERATOR 1 FRZ-1
+        expect "UNKNOWN g0001" RESEARCHER 1 W
+        echo "PASS: a number and references used again after a rotation"
+    )
+    rm -rf "$work"
+}
+
 run_hostile_inbox_tests() {
     echo "=== Running hostile inbox files: one agent cannot stop the close (#19) ==="
     local work d rc n
@@ -2108,6 +2429,7 @@ run_tests() {
     run_wave21_tests
     run_evidence_hardening_tests
     run_recovery_tests
+    run_approval_tests
     run_hostile_inbox_tests
     run_model_tests
     run_window_smoke
@@ -2165,6 +2487,9 @@ elif [ "${1:-}" = "test-w21" ]; then
     run_wave21_tests
     run_evidence_hardening_tests
     echo "=== WAVE 21 CHECKS PASSED ==="
+elif [ "${1:-}" = "test-w28" ]; then
+    run_approval_tests
+    echo "=== WAVE 28 CHECKS PASSED ==="
 elif [ "${1:-}" = "test-w22" ]; then
     run_wave22_tests
     echo "=== WAVES 22 & 23 CHECKS PASSED ==="
