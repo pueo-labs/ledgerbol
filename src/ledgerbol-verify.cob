@@ -201,6 +201,7 @@ COPY "hold-rec.cpy".
 01  WS-MST-V2-SEEN            PIC 9 VALUE 0.
 01  WS-MERK-SEEN              PIC 9 VALUE 0.
 01  WS-MANIF-SEEN             PIC 9 VALUE 0.
+01  WS-NO-MANIF-GEN           PIC 9(4) VALUE 0.
 01  WS-MST-TGT                PIC 9(4) COMP-5 VALUE 1.
 01  WS-MST-CNT                PIC 9(4) COMP-5 VALUE 0.
 01  WS-MST-LEAVES.
@@ -332,6 +333,8 @@ MAIN-PARA.
                 PERFORM COUNT-FAILURE
             END-IF
         END-IF
+        *> The newest possible one, and the counter has four digits
+        IF WS-GEN = 9999 EXIT PERFORM END-IF
     END-PERFORM
 
     *> The newest generation must also pass the evidence check used by status,
@@ -372,12 +375,27 @@ MAIN-PARA.
         DISPLAY "VERIFY RESULT: FAIL (" WS-FAILS " errors)"
         MOVE 1 TO RETURN-CODE
     ELSE
+        *> Both targets are checked before the first one is written
+        IF WS-CHK-OUT NOT = SPACES AND WS-CHK-OUT = WS-HIST-OUT AND WS-CHK-OUT(1:5) NOT = "/dev/"
+            DISPLAY "VERIFY FAIL: checkpoint and history have the same path, and one would be lost"
+            MOVE 1 TO RETURN-CODE
+            STOP RUN
+        END-IF
+        IF WS-HIST-OUT NOT = SPACES
+            MOVE WS-HIST-OUT TO WS-HIST-PATH
+            PERFORM CHECK-HIST-TARGET
+        END-IF
         IF WS-CHK-OUT NOT = SPACES
             MOVE WS-CHK-OUT TO WS-CHK-PATH
             PERFORM WRITE-EXTERNAL-CHECKPOINT
         END-IF
         IF WS-HIST-OUT NOT = SPACES
             PERFORM WRITE-HISTORY
+        END-IF
+        IF WS-NO-MANIF-GEN > 0
+            DISPLAY "VERIFY NOTE: no manifest in g0001..g" WS-NO-MANIF-GEN
+                    ". Holds, approvals and rejects of these nights are not proved. "
+                    "Ledgers from before v4.0.0 have none, but a removed one looks the same"
         END-IF
         DISPLAY "VERIFY RESULT: PASS (all generations g0000..g" WS-TIP-GEN " proved)"
         MOVE 0 TO RETURN-CODE
@@ -410,9 +428,11 @@ PARSE-VERIFY-ARGS.
                     WHEN "W" MOVE WS-CHK-OUT TO WS-ARG-OLD MOVE WS-ARG-VAL TO WS-CHK-OUT
                     WHEN "R" MOVE WS-CHK-IN TO WS-ARG-OLD MOVE WS-ARG-VAL TO WS-CHK-IN
                 END-EVALUATE
+                *> The next option is not a value: an unset shell variable was in between
                 IF WS-ARG-VAL = SPACES OR WS-ARG-OLD NOT = SPACES OR WS-LONG-ARG(201:) NOT = SPACES
-                    DISPLAY "VERIFY USAGE ERROR: an option was given twice, or its value is empty or longer "
-                            "than 200 characters" UPON SYSERR
+                    OR WS-ARG-UP(1:2) = "--"
+                    DISPLAY "VERIFY USAGE ERROR: an option was given twice, or its value is empty, longer "
+                            "than 200 characters or begins with --" UPON SYSERR
                     MOVE 2 TO RETURN-CODE
                     STOP RUN
                 END-IF
@@ -514,8 +534,10 @@ COMPARE-CHECKPOINT.
     .
 
 *> A wrong path must not cost a journal or a key. The output is new, empty or was a
-*> file of the same kind. This also refuses one path for both outputs.
+*> file of the same kind.
 CHECK-CHK-TARGET.
+    *> A device or pipe holds nothing to lose, and reading it could wait forever
+    IF WS-CHK-PATH(1:5) = "/dev/" EXIT PARAGRAPH END-IF
     OPEN INPUT CHK-FILE
     IF WS-FSTAT = "00"
         MOVE SPACES TO FD-CHK-REC
@@ -530,6 +552,8 @@ CHECK-CHK-TARGET.
     .
 
 CHECK-HIST-TARGET.
+    *> A device or pipe holds nothing to lose, and reading it could wait forever
+    IF WS-HIST-PATH(1:5) = "/dev/" EXIT PARAGRAPH END-IF
     OPEN INPUT HIST-FILE
     IF WS-FSTAT = "00"
         MOVE SPACES TO FD-HIST-REC
@@ -580,8 +604,6 @@ EXTEND-HISTORY.
     .
 
 WRITE-HISTORY.
-    MOVE WS-HIST-OUT TO WS-HIST-PATH
-    PERFORM CHECK-HIST-TARGET
     OPEN OUTPUT HIST-FILE
     MOVE "HIST-V1" TO FD-HIST-REC
     IF WS-FSTAT = "00" WRITE FD-HIST-REC END-IF
@@ -1089,6 +1111,8 @@ VERIFY-GEN-MANIFEST.
             DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest missing after an earlier one"
             MOVE 0 TO WS-GEN-OK
             PERFORM COUNT-FAILURE
+        ELSE
+            MOVE WS-GEN TO WS-NO-MANIF-GEN
         END-IF
         EXIT PARAGRAPH
     END-IF

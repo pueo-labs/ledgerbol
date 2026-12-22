@@ -108,9 +108,8 @@ COPY "custody-area.cpy".
 01  WS-NEW-LINE               PIC X(182) VALUE SPACES.
 01  WS-CUT                    PIC 9 VALUE 0.
 01  WS-CUT-LEN                PIC 9(4) COMP-5 VALUE 0.
-01  WS-CUT-WANT.
-    05 FILLER                 PIC X(7) VALUE "WIT-V1|".
-    05 WS-CUT-NO              PIC 9(6) VALUE 0.
+01  WS-CUT-NO                 PIC 9(6) VALUE 0.
+01  WS-LINE-OK                PIC 9 VALUE 0.
 01  WS-CHK-TEXT               PIC X(256) VALUE SPACES.
 01  WS-CHK-LEN                PIC 9(4) COMP-5 VALUE 151.
 01  WS-OUT-CHK                PIC X(256) VALUE SPACES.
@@ -251,6 +250,11 @@ DO-OPERATOR-KEY.
     IF WS-LOCKED = 0 EXIT PARAGRAPH END-IF
     PERFORM READ-STATE
     IF WS-STATE-OK = 0 EXIT PARAGRAPH END-IF
+    *> The new line would make the state look complete
+    IF WS-CUT = 1
+        PERFORM SAY-CUT
+        EXIT PARAGRAPH
+    END-IF
     MOVE WS-ARG(3) TO WS-HEX-TEXT
     MOVE WS-ARG(4) TO WSL-HEIGHT
     PERFORM CHECK-OPERATOR-VALUE
@@ -276,7 +280,13 @@ DO-RESUME.
         EXIT PARAGRAPH
     END-IF
     PERFORM STORE-STATE
-    IF WS-STATE-OK = 1 DISPLAY "WITNESS RESUME OK: continues after g" WSL-GEN END-IF
+    IF WS-STATE-OK = 1
+        IF WSL-SEEN = "S"
+            DISPLAY "WITNESS RESUME OK: continues after g" WSL-GEN
+        ELSE
+            DISPLAY "WITNESS RESUME OK: nothing accepted yet"
+        END-IF
+    END-IF
     .
 
 DO-STATUS.
@@ -361,6 +371,11 @@ DO-COSIGN.
         END-IF
     END-IF
 
+    IF WS-ARG(11)(240:) NOT = SPACES
+        DISPLAY "WITNESS FAIL: the output directory is longer than 239 characters" UPON SYSERR
+        MOVE 1 TO WS-RC
+        EXIT PARAGRAPH
+    END-IF
     MOVE SPACES TO WS-OUT-CHK WS-SIG-PATH
     STRING FUNCTION TRIM(WS-ARG(11)) "/" FUNCTION TRIM(WS-ARG(9)) ".chk" DELIMITED BY SIZE INTO WS-OUT-CHK
     STRING FUNCTION TRIM(WS-ARG(11)) "/" FUNCTION TRIM(WS-ARG(9)) ".sig" DELIMITED BY SIZE INTO WS-SIG-PATH
@@ -537,6 +552,8 @@ READ-STATE.
         READ STATE-FILE END-READ
         IF WS-FSTAT = "10" EXIT PERFORM END-IF
         IF WS-FSTAT NOT = "00" MOVE 0 TO WS-STATE-OK END-IF
+        *> A new line begins with an empty one. If nothing follows, the rest is lost.
+        IF STATE-REC = SPACES MOVE 1 TO WS-CUT END-IF
         IF STATE-REC NOT = SPACES AND WS-STATE-OK = 1 PERFORM TAKE-STATE-LINE END-IF
         ADD 1 TO WS-STATE-LINES
         IF WS-STATE-LINES > 99999 MOVE 0 TO WS-STATE-OK END-IF
@@ -550,9 +567,8 @@ READ-STATE.
 
 TAKE-STATE-LINE.
     MOVE STATE-REC TO WS-IN-LINE
-    IF WIL-TAG = "WIT-V1|" AND (WIL-SEEN = "S" OR WIL-SEEN = "N") AND WIL-GEN IS NUMERIC
-        AND WIL-NO IS NUMERIC AND WIL-S0 = "|" AND WIL-S1 = "|" AND WIL-S2 = "|" AND WIL-S3 = "|" AND WIL-S4 = "|" AND WIL-S5 = "|"
-        AND WIL-END = "|END" AND WIL-REST = SPACES
+    PERFORM CHECK-STATE-LINE
+    IF WS-LINE-OK = 1
         *> Lines are numbered. Two with one number come from two processes that got past
         *> the lock through a link, and could stand for two histories.
         IF WIL-NO NOT = WS-LAST-NO + 1 MOVE 0 TO WS-STATE-OK END-IF
@@ -565,19 +581,40 @@ TAKE-STATE-LINE.
         END-IF
         MOVE STATE-REC(1:182) TO WS-STATE-LINE
     ELSE
-        *> The beginning of the next line, and nothing else
-        COMPUTE WS-CUT-NO = WS-LAST-NO + 1
+        *> The beginning of the next line, and nothing else: with the rest of the last
+        *> complete line it must make a complete one
         MOVE FUNCTION LENGTH(FUNCTION TRIM(STATE-REC TRAILING)) TO WS-CUT-LEN
-        IF WSL-VALUE = SPACES OR WS-CUT-LEN > 181 MOVE 0 TO WS-STATE-OK END-IF
-        IF WS-CUT-LEN > 13 MOVE 13 TO WS-CUT-LEN END-IF
-        IF STATE-REC(1:WS-CUT-LEN) NOT = WS-CUT-WANT(1:WS-CUT-LEN) MOVE 0 TO WS-STATE-OK END-IF
+        IF WSL-VALUE = SPACES OR WS-CUT-LEN > 181
+            MOVE 0 TO WS-STATE-OK
+        ELSE
+            COMPUTE WS-CUT-NO = WS-LAST-NO + 1
+            MOVE WS-STATE-LINE TO WS-IN-LINE
+            MOVE WS-CUT-NO TO WIL-NO
+            MOVE STATE-REC(1:WS-CUT-LEN) TO WS-IN-LINE(1:WS-CUT-LEN)
+            PERFORM CHECK-STATE-LINE
+            IF WS-LINE-OK = 0 OR WIL-NO NOT = WS-CUT-NO MOVE 0 TO WS-STATE-OK END-IF
+        END-IF
         MOVE 1 TO WS-CUT
     END-IF
     .
 
+CHECK-STATE-LINE.
+    MOVE 0 TO WS-LINE-OK
+    IF WIL-TAG = "WIT-V1|" AND (WIL-SEEN = "S" OR WIL-SEEN = "N") AND WIL-GEN IS NUMERIC
+        AND WIL-NO IS NUMERIC AND WIL-S0 = "|" AND WIL-S1 = "|" AND WIL-S2 = "|" AND WIL-S3 = "|"
+        AND WIL-S4 = "|" AND WIL-S5 = "|" AND WIL-END = "|END" AND WIL-REST = SPACES
+        MOVE 1 TO WS-LINE-OK
+    END-IF
+    .
+
 SAY-CUT.
-    DISPLAY "WITNESS REFUSED: the last line of the state file is cut off after g" WSL-GEN
-            ". See 'Cut state' in docs/witness.md" UPON SYSERR
+    IF WSL-SEEN = "S"
+        DISPLAY "WITNESS REFUSED: the last line of the state file is cut off. The line before accepted g" WSL-GEN
+                ". See 'Cut state' in docs/witness.md" UPON SYSERR
+    ELSE
+        DISPLAY "WITNESS REFUSED: the last line of the state file is cut off. The line before accepted nothing. "
+                "See 'Cut state' in docs/witness.md" UPON SYSERR
+    END-IF
     MOVE 3 TO WS-RC
     .
 

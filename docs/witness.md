@@ -55,12 +55,13 @@ The witness ends with exit code `0` when it signed, `1` when an input is not val
 
 - The new state is on disk before the signature is made. After a crash the same checkpoint can be signed again. Another history cannot.
 - **Lost state:** `ledgerbol-witness INIT` with the last checkpoint this witness signed (`answers/W1.chk`) as an extra argument. Take that file from a place you trust, because the program believes it. Without it the witness trusts the first checkpoint it is shown, as at the very beginning.
-- **Cut state:** the last line is not complete. A crash before signing does this, and so can later damage. Compare the generation in the message with the last checkpoint you signed. If nothing newer was signed, `ledgerbol-witness RESUME <state>` goes on. Otherwise treat the state as lost.
+- **Cut state:** the last line is not complete. A crash before signing does this, and so can later damage. The message says up to which generation the line before it goes, or that it accepted nothing. Compare that with the last checkpoint you signed. If you signed nothing newer, `ledgerbol-witness RESUME <state>` goes on. Otherwise treat the state as lost.
+- **A state that lost whole lines at its end** looks like an older, complete one, and the program cannot notice it. Compare `STATUS` with your last checkpoint after a disk problem.
 - **Damaged state:** it is refused. Move the file away and treat it as lost. Do not repair it by hand.
 - **Never bring back an old copy of the `.state` file.** The witness would forget what it signed since, and could sign another history. The program cannot notice this. The same is true for the `.key` file, where a one-time leaf would be used twice.
 - **New operator key:** `ledgerbol-witness OPERATOR-KEY <state> <value> <height>`. Be sure that the key really comes from the operator.
 
-A key that cannot sign, a wrong date or a missing directory leaves the earlier answer as it was.
+A key that cannot sign, a wrong date or a missing directory leaves the earlier answer as it was. If the machine stops between writing the signature and the checkpoint, the two files do not match and the answer does not count. Run `COSIGN` again.
 
 ## What this does not cover
 
@@ -69,6 +70,6 @@ A key that cannot sign, a wrong date or a missing directory leaves the earlier a
 - **The time before the first signature.** What was changed before a witness saw it is not found.
 - **The newest nights,** up to the age the policy allows. Until a witness signs, they can still be replaced.
 - **Refusing to publish.** A witness cannot make an operator show anything. It can only stop being fresh, and then the check fails.
-- **Files outside the manifest,** such as reports, schedules and metrics.
+- **Files outside the manifest,** such as reports, schedules and metrics. The opening generation `g0000` has no manifest: its accounts are proved, but not text that somebody adds to its `holds`, `pending` or `rejects` file.
 
 The formats are in [SPEC.md](../SPEC.md) section 8.

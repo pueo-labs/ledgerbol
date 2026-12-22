@@ -241,7 +241,7 @@ PRINT-HELP.
     DISPLAY "  bin/ledgerbol-inbox BUILD|CHECK ...          Package or preflight inbox"
     DISPLAY "  bin/ledgerbol-batch [YYYYMMDD] [DRY-RUN --out-dir <dir>]"
     DISPLAY "  bin/ledgerbol-verify [--checkpoint <file>]   Independent genesis-to-tip replay"
-    DISPLAY "  bin/ledgerbol-witness INIT|COSIGN|STATUS ...  Sign checkpoints for somebody else's ledger"
+    DISPLAY "  bin/ledgerbol-witness COSIGN|RESUME|...      Sign checkpoints for somebody else's ledger"
     DISPLAY "  bin/ledgerbol-reconcile <A> <uA> <B> <uB> <swap> [--json]"
     DISPLAY "  bin/ledgerbol-inquiry                        3270-style green/amber/mono console"
     DISPLAY "  bin/ledgerbol-mcp --snapshot <dir> --principal <id>"

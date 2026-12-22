@@ -2946,8 +2946,17 @@ PYEOF
             refused 3 cosign W1 f3; refused 3 cosign W1 c2
             cosign W1 c4 >/dev/null; "$B/ledgerbol-witness" STATUS W1.state | grep -q 'g0004' || { echo "FAIL: status"; exit 1; }
         done
+        # Only the empty line that begins a new one is left
+        { cat W1.kept; echo; } > W1.state; refused 3 cosign W1 c4; says 'cut off.*accepted g0004'
+        # A new operator key does not decide it either
+        { cat W1.kept; printf '%s' "${full:0:40}"; } > W1.state; cp W1.state W1.cut
+        refused 3 "$B/ledgerbol-witness" OPERATOR-KEY W1.state "$(value op)" 05; says 'cut off'; cmp W1.state W1.cut
+        # Cut before anything was accepted: the message must not say g0000
+        "$B/ledgerbol-witness" INIT early.state BANK-A "$(value op)" 05 >/dev/null; echo >> early.state
+        refused 3 "$B/ledgerbol-witness" STATUS early.state; says 'accepted nothing'
+        "$B/ledgerbol-witness" RESUME early.state | grep -q 'nothing accepted yet' || { echo "FAIL: message of RESUME"; exit 1; }
         # Anything else is not the beginning of the next line
-        for i in hello 'WIT-V1|000001' 'WIT-V1|999' 'WIT-V2'; do
+        for i in hello 'WIT-V1|000001' 'WIT-V1|999' 'WIT-V2' "${full:0:13} garbage" "${full:0:14}X" "${full:0:16}00a"; do
             { cat W1.kept; echo "$i"; } > W1.state; refused 3 cosign W1 c4; says 'damaged'
             refused 3 "$B/ledgerbol-witness" RESUME W1.state
         done
@@ -2971,6 +2980,10 @@ PYEOF
         refused 1 "$B/ledgerbol-witness" INIT new.state BANK-A "$(value op)" 05junk
         refused 1 "$B/ledgerbol-witness" OPERATOR-KEY W1.state "$(value op)" 05junk
         refused 4 "$B/ledgerbol-witness" COSIGN W1.state c4.hist c4.chk c4.sig W1.seed W1.key 05 W1 20261231 no-such-directory
+        # A directory name that leaves no room for the file name
+        a="$(printf 'd%.0s' $(seq 1 116))"; mkdir -p "$a/$a"
+        refused 1 "$B/ledgerbol-witness" COSIGN W1.state c4.hist c4.chk c4.sig W1.seed W1.key 05 W1 20261231 "$a/$a/./././"; says 'longer than 239'
+        rm -r "$a"
         # The operator's own files are not replaced by an answer with the same name
         cp c4.chk X4.chk; cp c4.sig X4.sig
         refused 1 "$B/ledgerbol-witness" COSIGN W1.state c4.hist c4.chk c4.sig W1.seed W1.key 05 X4 20261231 .; says 'would be lost'
@@ -2996,7 +3009,8 @@ PYEOF
         cd bank
         for i in "--witness-policy|" "--witness-policy||--witness-dir|" "--write-history|" "--checkpoint|" "--write-checkpoint|" "--checkpoint" \
             "--checkpoint|../c2.chk|--checkpoint|../c5.chk" "--witness-policy|../policy" "--witness-dir|../sigs" \
-            "--witness-policy|../policy|--witness-dir|../sigs|--witness-dir|../keep" "--write-checkpoint|$(printf 'x%.0s' $(seq 1 201))"; do
+            "--witness-policy|../policy|--witness-dir|../sigs|--witness-dir|../keep" \
+            "--write-checkpoint|--checkpoint" "--write-history|--witness-policy" "--checkpoint|--write-checkpoint" "--write-checkpoint|$(printf 'x%.0s' $(seq 1 201))"; do
             args=(); while IFS= read -r -d '|' a; do args+=("$a"); done <<< "$i|"
             refused 2 "$B/ledgerbol-verify" "${args[@]}"
         done
@@ -3010,6 +3024,10 @@ PYEOF
             refused 1 "$B/ledgerbol-verify" --write-checkpoint "$i"; says 'would be lost'; cmp "$i" ../keep/file
         done
         refused 1 "$B/ledgerbol-verify" --write-checkpoint ../both --write-history ../both; says 'would be lost'
+        # One target refused: the other one is not written either
+        refused 1 "$B/ledgerbol-verify" --write-checkpoint ../none.chk --write-history ../op.seed; [ ! -e ../none.chk ] || { echo "FAIL: half of the output was written"; exit 1; }
+        ( timeout 20 "$B/ledgerbol-verify" --write-checkpoint /dev/stdout | cat ) > ../out.log; ( cd ..; says '^CHK-V2|' )
+        ( timeout 20 "$B/ledgerbol-verify" --write-history /dev/stdout | cat ) > ../out.log; ( cd ..; says '^HIST-END|' )
         # Files of a stranger among the answers
         cp ../policy.ok ../policy; mv ../sigs/W3.chk ../keep/W3.chk
         for i in /dev/zero /dev/full /etc; do
@@ -3018,6 +3036,14 @@ PYEOF
         rm ../sigs/W3.chk; mv ../keep/W3.chk ../sigs/W3.chk
         cd ..
         echo "PASS: no option is dropped without a word, and no output replaces another kind of file"
+
+        # Manifests removed from the first nights on look like an old ledger. It is said.
+        cp -r fork bare; rm bare/master/manifest.g0001; echo X >> bare/master/rejects.g0001
+        cd bare; refused 0 "$B/ledgerbol-verify"; mv out.log ..; cd ..; says 'no manifest in g0001..g0001'
+        ( cd fork; "$B/ledgerbol-verify" ) > out.log; ! grep -q 'no manifest' out.log || { echo "FAIL: note about manifests"; exit 1; }
+        refused 1 check bare
+        # The highest number a generation can have, and nothing behind it
+        sed -i 's/^0003/9999/' bare/master/control.dat; refused 1 timeout 100 bash -c 'cd bare && "$0"' "$B/ledgerbol-verify"
 
         # The number of errors is chosen by whoever writes the files. 9999 and one more
         # must not be none.
