@@ -2247,6 +2247,198 @@ IN
     rm -rf "$work"
 }
 
+# One reference, one payment (#24), and what a close checks before it starts (#23)
+run_reference_tests() {
+    echo "=== Running one payment per reference, shares, and the checks before a close (#24, #23) ==="
+    local work i a f got
+    work="$(mktemp -d /tmp/ledgerbol-refs.XXXXXX)"
+    # Usage: bank <dir> ; send <agent> <file-number> <date> <account> ; night <date>
+    bank() {
+        mkdir -p "$work/$1/inbox" "$work/$1/master" "$work/$1/schedules" "$work/$1/reports/advice"; cd "$work/$1"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+    }
+    send() {
+        { echo "H|$1|$2|$3|$4"; cat; } > drop.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD drop.pipe "inbox/$1.txn" >/dev/null
+    }
+    night() { "$ROOT_DIR/bin/ledgerbol-batch" "$1" > night.log 2>&1 || { echo "FAIL: close $1"; tail -5 night.log; exit 1; }; }
+    # Usage: paid <reference> <debit legs of agents in all journals> ; code <generation> <agent> <reference> <codes>
+    paid() {
+        got="$(cat master/journal.g* | grep -c "$1 .*+" || true)"
+        [ "$got" -eq "$2" ] || { echo "FAIL: $1 has $got debit legs, expected $2"; grep -h "$1" master/journal.g*; exit 1; }
+    }
+    code() {
+        got="$(awk -v a="$2" -v r="$3" '{ x = substr($0, 13, 12); y = substr($0, 31, 12); gsub(/ /, "", x); gsub(/ /, "", y)
+            if (x == a && y == r) printf "%s", substr($0, 43, 4) }' "master/rejects.$1")"
+        [ "$got" = "$4" ] || { echo "FAIL: $1 $2 $3 was refused with '$got', expected '$4'"; cat "master/rejects.$1"; exit 1; }
+    }
+    # Usage: refused <exit> <text> <program and arguments> ; the ledger must stay as it was
+    refused() {
+        local want="$1" text="$2" rc=0 before
+        shift 2
+        before="$(cat master/control.dat; ls master)"
+        "$@" > night.log 2>&1 || rc=$?
+        [ "$rc" -eq "$want" ] && grep -qF "$text" night.log || { echo "FAIL: $* returned $rc, expected $want and '$text'"; cat night.log; exit 1; }
+        [ "$before" = "$(cat master/control.dat; ls master)" ] || { echo "FAIL: $* changed the ledger"; exit 1; }
+    }
+    (
+        bank a
+        pay() { cat <<'IN'
+D|RENT|XFR|20000001|20000002| |20.00|0|NONE|RENT
+D|GROUP|CMP|20000001|20000002|D|9.00|0|NONE|TWO PAYEES
+D|GROUP|CMP|20000001|20000002|C|4.00|0|NONE|TWO PAYEES
+D|GROUP|CMP|20000001|20000003|C|5.00|0|NONE|TWO PAYEES
+D|SHARE|SPL|20000001|20000002|D|8.00|0|NONE|SPLIT
+D|SHARE|SPL|20000001|20000002|C|0.00|1|NONE|SPLIT
+D|SHARE|SPL|20000001|20000003|C|0.00|3|NONE|SPLIT
+D|ESCROW|HLD|20000001|20000002| |7.00|20270101|NONE|HOLD
+D|LARGE|XFR|20000001|20000002| |310.00|0|NONE|WAITS FOR APPROVAL
+D|REFUSED|XFR|20000001|20000002| |450.00|0|NONE|OVER THE CAP
+IN
+        }
+        # Sent, then resent by an agent that restarted and only knows the next number
+        pay | send RESEARCHER 1 20261202 20000001
+        echo 'D|RENT|XFR|20000002|20000003| |3.00|0|NONE|SAME WORD, OTHER AGENT' | send CODER 1 20261202 20000002
+        night 20261202
+        code g0001 RESEARCHER LARGE H001; code g0001 RESEARCHER REFUSED E014
+        rm inbox/CODER.txn
+        pay | send RESEARCHER 2 20261203 20000001
+        night 20261203
+        for a in "RENT E035" "GROUP E035E035E035" "SHARE E035E035E035" "ESCROW E035" "LARGE E035" "REFUSED E014"; do code g0002 RESEARCHER $a; done
+        paid RENT 2; paid GROUP 1; paid SHARE 1; paid ESCROW 1; paid LARGE 0
+        echo "PASS: the same payments under a new file number are not made again, waiting ones included"
+
+        # The operator decides first, then the agent's file. CAP and REL use the hold's reference.
+        { "$ROOT_DIR/bin/ledgerbol" pending | sed -n 's/^  \(D|LARGE|APR.*\)/\1/p'; echo 'D|ESCROW|CAP|20000001|20000002| |7.00|0|NONE|CAPTURE'; } | send OPERATOR 1 20261204 12000000
+        pay | send RESEARCHER 3 20261204 20000001
+        night 20261204
+        for a in "LARGE E035" "ESCROW E035" "RENT E035"; do code g0003 RESEARCHER $a; done
+        code g0003 OPERATOR ESCROW ''
+        paid LARGE 1; paid ESCROW 2
+        grep -q 'LARGE  *E035.*g0003' master/rejects.g0003 || { echo "FAIL: the refusal does not say when it was paid"; cat master/rejects.g0003; exit 1; }
+
+        # What was refused, denied or has expired was never paid
+        send RESEARCHER 4 20261205 20000001 <<'IN'
+D|REFUSED|XFR|20000001|20000002| |45.00|0|NONE|CORRECTED
+D|DENIED|XFR|20000001|20000002| |311.00|0|NONE|WAITS
+D|LAPSED|XFR|20000001|20000002| |312.00|0|NONE|WAITS
+D|TWICE|XFR|20000001|20000002| |1.00|0|NONE|FIRST
+D|TWICE|XFR|20000001|20000003| |2.00|0|NONE|OTHER PAYEE
+D|MIXED|HLD|20000001|20000002| |1.00|20270101|NONE|FIRST
+D|MIXED|XFR|20000001|20000002| |1.00|0|NONE|OTHER CODE
+IN
+        rm inbox/OPERATOR.txn
+        night 20261205
+        code g0004 RESEARCHER TWICE E035; code g0004 RESEARCHER MIXED E035; code g0004 RESEARCHER REFUSED ''
+        rm inbox/RESEARCHER.txn
+        echo 'D|DENIED|REJ|20000001|20000002| |311.00|0|NONE|NO' | send OPERATOR 2 20261206 12000000
+        for i in 20261206 20261207 20261208 20261209; do night "$i"; done
+        send RESEARCHER 5 20261210 20000001 <<'IN'
+D|DENIED|XFR|20000001|20000002| |31.00|0|NONE|SMALLER
+D|LAPSED|XFR|20000001|20000002| |32.00|0|NONE|SMALLER
+IN
+        night 20261210
+        paid REFUSED 1; paid TWICE 1; paid DENIED 1; paid LAPSED 1
+        echo "PASS: refused, denied and expired payments leave their reference free"
+
+        # 30 generations: RENT was paid in g0001
+        for i in $(seq 10 30); do night 20261211; done
+        echo 'D|RENT|XFR|20000001|20000002| |20.00|0|NONE|RENT' | send RESEARCHER 6 20261212 20000001
+        night 20261212
+        code g0031 RESEARCHER RENT E035
+        echo 'D|RENT|XFR|20000001|20000002| |20.00|0|NONE|RENT' | send RESEARCHER 7 20261212 20000001
+        night 20261212
+        paid RENT 3
+        echo "PASS: a reference is refused for 30 generations and free in the 31st"
+
+        # An old journal that cannot be read must not look like one without payments
+        for f in "rm master/journal.g0020" "sed -i 1d master/journal.g0004" "sed -i 1s/+0/+1/ master/journal.g0009" "cp master/journal.g0010 master/journal.g0009"; do
+            rm -rf ../d; cp -r . ../d; cd ../d
+            $f
+            refused 2 "is missing or damaged" "$ROOT_DIR/bin/ledgerbol-batch" 20261213
+            cd ../a
+        done
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null || { echo "FAIL: verify"; exit 1; }
+        echo "PASS: a missing or damaged journal among the last 30 stops the close"
+    )
+    (
+        # The daily limit of RESEARCHER is 500.00 per date, however many closes there are
+        bank l
+        echo "D|DAY-1|XFR|20000001|20000002| |290.00|0|NONE|FIRST PART" | send RESEARCHER 1 20261202 20000001
+        echo 'D|FUND|XFR|51000000|20000001| |5000.00|0|NONE|FUNDING' | send OPERATOR 1 20261202 12000000
+        night 20261202
+        rm inbox/OPERATOR.txn
+        printf '%s\n' 'D|DAY-4|XFR|20000001|20000002| |210.01|0|NONE|ONE CENT TOO MUCH' 'D|DAY-5|HLD|20000001|20000002| |210.00|20270101|NONE|EXACTLY' | send RESEARCHER 2 20261202 20000001
+        night 20261202
+        code g0002 RESEARCHER DAY-4 E015; code g0002 RESEARCHER DAY-5 ''
+        rm inbox/RESEARCHER.txn
+        night 20261202
+        echo 'D|DAY-6|XFR|20000001|20000002| |0.01|0|NONE|LIMIT USED UP' | send RESEARCHER 3 20261202 20000001
+        night 20261202
+        code g0004 RESEARCHER DAY-6 E015
+        echo 'D|DAY-7|XFR|20000001|20000002| |290.00|0|NONE|NEXT DATE' | send RESEARCHER 4 20261203 20000001
+        night 20261203
+        code g0005 RESEARCHER DAY-7 ''
+        echo "PASS: several closes for one date share one daily limit"
+    )
+    (
+        # 64 open holds and 64 waiting approvals for each agent
+        bank s
+        { for i in $(seq 1 65); do echo "D|H$i|HLD|20000001|20000002| |0.01|20270101|NONE|HOLD"; done; } | send RESEARCHER 1 20261202 20000001
+        { for i in $(seq 1 65); do echo "D|O$i|HLD|12000000|20000002| |0.01|20270101|NONE|HOLD"; done; } | send OPERATOR 1 20261202 12000000
+        echo 'D|MINE|HLD|20000002|20000003| |0.01|20270101|NONE|ANOTHER AGENT' | send CODER 1 20261202 20000002
+        night 20261202
+        code g0001 RESEARCHER H64 ''; code g0001 RESEARCHER H65 E021; code g0001 OPERATOR O65 ''; code g0001 CODER MINE ''
+        # One released, one free place
+        rm inbox/CODER.txn
+        echo 'D|H1|REL|20000001|20000002| |0.01|0|NONE|RELEASE' | send OPERATOR 2 20261203 12000000
+        printf '%s\n' 'D|H66|HLD|20000001|20000002| |0.01|20270101|NONE|FITS' 'D|H67|HLD|20000001|20000002| |0.01|20270101|NONE|DOES NOT' | send RESEARCHER 2 20261203 20000001
+        night 20261203
+        code g0002 RESEARCHER H66 ''; code g0002 RESEARCHER H67 E021
+        for i in 1 2 3; do echo "D|DAY-$i|LIM|20000001|20000001| |0.00|0|DAY|NO DAILY LIMIT"; done | send OPERATOR 3 20261204 12000000
+        { for i in $(seq 1 65); do echo "D|P$i|XFR|20000001|20000002| |300.01|0|NONE|WAITS"; done; } | send RESEARCHER 3 20261204 20000001
+        night 20261204
+        code g0003 RESEARCHER P64 H001; code g0003 RESEARCHER P65 E021
+        echo "PASS: 64 holds and 64 approvals for each agent, and no share for the operator's holds"
+    )
+    (
+        # Files of the newest generation that were changed since the last close
+        bank o
+        printf '%s\n' 'D|ESC-1|HLD|20000001|20000002| |10.00|20270101|NONE|HOLD' 'D|BIG-1|XFR|20000001|20000002| |350.00|0|NONE|WAITS' | send RESEARCHER 1 20261202 20000001
+        night 20261202; night 20261203
+        rm inbox/*.txn
+        for f in holds pending replay journal rejects manifest; do
+            rm -rf ../d; cp -r . ../d; cd ../d
+            if [ "$f" = manifest ]; then rm master/manifest.g0002; else echo "x" >> "master/$f.g0002"; fi
+            refused 2 "g0002 does not match its manifest" "$ROOT_DIR/bin/ledgerbol-batch" 20261204
+            refused 2 "g0002 does not match its manifest" "$ROOT_DIR/bin/ledgerbol-close" 20261204
+            cd ../o
+        done
+        echo "PASS: neither close starts from holds, approvals, file numbers or a journal that were changed"
+
+        # The lock belongs to the process. Another program holds it for a moment here.
+        cp master/control.dat held
+        for a in "ledgerbol-batch 20261204" "ledgerbol-close 20261204" "ledgerbol-recover --writer-stopped"; do
+            refused 3 "another program is writing to this ledger" python3 -c '
+import fcntl, subprocess, sys
+f = open("master/writer.lock", "a")
+fcntl.lockf(f, fcntl.LOCK_EX)
+sys.exit(subprocess.run(sys.argv[1:]).returncode)' "$ROOT_DIR/bin/"$a
+        done
+        cmp -s held master/control.dat
+        # Eight closes at the same instant: each one closes a night or is refused
+        for i in 1 2 3 4 5 6 7 8; do { "$ROOT_DIR/bin/ledgerbol-batch" 20261204 > "log$i" 2>&1 && echo 0 || echo "$?"; } > "rc$i" & done
+        wait
+        i="$(cat rc? | grep -c '^0$' || true)"
+        [ "$i" -ge 1 ] && [ "$((i + $(cat rc? | grep -c '^3$' || true)))" -eq 8 ] || { echo "FAIL: exits of eight closes: $(cat rc? | tr '\n' ' ')"; cat log?; exit 1; }
+        [ "$(cut -c1-4 master/control.dat)" = "$(printf '%04d' "$((2 + i))")" ] || { echo "FAIL: $i closes succeeded from g0002, control says $(cut -c1-4 master/control.dat)"; exit 1; }
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null || { echo "FAIL: verify after closes at the same instant"; exit 1; }
+        night 20261205
+        echo "PASS: one writer at a time, and the lock goes with the process"
+    )
+    rm -rf "$work"
+}
+
 # Published vectors, one part per case so that they run side by side
 run_lms_vectors() {
     local parts
@@ -3106,6 +3298,7 @@ run_tests() {
     run_evidence_hardening_tests
     run_recovery_tests
     run_approval_tests
+    run_reference_tests
     run_hostile_inbox_tests
     run_model_tests
     run_window_smoke
