@@ -1,0 +1,613 @@
+>>SOURCE FORMAT FREE
+IDENTIFICATION DIVISION.
+PROGRAM-ID. LMS.
+*> Leighton-Micali hash-based signatures as published in RFC 8554, with the
+*> SHA-256/192 parameter sets of NIST SP 800-208. Uses only CALL "SHA256".
+*> Checked against RFC 8554 Appendix F and the NIST ACVP sample vectors.
+*> Experimental: not validated, and not hardened against side channels.
+*>
+*> Operations (LMS-OP), LMS-STATUS is 0 on success and 1 otherwise:
+*>   "K" : public key from LMS-SEED, LMS-KEY-ID and the two types
+*>         (private elements as in RFC 8554 Appendix A)
+*>   "S" : sign LMS-MSG with leaf LMS-LEAF, deriving the randomizer from the seed
+*>   "R" : sign with the randomizer in LMS-RANDOMIZER
+*>   "V" : verify an LMS signature
+*>   "H" : verify an HSS signature with an HSS public key
+*> Keys can be made and used for tree heights 5 and 10. Every published height
+*> can be verified.
+*>
+*> "S" and "R" also return the public key. With leaf values from outside, the
+*> caller must compare it with the one it expects.
+*>
+*> The caller must store that a leaf is used before it releases a signature.
+
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01  WS-SHA-MODE               PIC X(1) VALUE "B".
+01  WS-SHA-LEN                PIC 9(6) COMP-5 VALUE 0.
+01  WS-SHA-OUT                PIC X(64) VALUE SPACES.
+01  WS-SHA-ERR                PIC 9 VALUE 0.
+01  WS-ANY-ERR                PIC 9 VALUE 0.
+
+*> H(I || u32str(q) || u16str(i) || u8str(j) || tmp)
+01  WS-CHAIN-BUF              PIC X(4096) VALUE LOW-VALUES.
+01  WS-CHAIN REDEFINES WS-CHAIN-BUF.
+    05 WS-CH-ID               PIC X(16).
+    05 WS-CH-Q                PIC 9(9) COMP.
+    05 WS-CH-I                PIC 9(4) COMP.
+    05 WS-CH-I-X REDEFINES WS-CH-I PIC X(2).
+    05 WS-CH-J                USAGE BINARY-CHAR UNSIGNED.
+    05 WS-CH-J-X REDEFINES WS-CH-J PIC X(1).
+    05 WS-CH-VAL              PIC X(32).
+
+*> H(I || u32str(q) || D_PBLC || y[0] || ... || y[p-1])
+01  WS-PBLC-BUF               PIC X(12288) VALUE LOW-VALUES.
+01  WS-PBLC REDEFINES WS-PBLC-BUF.
+    05 WS-PB-ID               PIC X(16).
+    05 WS-PB-Q                PIC 9(9) COMP.
+    05 WS-PB-D                PIC X(2).
+    05 WS-PB-Y                PIC X(8480).
+01  WS-PBLC-BLKS REDEFINES WS-PBLC-BUF.
+    05 WS-PB-BLK              PIC X(4096) OCCURS 3 TIMES.
+01  WS-PB-IX                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-PB-LEFT                PIC 9(6) COMP-5 VALUE 0.
+
+*> H(I || u32str(r) || D_LEAF or D_INTR || nodes)
+01  WS-NODE-BUF               PIC X(4096) VALUE LOW-VALUES.
+01  WS-NODE REDEFINES WS-NODE-BUF.
+    05 WS-ND-ID               PIC X(16).
+    05 WS-ND-R                PIC 9(9) COMP.
+    05 WS-ND-D                PIC X(2).
+    05 WS-ND-VAL              PIC X(64).
+
+*> H(I || u32str(q) || D_MESG || C || message)
+01  WS-MESG-BUF               PIC X(8192) VALUE LOW-VALUES.
+01  WS-MESG REDEFINES WS-MESG-BUF.
+    05 WS-MS-ID               PIC X(16).
+    05 WS-MS-Q                PIC 9(9) COMP.
+    05 WS-MS-D                PIC X(2).
+    05 WS-MS-REST             PIC X(4128).
+01  WS-MESG-BLKS REDEFINES WS-MESG-BUF.
+    05 WS-MS-BLK              PIC X(4096) OCCURS 2 TIMES.
+
+01  WS-U32X.
+    05 WS-U32                 PIC 9(9) COMP.
+01  WS-U32-RAW REDEFINES WS-U32X.
+    05 WS-U32-HI              PIC X(1).
+    05 FILLER                 PIC X(3).
+
+*> Parameters of the two types
+01  WS-N                      PIC 9(4) COMP-5 VALUE 0.
+01  WS-H                      PIC 9(4) COMP-5 VALUE 0.
+01  WS-W                      PIC 9(4) COMP-5 VALUE 0.
+01  WS-P                      PIC 9(4) COMP-5 VALUE 0.
+01  WS-BASE                   PIC 9(4) COMP-5 VALUE 0.
+01  WS-SHIFT                  PIC 9(9) COMP-5 VALUE 0.
+01  WS-TOP                    PIC 9(4) COMP-5 VALUE 0.
+01  WS-LEAVES                 PIC 9(9) COMP-5 VALUE 0.
+01  WS-TREE-TYPE              PIC 9(9) COMP-5 VALUE 0.
+01  WS-OTS-TYPE               PIC 9(9) COMP-5 VALUE 0.
+01  WS-PARM-OK                PIC 9 VALUE 0.
+
+01  WS-DIGITS.
+    05 WS-DIG                 PIC 9(4) COMP-5 OCCURS 272 TIMES.
+01  WS-DIG-CNT                PIC 9(4) COMP-5 VALUE 0.
+01  WS-QV.
+    05 WS-QV-HASH             PIC X(32).
+01  WS-QV-BYTES REDEFINES WS-QV.
+    05 WS-QB                  USAGE BINARY-CHAR UNSIGNED OCCURS 32 TIMES.
+01  WS-CKSM                   PIC 9(9) COMP-5 VALUE 0.
+01  WS-REST                   PIC 9(9) COMP-5 VALUE 0.
+01  WS-DV                     PIC 9(9) COMP-5 VALUE 0.
+01  WS-BYTE-NO                PIC 9(4) COMP-5 VALUE 0.
+01  WS-DB                     PIC 9(4) COMP-5 VALUE 0.
+01  WS-DK                     PIC 9(4) COMP-5 VALUE 0.
+01  WS-PER-BYTE               PIC 9(4) COMP-5 VALUE 0.
+
+01  WS-I                      PIC 9(9) COMP-5 VALUE 0.
+01  WS-J                      PIC 9(9) COMP-5 VALUE 0.
+01  WS-FROM                   PIC 9(9) COMP-5 VALUE 0.
+01  WS-TO                     PIC 9(9) COMP-5 VALUE 0.
+01  WS-Q                      PIC 9(9) COMP-5 VALUE 0.
+01  WS-R                      PIC 9(9) COMP-5 VALUE 0.
+01  WS-R2                     PIC 9(9) COMP-5 VALUE 0.
+01  WS-ODD                    PIC 9(9) COMP-5 VALUE 0.
+01  WS-LVL                    PIC 9(4) COMP-5 VALUE 0.
+01  WS-POS                    PIC 9(9) COMP-5 VALUE 0.
+01  WS-NEED                   PIC 9(9) COMP-5 VALUE 0.
+01  WS-VAL                    PIC X(32) VALUE LOW-VALUES.
+01  WS-KEY-ID                 PIC X(16) VALUE LOW-VALUES.
+01  WS-MSG-LEN                PIC 9(9) COMP-5 VALUE 0.
+01  WS-MSG                    PIC X(4096) VALUE LOW-VALUES.
+01  WS-C                      PIC X(32) VALUE LOW-VALUES.
+
+*> Node r of the tree is entry r. The root is entry 1.
+01  WS-TREE.
+    05 WS-T                   PIC X(32) OCCURS 2047 TIMES.
+
+*> The signature being checked, and the public key it is checked with
+01  WS-KEY                    PIC X(56) VALUE LOW-VALUES.
+01  WS-KEY-LEN                PIC 9(9) COMP-5 VALUE 0.
+01  WS-SIG-AT                 PIC 9(9) COMP-5 VALUE 0.
+01  WS-SIG-END                PIC 9(9) COMP-5 VALUE 0.
+01  WS-GOOD                   PIC 9 VALUE 0.
+01  WS-HSS-L                  PIC 9(9) COMP-5 VALUE 0.
+01  WS-HSS-K                  PIC 9(9) COMP-5 VALUE 0.
+01  WS-NEXT-KEY               PIC X(56) VALUE LOW-VALUES.
+01  WS-NEXT-LEN               PIC 9(9) COMP-5 VALUE 0.
+
+LINKAGE SECTION.
+COPY "lms-area.cpy".
+
+PROCEDURE DIVISION USING LMS-AREA.
+MAIN-PARA.
+    MOVE 1 TO LMS-STATUS
+    MOVE 0 TO WS-ANY-ERR
+    EVALUATE LMS-OP
+        WHEN "K"
+            PERFORM MAKE-KEY
+        WHEN "S"
+            PERFORM SIGN-MESSAGE
+        WHEN "R"
+            PERFORM SIGN-MESSAGE
+        WHEN "V"
+            PERFORM VERIFY-ONE
+        WHEN "H"
+            PERFORM VERIFY-HSS
+    END-EVALUATE
+    IF WS-ANY-ERR NOT = 0
+        MOVE 1 TO LMS-STATUS
+    END-IF
+    GOBACK.
+
+*> Sets n, h, w, p and the checksum shift. Both types must have the same n.
+SET-PARAMETERS.
+    MOVE 1 TO WS-PARM-OK
+    EVALUATE WS-TREE-TYPE
+        WHEN 5 THRU 9
+            MOVE 32 TO WS-N
+            COMPUTE WS-H = (WS-TREE-TYPE - 4) * 5
+        WHEN 10 THRU 14
+            MOVE 24 TO WS-N
+            COMPUTE WS-H = (WS-TREE-TYPE - 9) * 5
+        WHEN OTHER
+            MOVE 0 TO WS-PARM-OK
+    END-EVALUATE
+    IF WS-PARM-OK = 1
+        COMPUTE WS-LEAVES = 2 ** WS-H
+    END-IF
+    EVALUATE WS-OTS-TYPE
+        WHEN 1 MOVE 1 TO WS-W MOVE 265 TO WS-P MOVE 128 TO WS-SHIFT
+        WHEN 2 MOVE 2 TO WS-W MOVE 133 TO WS-P MOVE 64  TO WS-SHIFT
+        WHEN 3 MOVE 4 TO WS-W MOVE 67  TO WS-P MOVE 16  TO WS-SHIFT
+        WHEN 4 MOVE 8 TO WS-W MOVE 34  TO WS-P MOVE 1   TO WS-SHIFT
+        WHEN 5 MOVE 1 TO WS-W MOVE 200 TO WS-P MOVE 256 TO WS-SHIFT
+        WHEN 6 MOVE 2 TO WS-W MOVE 101 TO WS-P MOVE 64  TO WS-SHIFT
+        WHEN 7 MOVE 4 TO WS-W MOVE 51  TO WS-P MOVE 16  TO WS-SHIFT
+        WHEN 8 MOVE 8 TO WS-W MOVE 26  TO WS-P MOVE 1   TO WS-SHIFT
+        WHEN OTHER MOVE 0 TO WS-PARM-OK
+    END-EVALUATE
+    IF (WS-OTS-TYPE <= 4 AND WS-N NOT = 32) OR (WS-OTS-TYPE > 4 AND WS-N NOT = 24)
+        MOVE 0 TO WS-PARM-OK
+    END-IF
+    IF WS-PARM-OK = 1
+        COMPUTE WS-BASE = 2 ** WS-W
+        COMPUTE WS-TOP = WS-BASE - 1
+        DIVIDE 8 BY WS-W GIVING WS-PER-BYTE
+    END-IF
+    .
+
+MAKE-KEY.
+    MOVE LMS-TREE-TYPE TO WS-TREE-TYPE
+    MOVE LMS-OTS-TYPE TO WS-OTS-TYPE
+    PERFORM SET-PARAMETERS
+    IF WS-PARM-OK = 0 OR WS-H > 10
+        EXIT PARAGRAPH
+    END-IF
+    MOVE LMS-KEY-ID TO WS-KEY-ID
+    PERFORM BUILD-TREE
+    PERFORM PUT-PUBLIC-KEY
+    PERFORM VARYING WS-Q FROM 0 BY 1 UNTIL WS-Q >= WS-LEAVES
+        MOVE WS-T(WS-LEAVES + WS-Q) TO LMS-LEAF-VALUE(WS-Q + 1)
+    END-PERFORM
+    MOVE 1 TO LMS-HAVE-LEAVES
+    MOVE 0 TO LMS-STATUS
+    .
+
+PUT-PUBLIC-KEY.
+    MOVE LOW-VALUES TO LMS-PUB
+    MOVE WS-TREE-TYPE TO WS-U32
+    MOVE WS-U32X TO LMS-PUB(1:4)
+    MOVE WS-OTS-TYPE TO WS-U32
+    MOVE WS-U32X TO LMS-PUB(5:4)
+    MOVE WS-KEY-ID TO LMS-PUB(9:16)
+    MOVE WS-T(1)(1:WS-N) TO LMS-PUB(25:WS-N)
+    COMPUTE LMS-PUB-LEN = 24 + WS-N
+    .
+
+BUILD-TREE.
+    PERFORM VARYING WS-Q FROM 0 BY 1 UNTIL WS-Q >= WS-LEAVES
+        PERFORM VARYING WS-I FROM 0 BY 1 UNTIL WS-I >= WS-P
+            PERFORM DERIVE-ELEMENT
+            MOVE 0 TO WS-FROM
+            MOVE WS-TOP TO WS-TO
+            PERFORM RUN-CHAIN
+            MOVE WS-VAL(1:WS-N) TO WS-PB-Y(WS-I * WS-N + 1:WS-N)
+        END-PERFORM
+        PERFORM HASH-LEAF
+        COMPUTE WS-R = WS-LEAVES + WS-Q
+        MOVE WS-VAL TO WS-T(WS-R)
+    END-PERFORM
+    PERFORM FOLD-TREE
+    .
+
+FOLD-TREE.
+    PERFORM VARYING WS-R FROM WS-LEAVES BY -1 UNTIL WS-R = 1
+        COMPUTE WS-R2 = WS-R - 1
+        MOVE WS-T(2 * WS-R2)(1:WS-N) TO WS-ND-VAL(1:WS-N)
+        MOVE WS-T(2 * WS-R2 + 1)(1:WS-N) TO WS-ND-VAL(WS-N + 1:WS-N)
+        PERFORM HASH-INTERIOR
+        MOVE WS-VAL TO WS-T(WS-R2)
+    END-PERFORM
+    .
+
+*> x_q[i] = H(I || u32str(q) || u16str(i) || u8str(0xff) || SEED)
+DERIVE-ELEMENT.
+    MOVE WS-KEY-ID TO WS-CH-ID
+    MOVE WS-Q TO WS-CH-Q
+    MOVE WS-I TO WS-CH-I
+    MOVE X"FF" TO WS-CH-J-X
+    MOVE LMS-SEED TO WS-CH-VAL
+    PERFORM HASH-CHAIN-BUF
+    .
+
+HASH-CHAIN-BUF.
+    COMPUTE WS-SHA-LEN = 23 + WS-N
+    CALL "SHA256" USING WS-SHA-MODE WS-CHAIN-BUF WS-SHA-LEN WS-SHA-OUT WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0 MOVE 1 TO WS-ANY-ERR END-IF
+    MOVE WS-SHA-OUT(1:32) TO WS-VAL
+    .
+
+*> Steps WS-FROM up to but not including WS-TO of chain WS-I
+RUN-CHAIN.
+    MOVE WS-KEY-ID TO WS-CH-ID
+    MOVE WS-Q TO WS-CH-Q
+    MOVE WS-I TO WS-CH-I
+    PERFORM VARYING WS-J FROM WS-FROM BY 1 UNTIL WS-J >= WS-TO
+        MOVE WS-J TO WS-CH-J
+        MOVE WS-VAL TO WS-CH-VAL
+        PERFORM HASH-CHAIN-BUF
+    END-PERFORM
+    .
+
+*> From the p chain ends in WS-PB-Y to the leaf value in WS-VAL
+HASH-LEAF.
+    MOVE WS-KEY-ID TO WS-PB-ID
+    MOVE WS-Q TO WS-PB-Q
+    MOVE X"8080" TO WS-PB-D
+    COMPUTE WS-PB-LEFT = 22 + WS-P * WS-N
+    MOVE 1 TO WS-PB-IX
+    IF WS-PB-LEFT > 4096
+        MOVE "I" TO WS-SHA-MODE
+        PERFORM UNTIL WS-PB-LEFT <= 4096
+            MOVE 4096 TO WS-SHA-LEN
+            CALL "SHA256" USING WS-SHA-MODE WS-PB-BLK(WS-PB-IX) WS-SHA-LEN WS-SHA-OUT WS-SHA-ERR
+            IF WS-SHA-ERR NOT = 0 MOVE 1 TO WS-ANY-ERR END-IF
+            MOVE "U" TO WS-SHA-MODE
+            SUBTRACT 4096 FROM WS-PB-LEFT
+            ADD 1 TO WS-PB-IX
+        END-PERFORM
+        MOVE "E" TO WS-SHA-MODE
+    END-IF
+    MOVE WS-PB-LEFT TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-PB-BLK(WS-PB-IX) WS-SHA-LEN WS-SHA-OUT WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0 MOVE 1 TO WS-ANY-ERR END-IF
+    MOVE "B" TO WS-SHA-MODE
+
+    MOVE WS-KEY-ID TO WS-ND-ID
+    COMPUTE WS-ND-R = WS-LEAVES + WS-Q
+    MOVE X"8282" TO WS-ND-D
+    MOVE WS-SHA-OUT(1:32) TO WS-ND-VAL(1:32)
+    COMPUTE WS-SHA-LEN = 22 + WS-N
+    PERFORM HASH-NODE-BUF
+    .
+
+HASH-INTERIOR.
+    MOVE WS-KEY-ID TO WS-ND-ID
+    MOVE WS-R2 TO WS-ND-R
+    MOVE X"8383" TO WS-ND-D
+    COMPUTE WS-SHA-LEN = 22 + 2 * WS-N
+    PERFORM HASH-NODE-BUF
+    .
+
+HASH-NODE-BUF.
+    CALL "SHA256" USING WS-SHA-MODE WS-NODE-BUF WS-SHA-LEN WS-SHA-OUT WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0 MOVE 1 TO WS-ANY-ERR END-IF
+    MOVE WS-SHA-OUT(1:32) TO WS-VAL
+    .
+
+*> The p digits of Q || Cksm(Q)
+MESSAGE-DIGITS.
+    MOVE WS-KEY-ID TO WS-MS-ID
+    MOVE WS-Q TO WS-MS-Q
+    MOVE X"8181" TO WS-MS-D
+    MOVE WS-C(1:WS-N) TO WS-MS-REST(1:WS-N)
+    IF WS-MSG-LEN > 0
+        MOVE WS-MSG(1:WS-MSG-LEN) TO WS-MS-REST(WS-N + 1:WS-MSG-LEN)
+    END-IF
+    COMPUTE WS-PB-LEFT = 22 + WS-N + WS-MSG-LEN
+    MOVE 1 TO WS-PB-IX
+    IF WS-PB-LEFT > 4096
+        MOVE "I" TO WS-SHA-MODE
+        MOVE 4096 TO WS-SHA-LEN
+        CALL "SHA256" USING WS-SHA-MODE WS-MS-BLK(1) WS-SHA-LEN WS-SHA-OUT WS-SHA-ERR
+        IF WS-SHA-ERR NOT = 0 MOVE 1 TO WS-ANY-ERR END-IF
+        MOVE "E" TO WS-SHA-MODE
+        SUBTRACT 4096 FROM WS-PB-LEFT
+        MOVE 2 TO WS-PB-IX
+    END-IF
+    MOVE WS-PB-LEFT TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-MS-BLK(WS-PB-IX) WS-SHA-LEN WS-SHA-OUT WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0 MOVE 1 TO WS-ANY-ERR END-IF
+    MOVE "B" TO WS-SHA-MODE
+    MOVE WS-SHA-OUT(1:32) TO WS-QV-HASH
+
+    MOVE 0 TO WS-DIG-CNT WS-CKSM
+    PERFORM VARYING WS-DB FROM 1 BY 1 UNTIL WS-DB > WS-N
+        MOVE WS-QB(WS-DB) TO WS-BYTE-NO
+        PERFORM SPLIT-BYTE
+    END-PERFORM
+    PERFORM VARYING WS-DK FROM 1 BY 1 UNTIL WS-DK > WS-DIG-CNT
+        COMPUTE WS-CKSM = WS-CKSM + WS-TOP - WS-DIG(WS-DK)
+    END-PERFORM
+    MULTIPLY WS-SHIFT BY WS-CKSM
+    DIVIDE WS-CKSM BY 256 GIVING WS-BYTE-NO REMAINDER WS-REST
+    PERFORM SPLIT-BYTE
+    MOVE WS-REST TO WS-BYTE-NO
+    PERFORM SPLIT-BYTE
+    .
+
+*> Highest digit first
+SPLIT-BYTE.
+    ADD WS-PER-BYTE TO WS-DIG-CNT
+    PERFORM VARYING WS-DK FROM WS-DIG-CNT BY -1 UNTIL WS-DK = WS-DIG-CNT - WS-PER-BYTE
+        DIVIDE WS-BYTE-NO BY WS-BASE GIVING WS-BYTE-NO REMAINDER WS-DV
+        MOVE WS-DV TO WS-DIG(WS-DK)
+    END-PERFORM
+    .
+
+SIGN-MESSAGE.
+    MOVE LMS-TREE-TYPE TO WS-TREE-TYPE
+    MOVE LMS-OTS-TYPE TO WS-OTS-TYPE
+    PERFORM SET-PARAMETERS
+    IF WS-PARM-OK = 0 OR WS-H > 10 OR LMS-LEAF >= WS-LEAVES OR LMS-MSG-LEN > 4096
+        EXIT PARAGRAPH
+    END-IF
+    MOVE LMS-KEY-ID TO WS-KEY-ID
+    MOVE LMS-MSG-LEN TO WS-MSG-LEN
+    IF WS-MSG-LEN > 0
+        MOVE LMS-MSG(1:WS-MSG-LEN) TO WS-MSG
+    END-IF
+    IF LMS-HAVE-LEAVES = 1
+        PERFORM VARYING WS-Q FROM 0 BY 1 UNTIL WS-Q >= WS-LEAVES
+            MOVE LMS-LEAF-VALUE(WS-Q + 1) TO WS-T(WS-LEAVES + WS-Q)
+        END-PERFORM
+        PERFORM FOLD-TREE
+    ELSE
+        PERFORM BUILD-TREE
+    END-IF
+    PERFORM PUT-PUBLIC-KEY
+    MOVE LMS-LEAF TO WS-Q
+    IF LMS-OP = "R"
+        MOVE LMS-RANDOMIZER TO WS-C
+    ELSE
+        *> Index 0xfffd is above every chain number, so it is used for nothing else
+        MOVE 0 TO WS-I
+        MOVE WS-KEY-ID TO WS-CH-ID
+        MOVE WS-Q TO WS-CH-Q
+        MOVE X"FFFD" TO WS-CH-I-X
+        MOVE X"FF" TO WS-CH-J-X
+        MOVE LMS-SEED TO WS-CH-VAL
+        PERFORM HASH-CHAIN-BUF
+        MOVE WS-VAL TO WS-C
+    END-IF
+    PERFORM MESSAGE-DIGITS
+
+    MOVE LOW-VALUES TO LMS-SIG
+    MOVE WS-Q TO WS-U32
+    MOVE WS-U32X TO LMS-SIG(1:4)
+    MOVE WS-OTS-TYPE TO WS-U32
+    MOVE WS-U32X TO LMS-SIG(5:4)
+    MOVE WS-C(1:WS-N) TO LMS-SIG(9:WS-N)
+    COMPUTE WS-POS = 9 + WS-N
+    PERFORM VARYING WS-I FROM 0 BY 1 UNTIL WS-I >= WS-P
+        PERFORM DERIVE-ELEMENT
+        MOVE 0 TO WS-FROM
+        MOVE WS-DIG(WS-I + 1) TO WS-TO
+        PERFORM RUN-CHAIN
+        MOVE WS-VAL(1:WS-N) TO LMS-SIG(WS-POS:WS-N)
+        ADD WS-N TO WS-POS
+    END-PERFORM
+    MOVE WS-TREE-TYPE TO WS-U32
+    MOVE WS-U32X TO LMS-SIG(WS-POS:4)
+    ADD 4 TO WS-POS
+    COMPUTE WS-R = WS-LEAVES + WS-Q
+    PERFORM VARYING WS-LVL FROM 1 BY 1 UNTIL WS-LVL > WS-H
+        DIVIDE WS-R BY 2 GIVING WS-R2 REMAINDER WS-ODD
+        IF WS-ODD = 1
+            MOVE WS-T(WS-R - 1)(1:WS-N) TO LMS-SIG(WS-POS:WS-N)
+        ELSE
+            MOVE WS-T(WS-R + 1)(1:WS-N) TO LMS-SIG(WS-POS:WS-N)
+        END-IF
+        MOVE WS-R2 TO WS-R
+        ADD WS-N TO WS-POS
+    END-PERFORM
+    COMPUTE LMS-SIG-LEN = WS-POS - 1
+    MOVE 0 TO LMS-STATUS
+    .
+
+VERIFY-ONE.
+    IF LMS-PUB-LEN > 56 OR LMS-MSG-LEN > 4096 OR LMS-SIG-LEN > 32768
+        EXIT PARAGRAPH
+    END-IF
+    MOVE LMS-PUB(1:56) TO WS-KEY
+    MOVE LMS-PUB-LEN TO WS-KEY-LEN
+    MOVE LMS-MSG-LEN TO WS-MSG-LEN
+    IF WS-MSG-LEN > 0
+        MOVE LMS-MSG(1:WS-MSG-LEN) TO WS-MSG
+    END-IF
+    MOVE 1 TO WS-SIG-AT
+    MOVE LMS-SIG-LEN TO WS-SIG-END
+    PERFORM CHECK-SIGNATURE
+    IF WS-GOOD = 1 AND WS-POS = WS-SIG-END + 1
+        MOVE 0 TO LMS-STATUS
+    END-IF
+    .
+
+*> The LMS signature that starts at WS-SIG-AT, over WS-MSG, with key WS-KEY.
+*> On success WS-GOOD is 1 and WS-POS is the byte after the signature.
+CHECK-SIGNATURE.
+    MOVE 0 TO WS-GOOD
+    IF WS-KEY-LEN < 24
+        EXIT PARAGRAPH
+    END-IF
+    MOVE WS-KEY(1:4) TO WS-U32X
+    PERFORM TAKE-SMALL
+    MOVE WS-DV TO WS-TREE-TYPE
+    MOVE WS-KEY(5:4) TO WS-U32X
+    PERFORM TAKE-SMALL
+    MOVE WS-DV TO WS-OTS-TYPE
+    PERFORM SET-PARAMETERS
+    IF WS-PARM-OK = 0 OR WS-KEY-LEN NOT = 24 + WS-N
+        EXIT PARAGRAPH
+    END-IF
+    COMPUTE WS-NEED = 12 + (1 + WS-P + WS-H) * WS-N
+    IF WS-SIG-AT + WS-NEED - 1 > WS-SIG-END
+        EXIT PARAGRAPH
+    END-IF
+    MOVE WS-KEY(9:16) TO WS-KEY-ID
+    MOVE LMS-SIG(WS-SIG-AT:4) TO WS-U32X
+    PERFORM TAKE-SMALL
+    MOVE WS-DV TO WS-Q
+    MOVE LMS-SIG(WS-SIG-AT + 4:4) TO WS-U32X
+    PERFORM TAKE-SMALL
+    IF WS-Q >= WS-LEAVES OR WS-DV NOT = WS-OTS-TYPE
+        EXIT PARAGRAPH
+    END-IF
+    COMPUTE WS-POS = WS-SIG-AT + 8
+    MOVE LMS-SIG(WS-POS:WS-N) TO WS-C
+    ADD WS-N TO WS-POS
+    PERFORM MESSAGE-DIGITS
+    PERFORM VARYING WS-I FROM 0 BY 1 UNTIL WS-I >= WS-P
+        MOVE LMS-SIG(WS-POS:WS-N) TO WS-VAL
+        MOVE WS-DIG(WS-I + 1) TO WS-FROM
+        MOVE WS-TOP TO WS-TO
+        PERFORM RUN-CHAIN
+        MOVE WS-VAL(1:WS-N) TO WS-PB-Y(WS-I * WS-N + 1:WS-N)
+        ADD WS-N TO WS-POS
+    END-PERFORM
+    MOVE LMS-SIG(WS-POS:4) TO WS-U32X
+    PERFORM TAKE-SMALL
+    IF WS-DV NOT = WS-TREE-TYPE
+        EXIT PARAGRAPH
+    END-IF
+    ADD 4 TO WS-POS
+    PERFORM HASH-LEAF
+    COMPUTE WS-R = WS-LEAVES + WS-Q
+    PERFORM UNTIL WS-R = 1
+        DIVIDE WS-R BY 2 GIVING WS-R2 REMAINDER WS-ODD
+        IF WS-ODD = 1
+            MOVE LMS-SIG(WS-POS:WS-N) TO WS-ND-VAL(1:WS-N)
+            MOVE WS-VAL(1:WS-N) TO WS-ND-VAL(WS-N + 1:WS-N)
+        ELSE
+            MOVE WS-VAL(1:WS-N) TO WS-ND-VAL(1:WS-N)
+            MOVE LMS-SIG(WS-POS:WS-N) TO WS-ND-VAL(WS-N + 1:WS-N)
+        END-IF
+        PERFORM HASH-INTERIOR
+        MOVE WS-R2 TO WS-R
+        ADD WS-N TO WS-POS
+    END-PERFORM
+    IF WS-VAL(1:WS-N) = WS-KEY(25:WS-N) AND WS-ANY-ERR = 0
+        MOVE 1 TO WS-GOOD
+    END-IF
+    .
+
+*> No type, level or leaf number reaches 2^25, so a larger one is refused as is
+TAKE-SMALL.
+    IF WS-U32-HI NOT = X"00" AND WS-U32-HI NOT = X"01"
+        MOVE 999999999 TO WS-DV
+    ELSE
+        MOVE WS-U32 TO WS-DV
+    END-IF
+    .
+
+*> Each level signs the public key of the next one, and the last the message
+VERIFY-HSS.
+    IF LMS-PUB-LEN < 28 OR LMS-PUB-LEN > 60 OR LMS-MSG-LEN > 4096
+        OR LMS-SIG-LEN < 4 OR LMS-SIG-LEN > 32768
+        EXIT PARAGRAPH
+    END-IF
+    MOVE LMS-PUB(1:4) TO WS-U32X
+    PERFORM TAKE-SMALL
+    MOVE WS-DV TO WS-HSS-L
+    MOVE LMS-SIG(1:4) TO WS-U32X
+    PERFORM TAKE-SMALL
+    IF WS-HSS-L < 1 OR WS-HSS-L > 8 OR WS-DV + 1 NOT = WS-HSS-L
+        EXIT PARAGRAPH
+    END-IF
+    COMPUTE WS-KEY-LEN = LMS-PUB-LEN - 4
+    MOVE LMS-PUB(5:WS-KEY-LEN) TO WS-KEY
+    MOVE LMS-SIG-LEN TO WS-SIG-END
+    MOVE 5 TO WS-SIG-AT
+    PERFORM VARYING WS-HSS-K FROM 1 BY 1 UNTIL WS-HSS-K >= WS-HSS-L
+        PERFORM TAKE-NEXT-KEY
+        IF WS-NEXT-LEN = 0
+            EXIT PARAGRAPH
+        END-IF
+        MOVE WS-NEXT-KEY(1:WS-NEXT-LEN) TO WS-MSG
+        MOVE WS-NEXT-LEN TO WS-MSG-LEN
+        PERFORM CHECK-SIGNATURE
+        IF WS-GOOD = 0
+            EXIT PARAGRAPH
+        END-IF
+        MOVE WS-NEXT-KEY TO WS-KEY
+        MOVE WS-NEXT-LEN TO WS-KEY-LEN
+        COMPUTE WS-SIG-AT = WS-POS + WS-NEXT-LEN
+    END-PERFORM
+    MOVE LMS-MSG-LEN TO WS-MSG-LEN
+    IF WS-MSG-LEN > 0
+        MOVE LMS-MSG(1:WS-MSG-LEN) TO WS-MSG
+    END-IF
+    PERFORM CHECK-SIGNATURE
+    IF WS-GOOD = 1 AND WS-POS = WS-SIG-END + 1
+        MOVE 0 TO LMS-STATUS
+    END-IF
+    .
+
+*> The signed public key follows the signature, whose length the current key gives
+TAKE-NEXT-KEY.
+    MOVE 0 TO WS-NEXT-LEN
+    MOVE WS-KEY(1:4) TO WS-U32X
+    PERFORM TAKE-SMALL
+    MOVE WS-DV TO WS-TREE-TYPE
+    MOVE WS-KEY(5:4) TO WS-U32X
+    PERFORM TAKE-SMALL
+    MOVE WS-DV TO WS-OTS-TYPE
+    PERFORM SET-PARAMETERS
+    IF WS-PARM-OK = 0
+        EXIT PARAGRAPH
+    END-IF
+    COMPUTE WS-POS = WS-SIG-AT + 12 + (1 + WS-P + WS-H) * WS-N
+    IF WS-POS + 55 > WS-SIG-END
+        EXIT PARAGRAPH
+    END-IF
+    MOVE LMS-SIG(WS-POS:56) TO WS-NEXT-KEY
+    MOVE WS-NEXT-KEY(1:4) TO WS-U32X
+    PERFORM TAKE-SMALL
+    EVALUATE WS-DV
+        WHEN 5 THRU 9   MOVE 56 TO WS-NEXT-LEN
+        WHEN 10 THRU 14 MOVE 48 TO WS-NEXT-LEN
+    END-EVALUATE
+    .
+
+END PROGRAM LMS.
