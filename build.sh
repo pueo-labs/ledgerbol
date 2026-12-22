@@ -3168,6 +3168,291 @@ run_model_tests() {
     rm -rf "$work"
 }
 
+run_cli_hardening_tests() {
+    echo "=== Running the command-line tools with wrong arguments, odd input and full disks ==="
+    local work
+    work="$(mktemp -d /tmp/ledgerbol-cli.XXXXXX)"
+    WORK="$work" ROOT="$ROOT_DIR" python3 -I - <<'PYEOF'
+import csv, os, pty, re, select, shutil, struct, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
+work, root = os.environ["WORK"], os.environ["ROOT"]
+bins, bad = root + "/bin/", []
+
+def check(ok, what, seen=""):
+    if not ok:
+        bad.append(what)
+        print(f"FAIL: {what}: {str(seen)[:400]}")
+
+def run(cwd, *cmd, limit=None, secs=60):
+    """limit: no file may grow past this many KB, which is how a full disk looks to the program"""
+    name = cmd[0] if "/" in cmd[0] else bins + cmd[0]
+    if limit is None: full = [name, *cmd[1:]]
+    else: full = ["bash", "-c", 'trap "" XFSZ; ulimit -f "$0"; exec "$@"', str(limit), name, *cmd[1:]]
+    try: r = subprocess.run(full, cwd=os.path.join(work, cwd), stdin=subprocess.DEVNULL, capture_output=True, timeout=secs)
+    except subprocess.TimeoutExpired: return "timeout", "", ""
+    return r.returncode, r.stdout.decode("latin-1"), r.stderr.decode("latin-1")
+
+def path(*p): return os.path.join(work, *p)
+def rd(*p):
+    try: return open(path(*p), "rb").read()
+    except OSError: return b""
+def wr(data, *p): open(path(*p), "wb").write(data if isinstance(data, bytes) else data.encode())
+def clone(new, old="base"): shutil.copytree(path(old), path(new)); return new
+
+def send(d, agent, seq, date, acct, lines):
+    wr(f"H|{agent}|{seq}|{date}|{acct}\n".encode() + b"".join(l + b"\n" for l in lines), d, "drop.pipe")
+    r = run(d, "ledgerbol-inbox", "BUILD", "drop.pipe", f"inbox/{agent}.txn")
+    if r[0]: sys.exit(f"FAIL: fixture {agent} {r}")
+def close(d, date):
+    r = run(d, "ledgerbol-batch", date)
+    if r[0]: sys.exit(f"FAIL: fixture close {date} {r}")
+    for f in os.listdir(path(d, "inbox")): os.remove(path(d, "inbox", f))
+
+# 0. The quick start of the README, as written
+os.mkdir(path("quick"))
+mk = next((l for l in open(root + "/README.md") if l.startswith("mkdir ")), "true")
+subprocess.run(["bash", "-c", mk], cwd=path("quick"))
+r = run("quick", "ledgerbol-init")
+check(r[0] == 0 and rd("quick", "master", "control.dat"), "the quick start of the README makes a ledger", r)
+for doc in ("README.md", "docs/security.md", "docs/cli-contract.md"):
+    for link in re.findall(r"\]\(([^)#:]+)[)#]", open(f"{root}/{doc}", encoding="utf-8").read()):
+        check(os.path.exists(os.path.join(root, os.path.dirname(doc), link)), f"dead link in {doc}", link)
+
+# The ledger for the rest: odd texts, a very large balance, and long lists
+for d in ("inbox", "master", "schedules", "reports/advice"): os.makedirs(path("base", d))
+run("base", "ledgerbol-init", "20261201")
+send("base", "OPERATOR", 1, "20261202", "12000000", [b"D|BIG|XFR|51000000|20000002| |9000000000000.00|0|NONE|FUNDING"]
+     + [b"D|%s%d|LIM|%d|%d| |0.00|0|%s|OFF" % (l, a, a, a, l) for a in (20000001, 20000002) for l in (b"TXN", b"DAY")])
+send("base", "RESEARCHER", 1, "20261202", "20000001", [b'D|A,B"C|XFR|20000001|20000002| |1.00|0|NONE|say "hi", \xc2\x9b2J\x7f'])
+close("base", "20261202")
+send("base", "CODER", 1, "20261203", "20000002", [b"D|TENMILLION|XFR|20000002|20000001| |10000000|0|NONE|LARGE"])
+send("base", "RESEARCHER", 2, "20261203", "20000001",
+     [b"D|HOLD-%02d|HLD|20000001|20000002| |1|20261231|NONE|H" % i for i in range(10)]
+     + [b"D|PEND-%02d|XFR|20000001|20000002| |300.5|0|NONE|P" % i for i in range(9)]
+     + [b"D|REJ-%02d|XFR|20000001|77777777| |1.00|0|NONE|R" % i for i in range(29)] + [b"D|R\xc2\x9bEND|XFR|20000001|77777777| |1.00|0|NONE|R"])
+close("base", "20261203")
+r = run("base", "ledgerbol", "status")
+check("VERIFIED-MANIFEST" in r[1] and " / 10 / 30 " in r[1], "the fixture holds 10 items and refuses 30", r)
+
+# 1. BUILD takes a value as it is or refuses it
+HEAD = "H|CODER|7|20261202|20000002\n"
+def build(row, head=HEAD, out="t.txn"):
+    wr(head + row + "\n", "base", "t.pipe")
+    return run("base", "ledgerbol-inbox", "BUILD", "t.pipe", out)
+def row(ref="R", code="XFR", dr="20000002", cr="20000001", flag=" ", amount="1.00", date="0", fee="NONE", memo="M"):
+    return "|".join(("D", ref, code, dr, cr, flag, amount, date, fee, memo))
+for a in ("1,250.00", "abc", "12 50", "12.345", "99999999999999.00", "-5.00", "1e3", ".", "1.2.3", "+4"):
+    r = build(row(amount=a)); check(r[0] == 1 and "amount" in r[2] and not rd("base", "t.txn"), f"BUILD refuses the amount {a}", r)
+for name, line in {"account": row(dr="200000021"), "reference": row(ref="THIRTEEN-CHAR"), "code": row(code="TRANSFER"), "fee": row(fee="STDX9"),
+                   "memo": row(memo="M" * 69), "bar": row(memo="A|B"), "date": row(date="2026123"[:7] + "111"), "letters": row(cr="2000000A")}.items():
+    r = build(line); check(r[0] == 1 and not rd("base", "t.txn"), f"BUILD refuses a wrong {name}", r)
+for name, head in {"agent": "H|LONG-AGENT-NAME|1|20261202|1\n", "file number": "H|CODER|1234567|20261202|1\n"}.items():
+    r = build(row(), head); check(r[0] == 1 and not rd("base", "t.txn"), f"BUILD refuses a wrong {name}", r)
+for a, cents in {"1250": 125000, "1250.5": 125050, "0.05": 5, ".5": 50, "7.": 700, "": 0, "9999999999999.99": 999999999999999}.items():
+    r = build(row(amount=a)); check(r[0] == 0 and rd("base", "t.txn").splitlines()[1][33:48] == b"%015d" % cents, f"BUILD takes the amount {a or 'empty'}", (r, rd("base", "t.txn")))
+r = build("D|S|xfr|21|22||1|||"); check(r[0] == 0 and rd("base", "t.txn").splitlines()[1][13:33] == b"XFR0000002100000022 ", "BUILD takes short account numbers and empty fields", (r, rd("base", "t.txn")))
+good = rd("base", "t.txn")
+r = build(row(amount="abc")); check(r[0] == 1 and rd("base", "t.txn") == good, "a bad pipe file leaves the earlier inbox file alone", r)
+
+# 2. BUILD replaces only inbox files, and notices a full disk
+before = (HEAD + row() + "\n").encode(); staged = lambda: wr(before, "base", "s.pipe")
+staged()
+r = run("base", "ledgerbol-inbox", "BUILD", "s.pipe", "s.pipe"); check(r[0] == 4 and rd("base", "s.pipe") == before, "BUILD does not replace its input", r)
+staged(); clone("eat"); ctrl = rd("base", "master/control.dat")
+r = run("eat", "ledgerbol-inbox", "BUILD", "s.pipe", "master/control.dat"); check(r[0] == 4 and rd("eat", "master/control.dat") == ctrl, "BUILD does not replace a ledger file", r)
+r = run("base", "ledgerbol-inbox", "BUILD", "s.pipe", "full.txn", limit=0); check(r[0] == 4 and "BUILD OK" not in r[1], "BUILD on a full disk", r)
+os.mkdir(path("base", "my dir"))
+r = run("base", "ledgerbol-inbox", "BUILD", "s.pipe", "my dir/CODER.txn"); check(r[0] == 0 and rd("base", "my dir/CODER.txn") and not rd("base", "my"), "BUILD takes a path with a space", r)
+
+# 3. CHECK refuses what the close refuses
+many = "\n".join(row(ref=f"N{i}") for i in range(257))
+r = build(many, out="many.txn"); check(r[0] == 1 and "256" in r[2] and not rd("base", "many.txn"), "BUILD refuses 257 details", r)
+r = build("\n".join(many.split("\n")[:256]), out="many.txn"); check(r[0] == 0, "BUILD takes 256 details", r)
+rows = rd("base", "many.txn").splitlines()
+def checked(name, lines, code):
+    wr(b"".join(l + b"\n" for l in lines), "base", name)
+    r = run("base", "ledgerbol-inbox", "CHECK", name); check(r[0] == (1 if code else 0) and code in r[2], f"CHECK {name} gives {code or 'PASS'}", r)
+t = rows[-1]
+checked("m256.txn", rows, "")
+checked("m257.txn", rows[:-1] + [rows[1], b"T%06d%017d%012d" % (257, 25700, 257 * 40000003) + t[36:]], "E008")
+r = build(row(), out="one.txn"); one = rd("base", "one.txn").splitlines()
+checked("late.txn", one + [one[1]], "E004")
+checked("inbox/WRONG.txn", one, "E002"); checked("inbox/CODER.txn", one, "")
+for f in ("WRONG.txn", "CODER.txn"): os.remove(path("base", "inbox", f))
+
+# 4. The report shows whole amounts, and only checks it has evidence for
+def report(d, *a, **k): return run(d, "ledgerbol-report", *a, **k)
+r = report("base", "2"); rep = rd("base", "reports/greenbar.g0002.txt").decode("latin-1")
+check(r[0] == 0 and len(re.findall(r"20000002 .*-900\d{10}\.\d\d", rep)) == 2 and "9000000000060.00" in rep, "the report shows balances over 10 digits", (r, [l for l in rep.splitlines() if "20000002" in l][:2]))
+check(rep.isascii() and "R??END" in rep and rep.count("  PASS") >= 7, "the report shows bytes that control a terminal as ?", [l for l in rep.splitlines() if "END" in l])
+clone("nosum"); os.remove(path("nosum", "master/summary.g0002")); r = report("nosum"); rep = rd("nosum", "reports/greenbar.txt").decode("latin-1")
+check(r[0] == 1 and "PASS" not in rep and "UNKNOWN" in rep and "NOT VERIFIED" in rep, "a report without a summary shows no PASS", r)
+clone("forged"); m = rd("forged", "master/master.g0002"); m = bytearray(m)
+m[m.index(b"20000001") + 56] ^= 0x10; wr(bytes(m), "forged", "master/master.g0002")
+r = report("forged"); rep = rd("forged", "reports/greenbar.txt").decode("latin-1")
+tb = [l for l in rep.splitlines() if "GENERAL LEDGER TRIAL BALANCE" in l]
+check(r[0] == 1 and "NOT VERIFIED" in rep and tb and "FAIL" in tb[0], "a report on a changed master", (r, tb))
+report("base", "0000"); rep = rd("base", "reports/greenbar.g0000.txt").decode("latin-1")
+tip = rd("base", "master/control.dat").decode("latin-1")
+check("UNKNOWN" in rep and tip[76:140] not in rep and "2026-12-03" not in rep, "the opening generation does not show the seal of a later one", rep[:700])
+for a in (["foo"], ["1", "2"], [""], ["00001"], ["-1"]): r = report("base", *a); check(r[0] == 2 and "USAGE" in r[2], f"report with {a}", r)
+r = report("base", "9"); check(r[0] == 4, "report on a generation that does not exist", r)
+
+# 5. The CSV files keep every column, and no journal is left out
+r = run("base", "ledgerbol-export"); check(r[0] == 0, "export", r)
+raw = rd("base", "reports/journal.csv"); table = list(csv.reader(raw.decode("latin-1").splitlines()))
+hit = [x for x in table if x[3] == 'A,B"C']
+check(len(table) > 5 and {len(x) for x in table} == {12} and hit and hit[0][11] == 'say "hi", ??2J?', "every row of journal.csv has 12 columns", (hit, [l for l in raw.splitlines() if b"A,B" in l][:1]))
+check(raw.isascii(), "journal.csv has only printable characters")
+accounts = list(csv.reader(rd("base", "reports/accounts.csv").decode("latin-1").splitlines()))
+check(len({len(x) for x in accounts}) == 1 and any(re.match(r"-900\d{10}\.", x[6]) for x in accounts), "accounts.csv", accounts[:2])
+clone("gap"); os.remove(path("gap", "master/journal.g0001")); r = run("gap", "ledgerbol-export"); check(r[0] == 4 and "journal.g0001" in r[2], "export with a missing journal", r)
+r = run("forged", "ledgerbol-export"); check(r[0] == 1 and "not verified" in r[2], "export of a changed master", r)
+
+# 6. A file that was not written is not reported as written
+for tool in ("ledgerbol-report", "ledgerbol-export"):
+    d = clone("dir-" + tool); shutil.rmtree(path(d, "reports")); r = run(d, tool)
+    check(r[0] == 4 and "Cannot write reports/" in r[2] and "rote" not in r[1], f"{tool} without reports/", r)
+    r = run("base", tool, limit=1); check(r[0] == 4 and "Cannot write reports/" in r[2], f"{tool} on a full disk", r)
+for a in ([], ["--json"]):
+    r = run("base", "ledgerbol", "receipt", "--out", "full.out", *a, limit=0); check(r[0] == 4 and not r[1], f"receipt {a} on a full disk", r)
+    os.remove(path("base", "full.out"))
+    r = run("base", "ledgerbol", "receipt", "--out", "ok.out", *a); check(r[0] == 0 and rd("base", "ok.out"), f"receipt {a}", r); os.remove(path("base", "ok.out"))
+
+# 7. Paths and values are used whole or refused
+long = work + "/" + "p" * (192 - len(work) - 1)
+os.symlink(path("base"), long); clone("other", "quick"); os.symlink(path("other"), long + "-B")
+r = run("base", "ledgerbol", "status", "--workspace", long); check(r[0] == 0 and "g0002" in r[1], "a workspace of 192 characters", r)
+r = run("base", "ledgerbol", "status", "--workspace", long + "-B"); check(r[0] == 2 and not r[1], "a workspace of 194 characters", r)
+deep = path("base", "d" * 100); os.makedirs(deep + "/" + "e" * 100)
+out = deep + "/" + "e" * 100 + "/"; out += "f" * (261 - len(out))
+r = run("base", "ledgerbol", "receipt", "--out", out); check(r[0] == 2 and not os.listdir(os.path.dirname(out)), "a receipt path of 261 characters", r)
+os.mkdir(path("base", "junk"))
+for a in (["receipt", "--out", "--json"], ["receipt", "--out", ""], ["status", "--workspace", ""], ["status", "--workspace", "--json"], ["version", "x"], ["--version", "x"],
+          ["--help", "x"], ["-h", "x"], ["lookup", "--agent", "--seq", "--seq", "1", "--ref", "X"], ["lookup", "--agent", "CODER", "--seq", "1", "--ref", "--json"]):
+    r = run("base/junk", "ledgerbol", *a, *(["--workspace", ".."] if a[0] in ("receipt", "lookup") else [])); check(r[0] == 2 and r[2], f"ledgerbol {a}", r)
+check(not os.listdir(path("base", "junk")), "no file was made out of an option", os.listdir(path("base", "junk")))
+clone("seal"); wr(b"", "seal", "master/holds.g0001")
+r = run("seal/master", "ledgerbol", "receipt", "--workspace", "..", "--out", "holds.g0001"); check(r[0] == 4 and rd("seal", "master/holds.g0001") == b"", "a receipt does not replace an empty sealed file", r)
+
+# 8. Exit codes and messages as docs/cli-contract.md says
+for tool, args, code in (("ledgerbol-inbox", [], 2), ("ledgerbol-inbox", ["BUILD", "s.pipe"], 2), ("ledgerbol-inbox", ["CHECK", "one.txn", "x"], 2), ("ledgerbol-inbox", ["CHECK", "none.txn"], 4),
+                         ("ledgerbol-inbox", ["BUILD", "none.pipe", "x.txn"], 4), ("ledgerbol-export", ["x"], 2), ("ledgerbol-inquiry", ["x"], 2),
+                         ("ledgerbol-lab", ["ILLIQUIDITY", "BAD-POST"], 2), ("ledgerbol-lab", ["AUDIT-SCOPE", "STRESS"], 2)):
+    r = run("base", tool, *args, secs=5); check(r[0] == code and r[2] and not r[1], f"{tool} {args} exits {code}", r)
+os.mkdir(path("empty"))
+for tool in ("ledgerbol-report", "ledgerbol-export", "ledgerbol-inquiry"): r = run("empty", tool); check(r[0] == 4 and r[2] and not r[1], f"{tool} without a ledger exits 4", r)
+for args in (["ILLIQUIDITY", "STRESS"], ["AUDIT-SCOPE"], ["LOAN-CREATION", "STRESS"]): r = run("base", "ledgerbol-lab", *args); check(r[0] == 0, f"lab {args}", r)
+r = run("base", "ledgerbol", "explain", "L001"); check("capital" in r[1], "explain L001", r)
+r = run("base", "ledgerbol", "help"); check(all(v in r[1] for v in ("BAD-POST", "MERCHANT-SHORT", "RESERVE-SHORT")), "help names every lab variant")
+contract = open(root + "/docs/cli-contract.md", encoding="utf-8").read()
+for text in ("mkdir -p inbox master schedules reports/advice", "mkdir -p preview", "ledgerbol-report 0001", "MERCHANT-SHORT", "Exit `0` whatever the evidence state"):
+    check(text in contract, "docs/cli-contract.md documents", text)
+r = run("forged", "ledgerbol", "status"); check(r[0] == 0 and "INVALID" in r[1], "status exits 0 and names the state", r)
+shutil.copy(root + "/build.sh", path("base", "build.sh")); r = run("base", "/bin/bash", "build.sh", "tset", secs=20); check(r[0] == 2 and "tset" in r[2], "build.sh with an unknown command", r)
+for a in (["window.sh", "abc"], ["window.sh", "0"], ["faults.sh", "abc"], ["ledgers.sh"]): r = run("base", "/bin/bash", f"{root}/tools/{a[0]}", *a[1:], secs=8); check(r[0] == 2 and "USAGE" in r[2], f"tools/{a}", r)
+r = run("base", "/bin/bash", root + "/tools/window.sh", "1", "no/such/dir.csv", secs=8); check(r[0] == 4, "window.sh with a csv path that cannot be written", r[::2])
+
+# 9. The screens. A VT52 is enough: move, clear, print.
+class Screen:
+    def __init__(s, d, limit=None):
+        s.fd, sub = pty.openpty(); s.cell = [[" "] * 80 for _ in range(24)]; s.r = s.c = 0; s.rest = b""
+        cmd = [bins + "ledgerbol-inquiry"] if limit is None else ["bash", "-c", 'trap "" XFSZ; ulimit -f "$0"; exec "$1"', str(limit), bins + "ledgerbol-inquiry"]
+        s.p = subprocess.Popen(cmd, cwd=path(d), stdin=sub, stdout=sub, stderr=sub, close_fds=True, env={**os.environ, "TERM": "vt52", "LINES": "24", "COLUMNS": "80"})
+        os.close(sub); s.draw(3)
+    def draw(s, first=2):
+        wait = first
+        while select.select([s.fd], [], [], wait)[0]:
+            try: got = os.read(s.fd, 65536)
+            except OSError: break
+            if not got: break
+            s.feed(got); wait = 0.25
+        return s.text()
+    def feed(s, data):
+        b = s.rest + data; i = 0; s.rest = b""
+        while i < len(b):
+            ch = b[i]
+            if ch == 27:
+                if i + 1 >= len(b) or (b[i + 1] == 89 and i + 3 >= len(b)): s.rest = b[i:]; return
+                op = chr(b[i + 1]); i += 2
+                if op == "Y": s.r, s.c = min(23, b[i] - 32), min(79, b[i + 1] - 32); i += 2
+                elif op == "H": s.r = s.c = 0
+                elif op == "A": s.r = max(0, s.r - 1)
+                elif op == "B": s.r = min(23, s.r + 1)
+                elif op == "C": s.c = min(79, s.c + 1)
+                elif op == "D": s.c = max(0, s.c - 1)
+                elif op in "JK":
+                    s.cell[s.r][s.c:] = [" "] * (80 - s.c)
+                    if op == "J":
+                        for r in range(s.r + 1, 24): s.cell[r] = [" "] * 80
+                continue
+            if ch == 13: s.c = 0
+            elif ch == 10: s.r = min(23, s.r + 1)
+            elif ch == 8: s.c = max(0, s.c - 1)
+            elif ch == 9: s.c = min(79, s.c // 8 * 8 + 8)
+            elif ch >= 32:
+                s.cell[s.r][min(79, s.c)] = chr(ch); s.c = min(80, s.c + 1)
+            i += 1
+    def text(s): return "\n".join("".join(r).rstrip() for r in s.cell)
+    def key(s, k):
+        if s.p.poll() is not None: return s.text()
+        os.write(s.fd, k.encode() + b"\r"); return s.draw()
+    def end(s):
+        s.key("Q")
+        try: rc = s.p.wait(5)
+        except subprocess.TimeoutExpired: s.p.kill(); s.p.wait(); rc = "timeout"
+        os.close(s.fd); return rc
+
+def lists():
+    s = Screen("base"); got = {"menu": s.text()}
+    for k in ("A", "20000002", "E", "N", "N", "R", "N", "N", "X", "N", "N", "N", "G", "N", "V"): got[k + str(len(got))] = s.key(k)
+    for _ in range(9): got["V-last"] = s.key("N")
+    got["back"] = s.key("M"); got["rc"] = s.end(); return got
+def receipt(limit):
+    s = Screen("base" if limit is None else clone("y-full"), limit); t = s.key("Y"); return t, s.end()
+def newest():
+    clone("many"); j = rd("many", "master/journal.g0001"); one = next(l for l in j.splitlines(True) if b"20000001" in l[45:53])
+    wr(one * 1100 + j, "many", "master/journal.g0001")
+    s = Screen("many"); m = s.text(); t = s.key("20000002"); s.end(); return m, t, (len(one) and (1100 + sum(len(rd("many", f"master/journal.g000{g}").splitlines()) - (1100 if g == 1 else 0) for g in (1, 2))))
+def hangup():
+    s = Screen("base"); os.close(s.fd)
+    try: return s.p.wait(5)
+    except subprocess.TimeoutExpired: s.p.kill(); return "still running"
+def no_input():
+    with open(path("no-input.out"), "wb") as f:
+        try: rc = subprocess.run([bins + "ledgerbol-inquiry"], cwd=path("base"), stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.PIPE, env={**os.environ, "TERM": "xterm"}, timeout=3).returncode
+        except subprocess.TimeoutExpired: rc = "timeout"
+    return rc, os.path.getsize(path("no-input.out"))
+with ThreadPoolExecutor(4) as pool:
+    jobs = [pool.submit(f, *a) for f, a in ((lists, ()), (receipt, (None,)), (receipt, (0,)), (newest, ()), (hangup, ()), (no_input, ()))]
+    got, y_ok, y_full, many, hung, none = [j.result() for j in jobs]
+keys = list(got.values())
+menu, acct, jrn, e1, e2, e3, r1, r2, r3, x1, x2, x3, x4, g1, g2, v1 = keys[:16]
+check(re.search(r"OPEN HOLDS: 000010  HITL: 000010$", menu, re.M), "the menu shows both counts whole", menu.splitlines()[8:10])
+check("TB:0.00" in menu and "PAGE 1 OF" in acct and re.search(r"20000002 .*TOO LARGE", acct), "a balance that does not fit is not cut", [l for l in acct.splitlines() if "20000002" in l])
+check("TOO LARGE" in jrn and "TENMILLION" not in jrn and "PAGE 1 OF 1" in jrn, "the account journal", jrn)
+check("HOLD-06" in e1 and "HOLD-07" not in e1 and "HOLD-09" in e2 and "PAGE 2 OF 2" in e2 and "HOLD-09" in e3, "holds have pages, and N stops at the last one", e2)
+refs = lambda t: set(re.findall(r"PEND-\d\d|TENMILLION", t))
+check(len(refs(e1) | refs(e2)) == 10, "every pending item is on a page", (refs(e1), refs(e2)))
+refused = lambda t: set(re.findall(r"REJ-\d\d", t))
+check("PAGE 1 OF 3" in r1 and len(refused(r1 + r2 + r3)) == 29 and "REJ-28" in r3, "rejects have pages", r3)
+check("PAGE 1 OF 4" in x1 and len(refused(x1 + x2 + x3 + x4)) == 29 and "REJ-28" in x4, "exceptions have pages", x4)
+check(re.search(r"PAGE 1 OF \d", g1), "guardrails have pages", g1)
+vs = v1 + got["V-last"]
+check("10,000,000.00" in vs and re.search(r"PAYER HAS : 9,00\d,\d{3},", vs) and "AMOUNT    : 0,000,000.00" not in vs, "the approval screen shows the whole amount", vs)
+check(got["rc"] == 0, "the cockpit exits cleanly", got["rc"])
+check("WROTE reports/shift-receipt.g0002.txt" in y_ok[0] and b"REJ-28" in rd("base", "reports/shift-receipt.g0002.txt"), "Y names the file it wrote", y_ok[0].splitlines()[21:22])
+check("NOT WRITTEN" in y_full[0], "Y on a full disk", y_full[0].splitlines()[21:22])
+check("BIG" in many[1] and "NEWEST 1024" in many[1] and "PARTIAL VIEW" in many[1], "a long journal keeps its newest rows, and says so", many[1])
+check(re.search(r"JOURNAL LEGS : +%d " % many[2], many[0]), "the menu counts all journal rows", (many[2], many[0].splitlines()[8:10]))
+check(hung != "still running", "the cockpit ends when its terminal is gone", hung)
+check(none[0] == 4 and none[1] < 100000, "the cockpit ends when there is no input", none)
+if bad: sys.exit(f"{len(bad)} command-line checks failed")
+print("PASS: amounts, fields and paths are taken whole or refused; report, CSV and screens show whole amounts and every row; failed writes are reported")
+PYEOF
+    rm -rf "$work"
+}
+
 run_wave22_tests() {
     if [ ! -x bin/test-bench-oracle ] || [ ! -x bin/ledgerbol-gen ]; then
         return 0
@@ -3702,6 +3987,7 @@ run_tests() {
     run_file_block_tests
     run_ledger_corpus
     run_evidence_review_tests
+    run_cli_hardening_tests
     run_batch_tests
     run_security_tests
     run_v2_tests
@@ -3733,6 +4019,16 @@ run_tests() {
     cat "$wit_log"
     rm -f "$lms_log" "$wit_log"
 }
+
+# A misspelled command must not look like tests that passed
+case "${1:-}" in
+    ""|build|test|bench|model|window|faults) ;;
+    test-v3|test-w8|test-w15|test-w16|test-w17|test-w18|test-w1920|test-w21|test-w22|test-w28|test-w29|test-w30) ;;
+    *)
+        echo "USAGE: ./build.sh [build|test|bench|model|window|faults|test-v3|test-w<number>]" >&2
+        echo "Unknown command: $1" >&2
+        exit 2 ;;
+esac
 
 build_audit
 run_audit

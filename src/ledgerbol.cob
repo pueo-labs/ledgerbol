@@ -86,14 +86,18 @@ COPY "pend-rec.cpy".
 01  WS-ARGC                   PIC 9(4) COMP-5 VALUE 0.
 01  WS-ARG-I                  PIC 9(4) COMP-5 VALUE 0.
 01  WS-CMD                    PIC X(32) VALUE SPACES.
-01  WS-ARG-VAL                PIC X(256) VALUE SPACES.
-01  WS-ARG-UP                 PIC X(256) VALUE SPACES.
+*> Wider than any path taken below, so that a longer one is seen and refused
+01  WS-ARG-VAL                PIC X(1024) VALUE SPACES.
+01  WS-ARG-UP                 PIC X(1024) VALUE SPACES.
 01  WS-EXPECT                 PIC X(1) VALUE "N".
 
 01  WS-WORKSPACE              PIC X(192) VALUE ".".
 01  WS-WS-SEEN                PIC 9 VALUE 0.
 01  WS-OUT-PATH               PIC X(256) VALUE SPACES.
 01  WS-OUT-SEEN               PIC 9 VALUE 0.
+01  WS-OUT-LEN                PIC 9(4) COMP-5 VALUE 0.
+01  WS-LAST-LINE              PIC X(1024) VALUE SPACES.
+01  WS-READ-BACK              PIC X(1024) VALUE SPACES.
 01  WS-JSON-MODE              PIC 9 VALUE 0.
 01  WS-EXPLAIN-CODE           PIC X(8) VALUE SPACES.
 
@@ -145,13 +149,16 @@ MAIN-PARA.
     ACCEPT WS-CMD FROM ARGUMENT-VALUE
     MOVE FUNCTION UPPER-CASE(FUNCTION TRIM(WS-CMD)) TO WS-CMD
 
+    IF WS-ARGC > 1 AND (WS-CMD = "HELP" OR WS-CMD = "--HELP" OR WS-CMD = "-H"
+        OR WS-CMD = "VERSION" OR WS-CMD = "--VERSION")
+        DISPLAY "USAGE ERROR: " FUNCTION LOWER-CASE(FUNCTION TRIM(WS-CMD))
+                " takes no extra operands" UPON SYSERR
+        MOVE 2 TO RETURN-CODE
+        STOP RUN
+    END-IF
+
     EVALUATE WS-CMD
         WHEN "HELP"
-            IF WS-ARGC > 1
-                DISPLAY "USAGE ERROR: help takes no extra operands" UPON SYSERR
-                MOVE 2 TO RETURN-CODE
-                STOP RUN
-            END-IF
             PERFORM PRINT-HELP
             MOVE 0 TO RETURN-CODE
             STOP RUN
@@ -245,7 +252,10 @@ PRINT-HELP.
     DISPLAY "  bin/ledgerbol-reconcile <A> <uA> <B> <uB> <swap> [--json]"
     DISPLAY "  bin/ledgerbol-inquiry                        3270-style green/amber/mono console"
     DISPLAY "  bin/ledgerbol-mcp --snapshot <dir> --principal <id>"
-    DISPLAY "  bin/ledgerbol-lab <LOAN-CREATION|ILLIQUIDITY|AUDIT-SCOPE> [BASE|STRESS]"
+    DISPLAY "  bin/ledgerbol-lab <LOAN-CREATION|ILLIQUIDITY|AUDIT-SCOPE> [variant]"
+    DISPLAY "                                               LOAN-CREATION: BASE STRESS BAD-POST"
+    DISPLAY "                                               MERCHANT-SHORT RESERVE-SHORT"
+    DISPLAY "                                               ILLIQUIDITY: BASE STRESS  AUDIT-SCOPE: BASE"
     DISPLAY " "
     DISPLAY "EXAMPLE:"
     DISPLAY "  ./bin/ledgerbol status --workspace ./my-bank --json"
@@ -262,6 +272,18 @@ PARSE-SNAPSHOT-OPTIONS.
         ACCEPT WS-ARG-VAL FROM ARGUMENT-VALUE
         MOVE FUNCTION UPPER-CASE(FUNCTION TRIM(WS-ARG-VAL)) TO WS-ARG-UP
         EVALUATE TRUE
+            WHEN (WS-EXPECT = "W" OR WS-EXPECT = "O")
+                AND (WS-ARG-VAL = SPACES OR WS-ARG-UP(1:2) = "--")
+                DISPLAY "CLI USAGE ERROR: Missing value for option" UPON SYSERR
+                MOVE 2 TO RETURN-CODE
+                STOP RUN
+            WHEN (WS-EXPECT = "W" AND WS-ARG-VAL(193:) NOT = SPACES)
+                OR (WS-EXPECT = "O" AND WS-ARG-VAL(257:) NOT = SPACES)
+                *> A path that is cut short can name another ledger
+                DISPLAY "CLI USAGE ERROR: Path too long (192 characters for --workspace, 256 for --out)"
+                    UPON SYSERR
+                MOVE 2 TO RETURN-CODE
+                STOP RUN
             WHEN WS-EXPECT = "W"
                 MOVE FUNCTION TRIM(WS-ARG-VAL) TO WS-WORKSPACE
                 MOVE "N" TO WS-EXPECT
@@ -315,6 +337,12 @@ PARSE-SNAPSHOT-OPTIONS.
     .
 
 TAKE-LOOKUP-VALUE.
+    IF WS-ARG-UP = "--AGENT" OR WS-ARG-UP = "--SEQ" OR WS-ARG-UP = "--REF"
+        OR WS-ARG-UP = "--WORKSPACE" OR WS-ARG-UP = "--JSON"
+        DISPLAY "CLI USAGE ERROR: Missing value for option" UPON SYSERR
+        MOVE 2 TO RETURN-CODE
+        STOP RUN
+    END-IF
     *> A value that would be cut short must not match something else
     IF WS-EXPECT = "S"
         IF FUNCTION TRIM(WS-ARG-VAL) IS NUMERIC AND WS-ARG-VAL(7:) = SPACES
@@ -692,6 +720,13 @@ EMIT-RECEIPT.
         MOVE SPACES TO FD-OUT-REC
         MOVE 0 TO WS-IN-MASTER
         INSPECT WS-OUT-PATH TALLYING WS-IN-MASTER FOR ALL "master/"
+        *> From inside master/ only the name shows a sealed file: holds.g0001
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-OUT-PATH)) TO WS-OUT-LEN
+        IF WS-OUT-LEN > 6
+            IF WS-OUT-PATH(WS-OUT-LEN - 5:2) = ".g" AND WS-OUT-PATH(WS-OUT-LEN - 3:4) IS NUMERIC
+                ADD 1 TO WS-IN-MASTER
+            END-IF
+        END-IF
         IF WS-OUT-PATH(1:5) = "/dev/"
             *> A device such as /dev/stdout: never read from it
             MOVE "35" TO WS-FSTAT
@@ -725,7 +760,6 @@ EMIT-RECEIPT.
         END-IF
         IF WS-JSON-MODE = 1
             MOVE WS-JSON-BUF TO FD-OUT-REC
-            WRITE FD-OUT-REC
         ELSE
             MOVE "LEDGERBOL REPRODUCIBLE SHIFT RECEIPT (SYNTHETIC UNITS ONLY)" TO FD-OUT-REC
             WRITE FD-OUT-REC
@@ -745,9 +779,31 @@ EMIT-RECEIPT.
             WRITE FD-OUT-REC
             MOVE SPACES TO FD-OUT-REC
             STRING "MANIFEST-SEAL=" FUNCTION TRIM(WS-MF-SEAL) DELIMITED BY SIZE INTO FD-OUT-REC
-            WRITE FD-OUT-REC
         END-IF
+        MOVE FD-OUT-REC TO WS-LAST-LINE
+        WRITE FD-OUT-REC
         CLOSE OUT-FILE
+        *> CLOSE does not report a full disk: read the last line back. A device
+        *> cannot be read back.
+        IF WS-OUT-PATH(1:5) NOT = "/dev/"
+            MOVE SPACES TO WS-READ-BACK
+            MOVE 0 TO WS-EOF
+            OPEN INPUT OUT-FILE
+            IF WS-FSTAT NOT = "00" MOVE 1 TO WS-EOF END-IF
+            PERFORM UNTIL WS-EOF = 1
+                READ OUT-FILE INTO WS-READ-BACK
+                    AT END MOVE 1 TO WS-EOF
+                END-READ
+                IF WS-FSTAT(1:1) > "1" MOVE 1 TO WS-EOF END-IF
+            END-PERFORM
+            CLOSE OUT-FILE
+            IF WS-READ-BACK NOT = WS-LAST-LINE
+                DISPLAY "RECEIPT ERROR: Cannot write " FUNCTION TRIM(WS-OUT-PATH)
+                        " completely" UPON SYSERR
+                MOVE 4 TO RETURN-CODE
+                EXIT PARAGRAPH
+            END-IF
+        END-IF
         IF WS-JSON-MODE = 1
             DISPLAY FUNCTION TRIM(WS-JSON-BUF)
         ELSE
@@ -836,7 +892,7 @@ DO-EXPLAIN.
         WHEN "H001"
             DISPLAY "H001: Held in HITL approval suspense queue. Awaiting operator APR or REJ in next batch."
         WHEN "L001"
-            DISPLAY "L001: Money-lab transfer refused: borrower funds insufficient under STRESS test."
+            DISPLAY "L001: Money-lab transfer refused: the loan is above the cap of 5 times the bank's capital."
         WHEN "L002"
             DISPLAY "L002: Money-lab interbank return refused: merchant funds insufficient at Bank B."
         WHEN "L003"
