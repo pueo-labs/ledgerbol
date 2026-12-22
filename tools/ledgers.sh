@@ -175,14 +175,37 @@ def interest(l):
     l.put("control.dat", s[:12] + c[12:140] + b"%06d%06d%06dOK\n" % (len(m), holds, pend))
 interest(l)
 
+l = case("valid-all-evidence-removed", "PASS", "-", "Every manifest and Merkle root deleted: looks like an old ledger, see SPEC 9.3")
+for g in range(1, TIP + 1): os.remove(l.path("manifest.g%04d" % g)); os.remove(l.path("merkle.g%04d" % g))
+l = case("valid-set-back-one-night", "PASS", "-", "Control file of the night before, later files still there: see SPEC 9.3")
+def set_control(l, g):
+    rows = lambda f, at, c: sum(r[at:at + 1] == c for r in l.get("%s.g%04d" % (f, g)).split(b"\n"))
+    l.put("control.dat", l.get("summary.g%04d" % g)[:12] + (sha(l.get("master.g%04d" % g)) + l.chain(g)).encode() + b"%06d%06d%06dOK\n" % (len(l.accounts(g)), rows("holds", 59, b"O"), rows("pending", 71, b"P")))
+set_control(l, 3)
+
 # Rule 1
 case("control-cut", "FAIL", "1", "Malformed master/control.dat").edit("control.dat", b"OK\n", b"")
 case("control-not-committed", "FAIL", "1", "Malformed master/control.dat").edit("control.dat", b"OK\n", b"NO\n")
 # Rule 2
 l = case("opening-unbalanced", "FAIL", "2", "Genesis trial balance nonzero"); l.add(0, b"20000001", -1); l.reseal(1)
+def order(l, g):
+    r = l.accounts(g); r[1], r[2] = r[2], r[1]; l.put("master.g%04d" % g, b"".join(r)); l.reseal(max(g, 1))
+order(case("opening-not-in-order", "FAIL", "2", "[g0000]: Master record that is damaged or not in order"), 0)
+def sign(l, g, zero):
+    r = l.accounts(g)
+    for i, x in enumerate(r):
+        if (l.cents(x) == 0) == zero: r[i] = x[:57] + (b"\x0d" if zero else bytes([x[57] & 0xf0 | 0xa])) + x[58:]; break
+    l.put("master.g%04d" % g, b"".join(r)); l.reseal(max(g, 1))
 # Rule 3
 for f in ("master", "journal", "summary"):
     l = case("missing-" + f, "FAIL", "3", "[g0002]: Cannot open " + f); os.remove(l.path(f + ".g0002"))
+def summary(l, g, at, new): s = l.get("summary.g%04d" % g); l.put("summary.g%04d" % g, s[:at] + new + s[at + len(new):]); l.reseal(g)
+summary(case("summary-invariant-failed", "FAIL", "3", "[g0002]: Summary of another generation"), 2, 75, b"N")
+summary(case("summary-dry-run", "FAIL", "3", "[g0002]: Summary of another generation"), 2, 12, b"Y")
+summary(case("summary-other-generation", "FAIL", "3", "[g0002]: Summary of another generation"), 2, 0, b"0001")
+l = case("summary-second-line", "FAIL", "3", "[g0002]: Summary is not one complete line"); s = l.get("summary.g0002"); l.reseal(2); l.put("summary.g0002", s + s); l.manifest(2, l.chain(1), l.chain(2), "20261203")
+l = case("date-goes-back", "FAIL", "3", "[g0003]: Business date 20261202 is before 20261203")
+l.put("journal.g0003", l.get("journal.g0003").replace(b"000320261204", b"000320261202")); summary(l, 3, 4, b"20261202")
 # Rule 4
 l = case("journal-unbalanced", "FAIL", "4", "Journal legs do not sum to 0.00")
 r = leg(l, 2, b"LUNCH", b"+"); l.edit("journal.g0002", r, r[:62] + b"%015d" % 351 + r[77:]); l.add(2, b"20000002", 1); l.reseal(2)
@@ -190,7 +213,12 @@ l = case("journal-row-from-elsewhere", "FAIL", "4", "Journal row that is damaged
 r = leg(l, 2, b"LUNCH", b"+"); l.edit("journal.g0002", r, b"0001" + r[4:]); l.reseal(2)
 l = case("journal-row-other-date", "FAIL", "4", "Journal row that is damaged or from another generation")
 r = leg(l, 2, b"LUNCH", b"+"); l.edit("journal.g0002", r, r[:4] + b"20261202" + r[12:]); l.reseal(2)
+l = case("journal-not-in-order", "FAIL", "4", "[g0002]: Journal rows not in order")
+r = l.get("journal.g0002").split(b"\n"); r[1], r[2] = r[2], r[1]; l.put("journal.g0002", b"\n".join(r)); l.reseal(2)
 # Rule 5
+order(case("master-not-in-order", "FAIL", "5", "[g0004]: Master record that is damaged or not in order"), 4)
+sign(case("balance-bad-sign", "FAIL", "5", "[g0004]: Master record that is damaged or not in order"), 4, False)
+sign(case("balance-negative-zero", "FAIL", "5", "[g0004]: Master record that is damaged or not in order"), 4, True)
 l = case("balance-moved", "FAIL", "5", "Roll-forward mismatch acct 20000002"); l.add(4, b"20000002", 500); l.add(4, b"20000003", -500); l.reseal(4)
 l = case("account-removed", "FAIL", "5", "[g0004]: ")
 recs = [r for r in l.accounts(4) if r[:8] != b"20000050"]; l.put("master.g0004", b"".join(recs)); l.reseal(4)
@@ -199,6 +227,8 @@ l.edit("control.dat", b"%06d" % (len(recs) + 1), b"%06d" % len(recs))
 l = case("escrow-released", "FAIL", "6", "Escrow conservation mismatch")
 r = [x for x in l.get("holds.g0004").split(b"\n") if x[:12].rstrip() == b"OPEN"][0]
 l.edit("holds.g0004", r, r[:59] + b"R" + r[60:]); l.reseal(4); l.edit("control.dat", b"000001000001OK" if b"000001000001OK" in l.get("control.dat") else b"000001000000OK", b"000000000001OK" if b"000001000001OK" in l.get("control.dat") else b"000000000000OK")
+l = case("escrow-blank-hold", "FAIL", "6", "[g0002]: Hold record that is blank or damaged"); l.put("holds.g0002", b"\n" + l.get("holds.g0002")); l.reseal(2)
+summary(case("escrow-total-in-summary", "FAIL", "6", "[g0002]: Summary has other digests or another escrow total"), 2, 96, b"+000000000000001")
 # Rule 7
 l = case("journal-changed", "FAIL", "7", "[g0002]: Chain seal mismatch"); l.edit("journal.g0002", b"LUNCH ", b"DINNER", 2)
 # Rule 8
@@ -212,12 +242,19 @@ l = case("manifest-seal-wrong", "FAIL", "8", "Manifest self-seal mismatch"); m =
 l = case("manifest-extra-line", "FAIL", "8", "[g0002]: Manifest header/chain/master mismatch"); l.put("manifest.g0002", l.get("manifest.g0002") + b"MF-NOTE|1\n")
 l = case("rejects-changed", "FAIL", "8", "Manifest REJECTS digest mismatch"); l.edit("rejects.g0001", b"REFUSED ", b"RETURNED")
 l = case("holds-missing", "FAIL", "8", "Manifest HOLDS digest mismatch"); os.remove(l.path("holds.g0003"))
+def rewrite(l, name, data, reman=True):
+    l.put(name + ".g0002", data)
+    if reman: l.manifest(2, l.chain(1), l.chain(2), "20261203")
+l = case("merkle-count-wrong", "FAIL", "8", "[g0002]: Merkle record is not in the fixed form"); m = l.get("merkle.g0002"); rewrite(l, "merkle", m[:17] + b"0099" + m[21:])
+l = case("merkle-second-line", "FAIL", "8", "[g0002]: Merkle record is not in the fixed form"); m = l.get("merkle.g0002"); rewrite(l, "merkle", m + m)
+l = case("manifest-other-order", "FAIL", "8", "[g0002]: Manifest is not in the fixed form"); m = l.get("manifest.g0002").split(b"\n"); m[5], m[6] = m[6], m[5]; rewrite(l, "manifest", b"\n".join(m), False)
+l = case("manifest-carriage-return", "FAIL", "8", "[g0002]: Manifest "); rewrite(l, "manifest", l.get("manifest.g0002").replace(b"\n", b"\r\n", 1), False)
 # Rule 9
 l = case("tip-master-other", "FAIL", "9", "Tip master hash != control.dat"); c = l.get("control.dat"); l.put("control.dat", flip(c, 12) if c[12:13] not in b"9" else flip(c, 13))
 l = case("tip-set-back", "FAIL", "9", "VERIFY FAIL"); l.edit("control.dat", b"0004", b"0003")
 l = case("tip-count-wrong", "FAIL", "9", "ACCOUNT_COUNT_MISMATCH"); c = l.get("control.dat"); l.put("control.dat", c[:140] + b"%06d" % (int(c[140:146]) + 1) + c[146:])
-l = case("tip-invariant-failed", "FAIL", "9", "INVARIANT_FAILED"); s = l.get("summary.g0004"); l.put("summary.g0004", s[:75] + b"N" + s[76:]); l.reseal(4)
-l = case("tip-dry-run", "FAIL", "9", "SUMMARY_MISMATCH"); s = l.get("summary.g0004"); l.put("summary.g0004", s[:12] + b"Y" + s[13:]); l.reseal(4)
+l = case("tip-invariant-failed", "FAIL", "3", "INVARIANT_FAILED"); s = l.get("summary.g0004"); l.put("summary.g0004", s[:75] + b"N" + s[76:]); l.reseal(4)
+l = case("tip-dry-run", "FAIL", "3", "SUMMARY_MISMATCH"); s = l.get("summary.g0004"); l.put("summary.g0004", s[:12] + b"Y" + s[13:]); l.reseal(4)
 # Rule 10
 case("checkpoint-of-a-fork", "FAIL", "10", "Fork/rewrite detected", source="fork").checkpoint(real_chk)
 l = case("checkpoint-rollback", "FAIL", "10", "Rollback detected")
