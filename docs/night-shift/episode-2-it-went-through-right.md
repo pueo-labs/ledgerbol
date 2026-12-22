@@ -50,7 +50,7 @@ $ ledgerbol explain E003
 E003: Identical replay skipped idempotently (same seq and exact inbox digest).
 ```
 
-*`Skipped=000001`. THE BATCH has seen this file before. THE BATCH has seen every file before. It moves on without comment, like a waiter.*
+*`Skipped=000001`. THE BATCH has seen this file before. It has decided not to make it awkward.*
 
 **OPS:** It ignored me.\
 **CODER:** It *recognized* you.\

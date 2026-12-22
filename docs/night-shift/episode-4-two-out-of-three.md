@@ -205,7 +205,7 @@ VERIFY RESULT: FAIL (0001 errors)
 |---|---|
 | Pens and notebooks | A witness has a key, and a state file with the last checkpoint it signed ([how to run one](../witness.md)) |
 | "The pen won't go" | `ledgerbol-witness` refuses a history that does not contain what it signed before. It does not matter who asks, or how the witness feels about it |
-| REVIEWER's new notebook | **A real limit.** Whoever can delete the state of a witness can make it forget. A witness on the operator's own machine is not one |
+| REVIEWER's new notebook | **A real limit.** Whoever can delete the state of a witness can make it forget. A witness on the operator's own machine is not one. In this demo all three are, and MOM's house is played by a folder |
 | Not a vote | One valid signature on another history fails the check, however many others agree |
 | The real bank fails too | On purpose. The check cannot know which history is the true one. It says that there are two |
 | The same signature twice | Two checkpoints signed by the operator with different histories show that the operator's key signed both. They do not show whose hand it was. Do not label the drawer |

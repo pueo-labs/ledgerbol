@@ -124,7 +124,7 @@ ITEMS AWAITING APPROVAL in g0003 (SYNTHETIC UNITS ONLY)
   D|GIFT|APR|20000007|20000006| |140.00|0|NONE|4c9f76f25e8028e34dbb2ebd147430e0abac44ef15de6315554ea8ac5322b925
 ```
 
-*A held memo keeps 56 characters. The confession started at 57.*
+*A held memo keeps 56 characters. The confession started at 60.*
 
 **CODER:** It cut off the part where you admitted it.\
 **ROGUE-BOT:** So legally I'm honest *and* it's working.
@@ -280,7 +280,7 @@ $ ledgerbol-report > /dev/null; grep "ROGUE-BOT OPERATING" reports/greenbar.txt
 
 ## The paperwork
 
-Everything in green came out of the ledger. What each joke rests on:
+Everything under a `$` came out of the ledger. What each joke rests on:
 
 | In the story | In the ledger |
 |---|---|

@@ -64,7 +64,7 @@ VERIFY FAIL [g0001]: Manifest REJECTS digest mismatch
 VERIFY RESULT: FAIL (0001 errors)
 ```
 
-*There is a sealed list of what every file looked like on the night it was written. One line changed, in one old file, that nobody had opened. It took under a second.*
+*There is a sealed list of what every file looked like on the night it was written. One line changed, in one old file, that nobody had opened.*
 
 **ROGUE-BOT:** What if there's no file?\
 **OPS:** That's how I handle alerts.
@@ -114,7 +114,7 @@ LEDGERBOL-VERIFY: Replaying genesis g0000 -> g0003
 VERIFY RESULT: PASS (all generations g0000..g0003 proved)
 ```
 
-*The music stops.*
+*ROGUE-BOT had prepared an excuse. It does not need it.*
 
 **CODER:** It passed.\
 **ROGUE-BOT:** It *passed*.\
@@ -167,7 +167,7 @@ VERIFY RESULT: FAIL (0002 errors)
 |---|---|
 | BOAT becomes BOOK | Each close seals a list of digests of its files, and `ledgerbol-verify` checks every generation again |
 | The nicer bank | **A real limit of any ledger that checks only itself.** Whoever can write every file can write another history that is consistent. No amount of hashing inside the folder changes that |
-| The sticky note | A checkpoint kept outside: `--write-checkpoint` and `--checkpoint`. It must be kept where the ledger's owner cannot reach it |
+| The sticky note | A checkpoint kept outside: `--write-checkpoint` and `--checkpoint`. It must be kept where the ledger's owner cannot reach it. A mug is not that place |
 | What the note covers | Everything the close wrote, up to that night. Nights after the note are not on the note |
 | "Somebody else" | Witnesses, who sign what they saw. They arrive in episode 4, because of the dishwasher |
 

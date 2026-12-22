@@ -24,7 +24,7 @@ bash tools/night-shift.sh play 1 # read along while the ledger answers live
 |---|---|---|
 | **ROGUE-BOT** | A boat | Has never been wrong, according to ROGUE-BOT |
 | **THE BATCH** | Nothing | Wakes up, closes the books, goes back to sleep. Speaks only in real output |
-| **OPERATOR** | To go home | The only human, and the only one who can say yes |
+| **OPERATOR** | To go home | The only human on staff, and the only one who can say yes |
 | **CODER** | To be listened to, once | Is right, too early, to the wrong people |
 | **OPS** | No more alerts | Has solved this by not reading them |
 | **REVIEWER** | To help | LGTM |
