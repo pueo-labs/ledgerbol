@@ -8,8 +8,17 @@ PROGRAM-ID. LEDGERBOL-VERIFY.
 *>   3. Trial balance (sum of master.g<k> balances = 0.00)
 *>   4. Escrow conservation (-GL(29000000) = sum of open holds in holds.g<k>)
 *>   5. Pure-COBOL SHA-256 chain continuity from g0000 to master/control.dat
+*> Options:
+*>   --write-checkpoint <file>  write the newest generation and the history hash
+*>   --checkpoint <file>        the ledger must contain such a checkpoint
+*>   --write-history <file>     what a witness needs to check a new checkpoint
+*>   --witness-policy <file> --witness-dir <dir>
+*>                              k of n witnesses must have signed this history
 
 ENVIRONMENT DIVISION.
+CONFIGURATION SECTION.
+SPECIAL-NAMES.
+    CLASS WITNESS-NAME IS "A" THRU "Z" "a" THRU "z" "0" THRU "9" "-" "_".
 INPUT-OUTPUT SECTION.
 FILE-CONTROL.
     SELECT CTRL-FILE ASSIGN TO "master/control.dat"
@@ -34,6 +43,12 @@ FILE-CONTROL.
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
     SELECT CHK-FILE ASSIGN TO WS-CHK-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT HIST-FILE ASSIGN TO WS-HIST-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT WPOL-FILE ASSIGN TO WS-WPOL-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
 
@@ -61,7 +76,13 @@ FD  MANIF-FILE.
 01  FD-MANIF-REC              PIC X(160).
 
 FD  CHK-FILE.
-01  FD-CHK-REC                PIC X(160).
+01  FD-CHK-REC                PIC X(200).
+
+FD  HIST-FILE.
+01  FD-HIST-REC               PIC X(200).
+
+FD  WPOL-FILE.
+01  FD-WPOL-REC               PIC X(200).
 
 WORKING-STORAGE SECTION.
 COPY "jrn-rec.cpy".
@@ -90,6 +111,53 @@ COPY "hold-rec.cpy".
 01  WS-CHK-GEN                PIC 9(4) VALUE 0.
 01  WS-CHK-HASH               PIC X(64) VALUE SPACES.
 01  WS-CHK-MATCHED            PIC 9 VALUE 0.
+01  WS-CHK-VER                PIC 9 VALUE 0.
+01  WS-CHK-DATE               PIC 9(8) VALUE 0.
+01  WS-CHK-HIST               PIC X(64) VALUE SPACES.
+01  WS-CHK-OK                 PIC 9 VALUE 0.
+01  WS-CHK-SAME               PIC 9 VALUE 0.
+01  WS-CHK-KEEP               PIC X(256) VALUE SPACES.
+01  WS-CHK-OUT                PIC X(256) VALUE SPACES.
+
+*> History hash after each generation, entry g + 1
+01  WS-ZEROS                  PIC X(64) VALUE ALL "0".
+01  WS-HIST                   PIC X(64) VALUE ALL "0".
+01  WS-HIST-SEAL              PIC X(64) VALUE ALL "0".
+01  WS-HIST-ERR               PIC 9 VALUE 0.
+01  WS-HIST-PATH              PIC X(256) VALUE SPACES.
+01  WS-HIST-OUT               PIC X(256) VALUE SPACES.
+01  WS-H                      PIC 9(5) COMP-5 VALUE 0.
+01  WS-HIST-TBL.
+    05 WS-HIST-ITEM OCCURS 10000 TIMES.
+       10 WHI-DATE            PIC 9(8).
+       10 WHI-CHAIN           PIC X(64).
+       10 WHI-SEAL            PIC X(64).
+       10 WHI-HIST            PIC X(64).
+
+01  WS-WPOL-PATH              PIC X(256) VALUE SPACES.
+01  WS-WDIR                   PIC X(200) VALUE SPACES.
+01  WS-WIT-K                  PIC 9(2) VALUE 0.
+01  WS-WIT-N                  PIC 9(2) VALUE 0.
+01  WS-WIT-LAG                PIC 9(4) VALUE 0.
+01  WS-WIT-LEDGER             PIC X(24) VALUE SPACES.
+01  WS-WIT-CNT                PIC 9(2) VALUE 0.
+01  WS-WIT-GOOD               PIC 9(2) VALUE 0.
+01  WS-WIT-TBL.
+    05 WS-WIT-ITEM OCCURS 16 TIMES.
+       10 WWT-ID              PIC X(12).
+       10 WWT-HEIGHT          PIC 9(2).
+       10 WWT-VALUE           PIC X(64).
+01  WS-WIT-LINE               PIC 9(4) VALUE 0.
+01  WS-WIT-PURPOSE            PIC X(16) VALUE "WITNESS-COSIGN".
+01  WS-WIT-SIG                PIC X(256) VALUE SPACES.
+01  WS-WIT-EXPIRY             PIC 9(8) VALUE 0.
+01  WS-WIT-STAT               PIC 9 VALUE 0.
+01  WS-WIT-BEHIND             PIC 9(4) VALUE 0.
+01  WS-HEX-MODE               PIC X(1) VALUE "D".
+01  WS-HEX-BYTES              PIC X(4096) VALUE SPACES.
+01  WS-HEX-LEN                PIC 9(4) COMP-5 VALUE 32.
+01  WS-HEX-TEXT               PIC X(8192) VALUE SPACES.
+01  WS-HEX-ERR                PIC 9 VALUE 0.
 01  WS-ARGC                   PIC 9(4) COMP-5 VALUE 0.
 01  WS-ARG-I                  PIC 9(4) COMP-5 VALUE 0.
 01  WS-ARG-VAL                PIC X(256) VALUE SPACES.
@@ -178,6 +246,13 @@ MAIN-PARA.
     PERFORM PARSE-VERIFY-ARGS
     IF WS-CHK-MODE = "R"
         PERFORM LOAD-EXTERNAL-CHECKPOINT
+        IF WS-CHK-OK = 0
+            MOVE 1 TO RETURN-CODE
+            STOP RUN
+        END-IF
+    END-IF
+    IF WS-WPOL-PATH NOT = SPACES
+        PERFORM LOAD-WITNESS-POLICY
     END-IF
 
     OPEN INPUT CTRL-FILE
@@ -225,8 +300,12 @@ MAIN-PARA.
 
     DISPLAY "LEDGERBOL-VERIFY: Replaying genesis g0000 -> g" WS-TIP-GEN
     PERFORM VERIFY-GENESIS
+    MOVE 0 TO WS-GEN WS-GEN-STR
+    MOVE WS-GENESIS-DATE TO WS-BUS-DATE
+    PERFORM EXTEND-HISTORY
     IF WS-CHK-MODE = "R" AND WS-CHK-GEN = 0
-        IF WS-CHAIN-HASH = WS-CHK-HASH
+        PERFORM COMPARE-CHECKPOINT
+        IF WS-CHK-SAME = 1
             MOVE 1 TO WS-CHK-MATCHED
         ELSE
             DISPLAY "VERIFY FAIL: Genesis chain seal mismatches external checkpoint"
@@ -235,9 +314,12 @@ MAIN-PARA.
     END-IF
 
     PERFORM VARYING WS-GEN FROM 1 BY 1 UNTIL WS-GEN > WS-TIP-GEN
+        MOVE WS-ZEROS TO WS-HIST-SEAL
         PERFORM VERIFY-GENERATION
+        PERFORM EXTEND-HISTORY
         IF WS-CHK-MODE = "R" AND WS-GEN = WS-CHK-GEN
-            IF WS-CHAIN-HASH = WS-CHK-HASH
+            PERFORM COMPARE-CHECKPOINT
+            IF WS-CHK-SAME = 1
                 MOVE 1 TO WS-CHK-MATCHED
             ELSE
                 DISPLAY "VERIFY FAIL: Fork/rewrite detected at checkpoint g" WS-CHK-GEN
@@ -272,6 +354,10 @@ MAIN-PARA.
         ADD 1 TO WS-FAILS
     END-IF
 
+    IF WS-WPOL-PATH NOT = SPACES
+        PERFORM CHECK-WITNESSES
+    END-IF
+
     IF WS-SIZE-ERR NOT = 0
         DISPLAY "VERIFY FAIL: Arithmetic size error during replay"
         ADD 1 TO WS-FAILS
@@ -282,6 +368,9 @@ MAIN-PARA.
     ELSE
         IF WS-CHK-MODE = "W"
             PERFORM WRITE-EXTERNAL-CHECKPOINT
+        END-IF
+        IF WS-HIST-OUT NOT = SPACES
+            PERFORM WRITE-HISTORY
         END-IF
         DISPLAY "VERIFY RESULT: PASS (all generations g0000..g" WS-TIP-GEN " proved)"
         MOVE 0 TO RETURN-CODE
@@ -297,13 +386,25 @@ PARSE-VERIFY-ARGS.
         MOVE FUNCTION UPPER-CASE(FUNCTION TRIM(WS-ARG-VAL)) TO WS-ARG-UP
         EVALUATE TRUE
             WHEN WS-EXPECT-CHK NOT = "N"
-                MOVE FUNCTION TRIM(WS-ARG-VAL) TO WS-CHK-PATH
-                MOVE WS-EXPECT-CHK TO WS-CHK-MODE
+                EVALUATE WS-EXPECT-CHK
+                    WHEN "H" MOVE WS-ARG-VAL TO WS-HIST-OUT
+                    WHEN "P" MOVE WS-ARG-VAL TO WS-WPOL-PATH
+                    WHEN "D" MOVE WS-ARG-VAL TO WS-WDIR
+                    WHEN OTHER
+                        MOVE FUNCTION TRIM(WS-ARG-VAL) TO WS-CHK-PATH
+                        MOVE WS-EXPECT-CHK TO WS-CHK-MODE
+                END-EVALUATE
                 MOVE "N" TO WS-EXPECT-CHK
             WHEN WS-ARG-UP = "--CHECKPOINT"
                 MOVE "R" TO WS-EXPECT-CHK
             WHEN WS-ARG-UP = "--WRITE-CHECKPOINT"
                 MOVE "W" TO WS-EXPECT-CHK
+            WHEN WS-ARG-UP = "--WRITE-HISTORY"
+                MOVE "H" TO WS-EXPECT-CHK
+            WHEN WS-ARG-UP = "--WITNESS-POLICY"
+                MOVE "P" TO WS-EXPECT-CHK
+            WHEN WS-ARG-UP = "--WITNESS-DIR"
+                MOVE "D" TO WS-EXPECT-CHK
             WHEN OTHER
                 DISPLAY "VERIFY USAGE ERROR: Unknown argument: " FUNCTION TRIM(WS-ARG-VAL)
                     UPON SYSERR
@@ -312,54 +413,260 @@ PARSE-VERIFY-ARGS.
         END-EVALUATE
     END-PERFORM
     IF WS-EXPECT-CHK NOT = "N"
-        DISPLAY "VERIFY USAGE ERROR: Missing path after checkpoint option" UPON SYSERR
+        OR (WS-WPOL-PATH = SPACES AND WS-WDIR NOT = SPACES)
+        OR (WS-WPOL-PATH NOT = SPACES AND WS-WDIR = SPACES)
+        DISPLAY "VERIFY USAGE ERROR: Missing path after an option, or only one of "
+                "--witness-policy and --witness-dir" UPON SYSERR
         MOVE 2 TO RETURN-CODE
         STOP RUN
     END-IF
     .
 
+*> Reads WS-CHK-PATH. WS-CHK-OK is 1 for a well-formed checkpoint.
 LOAD-EXTERNAL-CHECKPOINT.
+    MOVE 0 TO WS-CHK-OK WS-CHK-VER
     OPEN INPUT CHK-FILE
     IF WS-FSTAT NOT = "00"
         DISPLAY "VERIFY FAIL: Cannot open external checkpoint " FUNCTION TRIM(WS-CHK-PATH)
-        MOVE 1 TO RETURN-CODE
-        STOP RUN
+        EXIT PARAGRAPH
     END-IF
     MOVE SPACES TO FD-CHK-REC
-    READ CHK-FILE
-        AT END
-            DISPLAY "VERIFY FAIL: Empty external checkpoint file"
-            CLOSE CHK-FILE
-            MOVE 1 TO RETURN-CODE
-            STOP RUN
-    END-READ
-    CLOSE CHK-FILE
-    IF FD-CHK-REC(1:7) NOT = "CHK-V1|"
-        OR FD-CHK-REC(8:4) IS NOT NUMERIC
-        OR FD-CHK-REC(12:1) NOT = "|"
-        OR FUNCTION LENGTH(FUNCTION TRIM(FD-CHK-REC(13:64))) NOT = 64
-        DISPLAY "VERIFY FAIL: Malformed external checkpoint format"
-        MOVE 1 TO RETURN-CODE
-        STOP RUN
+    READ CHK-FILE END-READ
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "VERIFY FAIL: Empty external checkpoint file"
+        CLOSE CHK-FILE
+        EXIT PARAGRAPH
     END-IF
-    MOVE FD-CHK-REC(8:4)  TO WS-CHK-GEN
-    MOVE FD-CHK-REC(13:64) TO WS-CHK-HASH
+    EVALUATE TRUE
+        WHEN FD-CHK-REC(1:7) = "CHK-V1|" AND FD-CHK-REC(8:4) IS NUMERIC
+             AND FD-CHK-REC(12:1) = "|" AND FD-CHK-REC(77:) = SPACES
+             AND FUNCTION LENGTH(FUNCTION TRIM(FD-CHK-REC(13:64))) = 64
+            MOVE 1 TO WS-CHK-VER
+            MOVE FD-CHK-REC(8:4)   TO WS-CHK-GEN
+            MOVE FD-CHK-REC(13:64) TO WS-CHK-HASH
+        WHEN FD-CHK-REC(1:7) = "CHK-V2|" AND FD-CHK-REC(8:4) IS NUMERIC
+             AND FD-CHK-REC(12:1) = "|" AND FD-CHK-REC(13:8) IS NUMERIC
+             AND FD-CHK-REC(21:1) = "|" AND FD-CHK-REC(86:1) = "|"
+             AND FD-CHK-REC(151:) = SPACES
+             AND FUNCTION LENGTH(FUNCTION TRIM(FD-CHK-REC(22:64))) = 64
+             AND FUNCTION LENGTH(FUNCTION TRIM(FD-CHK-REC(87:64))) = 64
+            MOVE 2 TO WS-CHK-VER
+            MOVE FD-CHK-REC(8:4)   TO WS-CHK-GEN
+            MOVE FD-CHK-REC(13:8)  TO WS-CHK-DATE
+            MOVE FD-CHK-REC(22:64) TO WS-CHK-HASH
+            MOVE FD-CHK-REC(87:64) TO WS-CHK-HIST
+    END-EVALUATE
+    IF WS-CHK-VER > 0
+        MOVE 1 TO WS-CHK-OK
+        READ CHK-FILE
+            AT END CONTINUE
+            NOT AT END MOVE 0 TO WS-CHK-OK
+        END-READ
+    END-IF
+    CLOSE CHK-FILE
+    IF WS-CHK-OK = 0
+        DISPLAY "VERIFY FAIL: Malformed external checkpoint format"
+    END-IF
+    IF WS-CHK-OK = 1 AND WS-CHK-VER = 1
+        DISPLAY "VERIFY NOTE: this checkpoint is from before v5.4.0. It covers accounts and journals, "
+                "but not holds, approvals or rejects"
+    END-IF
+    .
+
+*> The checkpoint against the generation WS-CHK-GEN, which has been replayed
+COMPARE-CHECKPOINT.
+    COMPUTE WS-H = WS-CHK-GEN + 1
+    MOVE 0 TO WS-CHK-SAME
+    IF WHI-CHAIN(WS-H) = WS-CHK-HASH
+        AND (WS-CHK-VER = 1
+             OR (WHI-HIST(WS-H) = WS-CHK-HIST AND WHI-DATE(WS-H) = WS-CHK-DATE))
+        MOVE 1 TO WS-CHK-SAME
+    END-IF
     .
 
 WRITE-EXTERNAL-CHECKPOINT.
+    MOVE SPACES TO FD-CHK-REC
+    STRING "CHK-V2|" WS-TIP-GEN "|" WHI-DATE(WS-TIP-GEN + 1) "|" WS-CHAIN-HASH "|" WS-HIST
+        DELIMITED BY SIZE INTO FD-CHK-REC
+    END-STRING
+    MOVE FD-CHK-REC TO WS-CHK-KEEP
     OPEN OUTPUT CHK-FILE
+    IF WS-FSTAT = "00"
+        MOVE WS-CHK-KEEP TO FD-CHK-REC
+        WRITE FD-CHK-REC
+    END-IF
+    IF WS-FSTAT = "00" CLOSE CHK-FILE END-IF
     IF WS-FSTAT NOT = "00"
         DISPLAY "VERIFY FAIL: Cannot write checkpoint " FUNCTION TRIM(WS-CHK-PATH)
         MOVE 1 TO RETURN-CODE
         STOP RUN
     END-IF
-    MOVE SPACES TO FD-CHK-REC
-    STRING "CHK-V1|" WS-TIP-GEN "|" WS-CHAIN-HASH
-        DELIMITED BY SIZE INTO FD-CHK-REC
-    END-STRING
-    WRITE FD-CHK-REC
-    CLOSE CHK-FILE
     DISPLAY "CHECKPOINT WRITTEN: g" WS-TIP-GEN " -> " FUNCTION TRIM(WS-CHK-PATH)
+    .
+
+*> After generation WS-GEN: its row, and the hash over all rows so far
+EXTEND-HISTORY.
+    IF WS-HIST-SEAL = SPACES MOVE WS-ZEROS TO WS-HIST-SEAL END-IF
+    CALL "HIST-LINK" USING WS-HIST WS-GEN WS-BUS-DATE WS-CHAIN-HASH WS-HIST-SEAL WS-HIST-ERR
+    IF WS-HIST-ERR NOT = 0
+        DISPLAY "VERIFY FAIL [g" WS-GEN "]: History hash failed"
+        ADD 1 TO WS-FAILS
+    END-IF
+    COMPUTE WS-H = WS-GEN + 1
+    MOVE WS-BUS-DATE   TO WHI-DATE(WS-H)
+    MOVE WS-CHAIN-HASH TO WHI-CHAIN(WS-H)
+    MOVE WS-HIST-SEAL  TO WHI-SEAL(WS-H)
+    MOVE WS-HIST       TO WHI-HIST(WS-H)
+    .
+
+WRITE-HISTORY.
+    MOVE WS-HIST-OUT TO WS-HIST-PATH
+    OPEN OUTPUT HIST-FILE
+    MOVE "HIST-V1" TO FD-HIST-REC
+    IF WS-FSTAT = "00" WRITE FD-HIST-REC END-IF
+    PERFORM VARYING WS-GEN FROM 0 BY 1 UNTIL WS-GEN > WS-TIP-GEN OR WS-FSTAT NOT = "00"
+        COMPUTE WS-H = WS-GEN + 1
+        MOVE SPACES TO FD-HIST-REC
+        STRING "HIST|" WS-GEN "|" WHI-DATE(WS-H) "|" WHI-CHAIN(WS-H) "|" WHI-SEAL(WS-H)
+            DELIMITED BY SIZE INTO FD-HIST-REC
+        WRITE FD-HIST-REC
+        IF WS-GEN = 9999 EXIT PERFORM END-IF
+    END-PERFORM
+    MOVE SPACES TO FD-HIST-REC
+    STRING "HIST-END|" WS-TIP-GEN DELIMITED BY SIZE INTO FD-HIST-REC
+    IF WS-FSTAT = "00" WRITE FD-HIST-REC END-IF
+    IF WS-FSTAT = "00" CLOSE HIST-FILE END-IF
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "VERIFY FAIL: Cannot write history " FUNCTION TRIM(WS-HIST-OUT)
+        MOVE 1 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    DISPLAY "HISTORY WRITTEN: g0000..g" WS-TIP-GEN " -> " FUNCTION TRIM(WS-HIST-OUT)
+    .
+
+*> W-HDR|k(2)|n(2)|lag(4)|ledger-id(24), then n rows W-KEY|witness(12)|hh|value(64).
+*> The policy belongs to the person who verifies, not to the ledger.
+LOAD-WITNESS-POLICY.
+    MOVE 0 TO WS-WIT-CNT WS-WIT-K WS-WIT-LINE
+    MOVE 1 TO WS-WIT-STAT
+    OPEN INPUT WPOL-FILE
+    IF WS-FSTAT = "00"
+        MOVE 0 TO WS-WIT-STAT
+        PERFORM UNTIL WS-WIT-STAT = 1
+            MOVE SPACES TO FD-WPOL-REC
+            READ WPOL-FILE END-READ
+            IF WS-FSTAT = "10" EXIT PERFORM END-IF
+            ADD 1 TO WS-WIT-LINE
+            IF WS-FSTAT NOT = "00" OR WS-WIT-LINE > 200 MOVE 1 TO WS-WIT-STAT END-IF
+            IF FD-WPOL-REC NOT = SPACES AND FD-WPOL-REC(1:1) NOT = "#"
+                PERFORM TAKE-WITNESS-ROW
+            END-IF
+        END-PERFORM
+        CLOSE WPOL-FILE
+    END-IF
+    IF WS-WIT-STAT = 1 OR WS-WIT-K = 0 OR WS-WIT-CNT NOT = WS-WIT-N
+        DISPLAY "VERIFY FAIL: witness policy " FUNCTION TRIM(WS-WPOL-PATH)
+                " cannot be read or is not valid (line " WS-WIT-LINE ")"
+        MOVE 1 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    .
+
+TAKE-WITNESS-ROW.
+    IF WS-WIT-K = 0
+        IF FD-WPOL-REC(1:6) = "W-HDR|" AND FD-WPOL-REC(7:2) IS NUMERIC AND FD-WPOL-REC(9:1) = "|"
+            AND FD-WPOL-REC(10:2) IS NUMERIC AND FD-WPOL-REC(12:1) = "|"
+            AND FD-WPOL-REC(13:4) IS NUMERIC AND FD-WPOL-REC(17:1) = "|"
+            AND FD-WPOL-REC(18:24) NOT = SPACES AND FD-WPOL-REC(42:) = SPACES
+            AND FD-WPOL-REC(7:2) <= FD-WPOL-REC(10:2) AND FD-WPOL-REC(10:2) <= "16"
+            MOVE FD-WPOL-REC(7:2)   TO WS-WIT-K
+            MOVE FD-WPOL-REC(10:2)  TO WS-WIT-N
+            MOVE FD-WPOL-REC(13:4)  TO WS-WIT-LAG
+            MOVE FD-WPOL-REC(18:24) TO WS-WIT-LEDGER
+        END-IF
+        IF WS-WIT-K = 0 MOVE 1 TO WS-WIT-STAT END-IF
+        EXIT PARAGRAPH
+    END-IF
+    MOVE FD-WPOL-REC(23:64) TO WS-HEX-TEXT
+    CALL "HEX-CODEC" USING WS-HEX-MODE WS-HEX-BYTES WS-HEX-LEN WS-HEX-TEXT WS-HEX-ERR
+    IF WS-HEX-ERR NOT = 0 OR WS-WIT-CNT = WS-WIT-N OR FD-WPOL-REC(1:6) NOT = "W-KEY|"
+        OR FD-WPOL-REC(7:12) = SPACES OR FD-WPOL-REC(19:1) NOT = "|"
+        OR FD-WPOL-REC(22:1) NOT = "|" OR FD-WPOL-REC(87:) NOT = SPACES
+        OR (FD-WPOL-REC(20:2) NOT = "05" AND FD-WPOL-REC(20:2) NOT = "10")
+        MOVE 1 TO WS-WIT-STAT
+        EXIT PARAGRAPH
+    END-IF
+    *> A path outside the directory, or one witness counted twice
+    IF FUNCTION TRIM(FD-WPOL-REC(7:12)) IS NOT WITNESS-NAME MOVE 1 TO WS-WIT-STAT END-IF
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-WIT-CNT
+        IF WWT-ID(WS-I) = FD-WPOL-REC(7:12) OR WWT-VALUE(WS-I) = FD-WPOL-REC(23:64)
+            MOVE 1 TO WS-WIT-STAT
+        END-IF
+    END-PERFORM
+    ADD 1 TO WS-WIT-CNT
+    MOVE FD-WPOL-REC(7:12)  TO WWT-ID(WS-WIT-CNT)
+    MOVE FD-WPOL-REC(20:2)  TO WWT-HEIGHT(WS-WIT-CNT)
+    MOVE FD-WPOL-REC(23:64) TO WWT-VALUE(WS-WIT-CNT)
+    .
+
+*> For each witness <dir>/<witness>.chk and .sig. A valid signature on another
+*> history is a failure, however many witnesses agree with this one.
+CHECK-WITNESSES.
+    MOVE 0 TO WS-WIT-GOOD
+    MOVE WS-CHK-PATH TO WS-CHK-OUT
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-WIT-CNT
+        PERFORM CHECK-ONE-WITNESS
+    END-PERFORM
+    *> The path given with --write-checkpoint
+    MOVE WS-CHK-OUT TO WS-CHK-PATH
+    IF WS-WIT-GOOD < WS-WIT-K
+        DISPLAY "VERIFY FAIL: " WS-WIT-GOOD " of " WS-WIT-CNT " witnesses stand behind this ledger, the policy needs "
+                WS-WIT-K
+        ADD 1 TO WS-FAILS
+    ELSE
+        DISPLAY "WITNESSES: " WS-WIT-GOOD " of " WS-WIT-CNT " stand behind this ledger, the policy needs " WS-WIT-K
+    END-IF
+    .
+
+CHECK-ONE-WITNESS.
+    MOVE SPACES TO WS-CHK-PATH WS-WIT-SIG
+    STRING FUNCTION TRIM(WS-WDIR) "/" FUNCTION TRIM(WWT-ID(WS-J)) ".chk" DELIMITED BY SIZE INTO WS-CHK-PATH
+    STRING FUNCTION TRIM(WS-WDIR) "/" FUNCTION TRIM(WWT-ID(WS-J)) ".sig" DELIMITED BY SIZE INTO WS-WIT-SIG
+    CALL "ENVELOPE-CHECK" USING WS-WIT-SIG WS-CHK-PATH WS-WIT-LEDGER WS-WIT-PURPOSE WWT-ID(WS-J)
+        WWT-HEIGHT(WS-J) WWT-VALUE(WS-J) WS-WIT-EXPIRY WS-WIT-STAT
+    IF WS-WIT-STAT NOT = 0
+        *> Anyone can put a wrong file there, so it proves nothing against the ledger
+        DISPLAY "  witness " WWT-ID(WS-J) " no valid signature"
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM LOAD-EXTERNAL-CHECKPOINT
+    IF WS-CHK-OK = 0 OR WS-CHK-VER NOT = 2
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-CHK-GEN > WS-TIP-GEN
+        DISPLAY "VERIFY FAIL: Rollback detected! witness " WWT-ID(WS-J) " signed g" WS-CHK-GEN
+                ", this ledger ends at g" WS-TIP-GEN
+        ADD 1 TO WS-FAILS
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM COMPARE-CHECKPOINT
+    IF WS-CHK-SAME = 0
+        DISPLAY "VERIFY FAIL: Fork/rewrite detected! witness " WWT-ID(WS-J)
+                " signed another history at g" WS-CHK-GEN
+        ADD 1 TO WS-FAILS
+        EXIT PARAGRAPH
+    END-IF
+    COMPUTE WS-WIT-BEHIND = WS-TIP-GEN - WS-CHK-GEN
+    EVALUATE TRUE
+        WHEN WS-WIT-BEHIND > WS-WIT-LAG
+            DISPLAY "  witness " WWT-ID(WS-J) " g" WS-CHK-GEN " agrees, but is " WS-WIT-BEHIND
+                    " generations behind (at most " WS-WIT-LAG ")"
+        WHEN WS-WIT-EXPIRY < WHI-DATE(WS-TIP-GEN + 1)
+            DISPLAY "  witness " WWT-ID(WS-J) " g" WS-CHK-GEN " agrees, but its signature ended on " WS-WIT-EXPIRY
+        WHEN OTHER
+            DISPLAY "  witness " WWT-ID(WS-J) " g" WS-CHK-GEN " agrees"
+            ADD 1 TO WS-WIT-GOOD
+    END-EVALUATE
     .
 
 VERIFY-GENESIS.
@@ -767,7 +1074,7 @@ VERIFY-GEN-MANIFEST.
                     WHEN FD-MANIF-REC(1:9) = "MF-CHAIN|"
                         MOVE FD-MANIF-REC(10:64) TO WS-MF-CHAIN
                     WHEN FD-MANIF-REC(1:8) = "MF-SEAL|"
-                        MOVE FD-MANIF-REC(9:64) TO WS-MF-SEAL-FILE
+                        MOVE FD-MANIF-REC(9:64) TO WS-MF-SEAL-FILE WS-HIST-SEAL
                 END-EVALUATE
         END-READ
         IF WS-FSTAT(1:1) > "1"
