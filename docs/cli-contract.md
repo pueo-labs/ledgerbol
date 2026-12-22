@@ -43,6 +43,7 @@ The first line is the answer, the generation it is based on, and the reason code
 - The question is about payments. An agent's own key rotation (`ROT`) is not one and leaves no row, so `NOT-SEEN` or `REFUSED` does not say whether it took effect. Its root is in `schedules/pq-keys.dat` when it did.
 - A file refused because of its header (`E001`, `E002`) leaves no usable number. It is `NOT-SEEN`, and nothing in it posted.
 - A reference or a file number can occur more than once, for example after a key rotation, which starts again at 1. The newest `POSTED` or `HELD` then wins, `POSTED` first within one file, and both win over `REFUSED`. The note says when a newer file with this number was refused or its payment did not post, so read it before you rely on the answer.
+- An agent that sends a payment again without asking gets `E035` for the next 30 generations ([architecture.md](architecture.md), section 4.4). That protects against paying twice. It does not replace the question: only the lookup tells whether the first payment posted.
 - `ledgerbol.lookup.v1` has the fields `answer`, `generation`, `checkedUpTo`, `reasonCode` and `note`.
 
 ## Recovery (`bin/ledgerbol-recover`)

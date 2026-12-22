@@ -38,6 +38,8 @@ So plain `ROUNDED` rounds half away from zero, and omitting `ROUNDED` truncates.
 
 Daily interest on balance B (cents), annual rate r (micro-units, r_u = r x 10^6) for d days on an actual/365 basis:
 
+**The nightly close always uses d = 1.** One close posts one day of interest, also when dates were left out. It does not count the days in between, because a wrong date in one command would then create interest for months, and a close cannot be taken back. After a gap, run one close for each missing date. Two closes for one date post interest twice.
+
     I = B x r x d / 365       (in cents, before rounding)
 
 The exact quotient is generally not a terminating decimal, so computing it into a field with k extra decimals and then rounding to cents can **double round**. Example: a true value of 0.0149999998 currency units, first rounded to seven decimals, becomes 0.0150000; rounding that half-even to cents gives 0.02, while the correctly rounded value is 0.01.

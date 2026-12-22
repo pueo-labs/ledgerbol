@@ -11,7 +11,7 @@ A close that stops leaves `master/batch.lock` held, and every later close refuse
 ./bin/ledgerbol-recover --writer-stopped   # recover and release the lock
 ```
 
-COBOL cannot see whether another close is still running. `--writer-stopped` is your statement that none is. Do not delete the lock or `master/control.next` by hand, and do not edit `schedules/pq-keys.dat` before you have recovered.
+`--writer-stopped` is your statement that no close is running. From v5.5.0 the program checks it: every writer holds a lock on `master/writer.lock` until it ends, and recovery is refused (exit `3`) while another program has it. The system drops that lock when a process is killed, so the file itself can stay. It cannot see a close of an older version. Do not delete the lock or `master/control.next` by hand, and do not edit `schedules/pq-keys.dat` before you have recovered.
 
 | Finding | What it means | What recovery does |
 |---|---|---|
@@ -72,7 +72,7 @@ It does not model signatures, quorums, valid key rotations, hashes or period clo
 
 - **Power loss is not simulated.** Files are synced in the order above, but the directory entries of new files are not, because COBOL cannot do that. Whether they survive a power cut depends on the file system.
 - **Damage that is not reported:** `batch.lock`, `metrics.gNNNN` and the working files `*.tmp` and `*.wrk` carry no ledger evidence, so `ledgerbol-verify` ignores them. Reports, advice files and schedules are outside the manifest too.
-- **Two closes started at the same instant** can both find the lock free. The lock stops a second close that starts later, not a race.
+- **The writer lock needs a file system with working locks.** `master/writer.lock` is locked by the running process. Two machines that write to one ledger over a network share may both get it. Versions before v5.5.0 do not know this lock, so do not mix versions.
 - **Device errors during a sync are not reported.** GnuCOBOL drops the result of the sync call. The contents are read back afterwards, but from the operating system's cache.
 - **Advice, statements and metrics are not proved.** A full disk at that point can cut one short while the close reports success. They are not ledger evidence.
 - **`ledgerbol-verify` does not report every change** to files that no digest covers: the `holds`, `pending`, `rejects` and `journal` files of `g0000`, or text added to a sidecar of a generation whose manifest was also deleted when older generations never had one. A manifest with its line order or line endings changed, but the same values, can pass.

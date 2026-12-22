@@ -25,6 +25,10 @@ ledgerbol treats every AI agent inbox file as **untrusted input**. Because there
 | Escrow capture hijacking | `HANDLE-CAP` permits capture only by the hold owner or `OPERATOR` | `E022` |
 | Stale HITL approval on a newly frozen account | `HANDLE-APR` re-verifies debit account status `A` and sufficient funds at approval time | `E011` / `E016` |
 | Approval given for other details than the held item, or reused for a later item with the same reference | `HANDLE-APR` requires the SHA-256 of the exact held row, dates included | `E034` |
+| Restarted agent that sends its payments again under a new file number | `CHECK-REFERENCE` refuses a reference the agent used in the last 30 generations, or that waits for approval. An agent that makes up a new reference each time is not covered, only its limits stop it | `E035` |
+| One agent filling the register of holds or approvals for everyone | 64 open items per agent, of 256 | `E021` |
+| Holds, approvals or file numbers changed between two closes | The opening generation must match its manifest | Exit `2` |
+| Two programs writing at the same time | One lock, held by the process until it ends | Exit `3` |
 | Missing, forged, truncated, or leaf-replayed PQ signature, or one of another algorithm | `VERIFY-AGENT-PQ-SIG` enforces a known algorithm name, exact length, monotonic leaf binding (`leaf = seq - 1`), and a match with the registered value against `schedules/pq-keys.dat` | `E040` |
 | Single compromised operator key or duplicate-signer replay | `VERIFY-OPERATOR-QUORUM` requires `M` distinct valid operator signatures matching `schedules/quorum.dat`, where no operator and no key may be listed twice | `E041` |
 | Spelling mistake or unreadable file switching off a quorum, policy, key or revocation | Every row must be valid, and only a file that does not exist may be left out | Exit `2` |

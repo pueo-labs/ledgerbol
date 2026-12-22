@@ -93,7 +93,15 @@ All five repetitions of a profile committed identical bytes. A close killed befo
 | 90 | 81 (71 to 93) | 4,112 (3,641 to 4,948) | 46 | 18,000 | 1,088 | 3,497,106 |
 | 365 | 87 (60 to 202) | 19,169 (14,779 to 32,928) | 53 | 73,000 | 4,388 | 15,786,856 |
 
-- **The nightly close does not slow down with age.** It reads only the previous generation.
+- **The nightly close does not slow down with age.** These figures are from v5.0.0, when it read only the previous generation. From v5.5.0 it also reads the journals of the last 30 (`E035`) and checks the opening files against their manifest. On the same machine, 9 repetitions each, page cache warm:
+
+  | Nights | Close v5.4.0, ms | Close v5.5.0, ms |
+  |---:|---:|---:|
+  | 1 | 53 (49 to 62) | 52 (50 to 55) |
+  | 30 | 75 (65 to 88) | 84 (82 to 88) |
+  | 90 | 82 (75 to 97) | 99 (89 to 109) |
+
+  The extra work stops growing at 30 nights. The table of references takes about 9 MB more memory (8 MB before, 17 MB now). Raw rows: [bench-2026-12-21-references.csv](data/bench-2026-12-21-references.csv).
 - **Full replay grows with history**, and faster than history between 30 and 90 nights. Each generation carries the register that recognizes retried batches (`replay.gNNNN`). It gains one row per agent per night until its cap of 256 rows, which this fixture reaches at night 52. From then on each night adds a constant amount to hash.
 - **A checkpoint does not shorten replay.** At depth 90 with a checkpoint held at night 30, replay took 3,683 ms (2,789 to 5,143) with it and 4,660 ms (3,072 to 4,848) without. Both replayed all 91 generations and agreed; the difference is within the spread. What the checkpoint adds is detection: a complete substitute history passed plain replay and was refused with the checkpoint. One damaged byte in night 1 was refused in both modes.
 

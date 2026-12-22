@@ -135,11 +135,20 @@ An escrow hold (`HLD`) may optionally carry a 64-hex `HOLD-HASHLOCK` (`SHA256(pr
 
 An `APR` record MUST carry in `DTL-MEMO` the 64-digit hexadecimal SHA-256 of the open row in the previous generation's `pending.gNNNN` with the same `PEND-ID`, taken as raw bytes without trailing spaces and without the line end. A record that names an open item with any other memo is refused with `E034` and changes nothing.
 
+### 6.2 One payment per reference
+
+An agent's `XFR`, `CMP`, `SPL` or `HLD` with reference `R` in generation `g` MUST be refused with `E035`, before any other check of the record, if one of these holds:
+- a journal of the generations `g-30` to `g-1` has a row of this agent with reference `R` and one of the codes `XFR`, `CMP`, `SPL`, `HLD` or `APR`, or generation `g` has already posted one;
+- an item of this agent with reference `R` waits for approval.
+
+All legs of a `CMP` or `SPL` group in one file are one payment. References of other agents, and payments that were refused, denied or expired, do not count.
+
 ## 7. Conformance & Security Reason Codes (v3.0 Extensions)
 
 | Code | Scope | Meaning |
 |---|---|---|
 | `E034` | Record | Approval without the digest of the held item, or with the digest of other details |
+| `E035` | Record | Reference already used by this agent for a payment (section 6.2) |
 | `E040` | File | Missing or invalid post-quantum signature for a registered key, or an unknown algorithm name |
 | `E041` | File | Insufficient valid distinct signatures for M-of-N operator quorum |
 | `E042` | Record | HTLC preimage does not match `HOLD-HASHLOCK` (`SHA256(preimage) != lock`) |

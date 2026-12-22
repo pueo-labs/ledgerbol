@@ -8,14 +8,19 @@ ledgerbol is built in disciplined, verifiable **waves**. Every wave ships workin
 
 ## What this is for
 
-ledgerbol is a deterministic, replayable gate between untrusted agent proposals and committed state, and it leaves evidence that others can check again. The next waves deepen that, not raw speed: test whether the gate helps, make reused payments visible, and let independent code reach the same verdict.
+ledgerbol is a deterministic, replayable gate between untrusted agent proposals and committed state, and it leaves evidence that others can check again. The next waves deepen that, not raw speed: test whether the gate helps, and let independent code reach the same verdict.
 
 ## Next waves (planned)
 
 | Order | Wave | Exit gate |
 | --- | --- | --- |
 | 31 | Independent verifier and ledger corpus ([#18](https://github.com/pueo-labs/ledgerbol/issues/18)) | A verifier written only from the specification reports the same verdicts |
-| 32 | Reused payment references ([#24](https://github.com/pueo-labs/ledgerbol/issues/24)) | An agent that resends its payments under a new file number is not paid twice |
+
+## Wave 32: one payment per reference (complete in v5.5.0)
+
+| Wave | Outcome |
+|---|---|
+| 32. Payment references and shared rules ([#24](https://github.com/pueo-labs/ledgerbol/issues/24), [#23](https://github.com/pueo-labs/ledgerbol/issues/23)) | **Complete:** an agent that sends a payment again under a new file number gets `E035` for 30 generations. The window experiment was repeated with the predictions committed first: repeated payments cost 243.64 per trial before and 0.00 now, and nothing else changed. Each agent has a share of 64 holds and 64 approvals. The daily limit counts per date, not per close. A close starts only from files that match their manifest, and one lock is held by the running process, so two closes at the same instant cannot both write. The independent model agrees on 184 seeded nights. |
 
 ## Wave 29: witnessed checkpoints (complete in v5.4.0)
 
