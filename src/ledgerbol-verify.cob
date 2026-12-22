@@ -862,6 +862,14 @@ VERIFY-GENERATION.
                     PERFORM COUNT-FAILURE
                     EXIT PERFORM
                 END-IF
+                IF JRN-GEN NOT = WS-GEN-STR OR JRN-BUS-DATE NOT = WS-BUS-DATE
+                    OR JRN-ACCT-ID IS NOT NUMERIC OR JRN-AMOUNT IS NOT NUMERIC
+                    OR (JRN-SIGN NOT = "+" AND JRN-SIGN NOT = "-")
+                    DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Journal row that is damaged or from another generation"
+                    MOVE 0 TO WS-GEN-OK
+                    PERFORM COUNT-FAILURE
+                    EXIT PERFORM
+                END-IF
                 MOVE JRN-AMOUNT TO WS-MNY-LEG
                 IF JRN-SIGN = "-"
                     SUBTRACT WS-MNY-LEG FROM 0 GIVING WS-MNY-LEG

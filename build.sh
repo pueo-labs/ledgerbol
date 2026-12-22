@@ -2247,6 +2247,28 @@ IN
     rm -rf "$work"
 }
 
+# Complete ledgers with a known verdict and the reason for it (#18)
+run_ledger_corpus() {
+    echo "=== Judging the ledgers in vectors/ledgers (#18) ==="
+    local name verdict rule text out rc n=0 args work
+    work="$(mktemp -d /tmp/ledgerbol-corpus.XXXXXX)"
+    while IFS='|' read -r name verdict rule text; do
+        name="${name%% *}"; verdict="${verdict%% *}"; args=(); rc=0
+        tar xzf "vectors/ledgers/$name.tar.gz" -C "$work"
+        [ ! -f "$work/$name/checkpoint" ] || args=(--checkpoint checkpoint)
+        out="$(cd "$work/$name" && timeout 60 "$ROOT_DIR/bin/ledgerbol-verify" "${args[@]}" 2>&1)" || rc=$?
+        if [ "$verdict" = PASS ]; then
+            [ "$rc" -eq 0 ] && grep -q '^VERIFY RESULT: PASS' <<< "$out"
+        else
+            [ "$rc" -eq 1 ] && ! grep -q 'RESULT: PASS' <<< "$out" && grep -qF -- "$text" <<< "$out"
+        fi || { echo "FAIL: $name: exit $rc, expected $verdict, rule $rule: $text"; echo "$out"; exit 1; }
+        n=$((n + 1))
+    done < vectors/ledgers/expected.txt
+    [ "$n" -eq "$(find vectors/ledgers -name '*.tar.gz' | wc -l)" ] || { echo "FAIL: $n ledgers judged, but there are others"; exit 1; }
+    rm -rf "$work"
+    echo "PASS: $n ledgers have the expected verdict for the expected reason"
+}
+
 # One reference, one payment (#24), and what a close checks before it starts (#23)
 run_reference_tests() {
     echo "=== Running one payment per reference, shares, and the checks before a close (#24, #23) ==="
@@ -3287,6 +3309,7 @@ run_tests() {
         fi
     done
     run_file_block_tests
+    run_ledger_corpus
     run_batch_tests
     run_security_tests
     run_v2_tests

@@ -1,0 +1,38 @@
+valid                       |PASS|- |Three nights and a period close
+valid-opening-only          |PASS|- |Only the opening generation
+valid-with-checkpoint       |PASS|- |Held checkpoint of the tip
+valid-old-checkpoint        |PASS|- |Held checkpoint, version 1, of an older generation
+valid-old-merkle-format     |PASS|- |Merkle root of format 1 in the first night only
+valid-old-no-manifest       |PASS|- |No manifest and no Merkle root in the first night, as before v4.0.0
+valid-wrong-interest        |PASS|- |One cent too much interest, on both sides and sealed: not covered, see SPEC 9.3
+control-cut                 |FAIL|1 |Malformed master/control.dat
+control-not-committed       |FAIL|1 |Malformed master/control.dat
+opening-unbalanced          |FAIL|2 |Genesis trial balance nonzero
+missing-master              |FAIL|3 |[g0002]: Cannot open master
+missing-journal             |FAIL|3 |[g0002]: Cannot open journal
+missing-summary             |FAIL|3 |[g0002]: Cannot open summary
+journal-unbalanced          |FAIL|4 |Journal legs do not sum to 0.00
+journal-row-from-elsewhere  |FAIL|4 |Journal row that is damaged or from another generation
+journal-row-other-date      |FAIL|4 |Journal row that is damaged or from another generation
+balance-moved               |FAIL|5 |Roll-forward mismatch acct 20000002
+account-removed             |FAIL|5 |[g0004]: 
+escrow-released             |FAIL|6 |Escrow conservation mismatch
+journal-changed             |FAIL|7 |[g0002]: Chain seal mismatch
+merkle-root-wrong           |FAIL|8 |Merkle Sum Root mismatch
+merkle-old-format-later     |FAIL|8 |[g0003]: Merkle Sum Root mismatch
+merkle-missing-later        |FAIL|8 |Merkle root missing after an earlier one
+manifest-wrong-parent       |FAIL|8 |[g0003]: Manifest header/chain/master mismatch
+manifest-missing-later      |FAIL|8 |[g0003]: Manifest missing after an earlier one
+manifest-seal-wrong         |FAIL|8 |Manifest self-seal mismatch
+manifest-extra-line         |FAIL|8 |[g0002]: Manifest header/chain/master mismatch
+rejects-changed             |FAIL|8 |Manifest REJECTS digest mismatch
+holds-missing               |FAIL|8 |Manifest HOLDS digest mismatch
+tip-master-other            |FAIL|9 |Tip master hash != control.dat
+tip-set-back                |FAIL|9 |VERIFY FAIL
+tip-count-wrong             |FAIL|9 |ACCOUNT_COUNT_MISMATCH
+tip-invariant-failed        |FAIL|9 |INVARIANT_FAILED
+tip-dry-run                 |FAIL|9 |SUMMARY_MISMATCH
+checkpoint-of-a-fork        |FAIL|10|Fork/rewrite detected
+checkpoint-rollback         |FAIL|10|Rollback detected
+checkpoint-changed-refusals |FAIL|10|Fork/rewrite detected
+checkpoint-wrong-interest   |FAIL|10|Fork/rewrite detected

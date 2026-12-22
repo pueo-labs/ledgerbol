@@ -166,3 +166,47 @@ All legs of a `CMP` or `SPL` group in one file are one payment. References of ot
 - **Witness rule.** A witness MUST sign only if the operator signature is valid, the history file leads to the checkpoint, and the history hash at the last generation it signed is the one it signed. It MUST store the new state before it signs.
 - **Witness state.** Lines `WIT-V1|NUMBER(6)|SEEN(1)|GEN(4)|HISTORY-HASH(64)|HEIGHT(2)|OPERATOR-VALUE(64)|LEDGER-ID(24)|END`, only ever added, numbered from 1 without gaps. Each line is written after an empty one. The last complete line counts. If the beginning of the next line or only an empty line follows it, the state is cut: the witness signs nothing and takes no new operator key until a person has confirmed the state, which adds a new complete line. Anything else that does not fit is refused.
 - **Policy.** `W-HDR|K(2)|N(2)|MAX-AGE(4)|LEDGER-ID(24)`, then `N` rows `W-KEY|NAME(12)|HEIGHT(2)|VALUE(64)`, `1 <= K <= N <= 16`. No name and no value may appear twice. A verifier MUST fail if fewer than `K` witnesses have a valid signature that is not expired at the date of the newest generation, not older than `MAX-AGE` generations, and on this history. A valid signature on another history, or on a later generation, MUST fail the check.
+
+## 9. Verifying a Ledger
+
+A verifier reads only the files in `master/` and answers `PASS` or `FAIL`. It MUST answer `FAIL` if any rule below is broken, and it MUST NOT stop at a rule that it cannot read as if it held. The ledgers in [vectors/ledgers/](vectors/ledgers/) have the expected answer and the rule for each.
+
+### 9.1 Reading the files
+
+- **Digests** are SHA-256 over the raw bytes of a file, written as 64 lowercase hexadecimal digits.
+- **`master.gNNNN`** has records of 115 bytes without separators. A file size that is not a multiple of 115 is a failure. `S9(13)V99 COMP-3` is 8 bytes: 15 decimal digits in 15 half bytes, most significant first, then a sign half byte. `C` and `F` are positive, `D` is negative, anything else is a failure. The value counts cents.
+- **All other files** are lines that end with one line feed. Spaces at the end of a line are not written, so a short line stands for one filled with spaces. Column numbers begin at 1.
+- **Signed amounts in text** are 16 characters: `+` or `-` and 15 digits of cents.
+
+| File | Columns used here |
+|---|---|
+| `control.dat` | 1-4 generation, 5-12 business date, 13-76 digest of the master, 77-140 chain seal, 141-146 accounts, 147-152 open holds, 153-158 waiting approvals, 159-160 `OK` |
+| `master.gNNNN` | bytes 1-8 account, 9-20 agent, 50 status, 51-58 balance, 95-102 opening date |
+| `journal.gNNNN` | 1-4 generation, 5-12 business date, 13-18 entry number, 19-30 reference, 31-33 code, 34-45 agent, 46-53 account, 54-61 other account, 62 sign, 63-77 amount in cents |
+| `holds.gNNNN` | 29-43 amount in cents, 60 status (`O` is open) |
+| `pending.gNNNN` | 72 status (`P` waits for approval) |
+| `summary.gNNNN` | 1-4 generation, 5-12 business date, 13 dry run, 74-80 seven invariant flags, 81-96 trial balance, 337-400 chain seal |
+| `merkle.gNNNN` | 1-9 `MST-RTV2\|` or `MST-ROOT\|`, 10-13 generation, 40-103 root |
+
+### 9.2 Rules
+
+1. **Control.** `control.dat` is one line of 160 characters with digits in all number fields and `OK` at the end. Its generation is the tip `G`.
+2. **Opening generation.** `master.g0000` has 1 to 256 records and its balances add up to zero. Its chain seal is `SHA256("GENESIS|0000|" || OPENING-DATE || "|" || MASTER-DIGEST)`, with the opening date of the first record.
+
+   Rules 3 to 8 hold for every generation `g` from 1 to `G`. `DATE` is the business date in `summary.g`.
+3. **Files.** `master.g`, `journal.g` and `summary.g` exist, and the summary is not empty.
+4. **Journal.** Every row has the generation `g` and the business date `DATE`, digits in the account and the amount, and `+` or `-` as its sign. There are no empty rows. All amounts with their signs add up to zero.
+5. **Balances.** For every account, the balance in `master.g-1` plus its journal rows gives the balance in `master.g`. An account that was not there before begins at zero, and none disappears. Records are in ascending order of account, at most 256, and all balances add up to zero.
+6. **Escrow.** The balance of account `29000000` with its sign turned around is the sum of all open holds in `holds.g`.
+7. **Chain seal.** `SHA256(CHAIN(g-1) || "|" || g || "|" || DATE || "|" || MASTER-DIGEST || "|" || JOURNAL-DIGEST)` is the chain seal in `summary.g`.
+8. **Merkle root and manifest.**
+   - The root in `merkle.g` is the one section 4 gives for `master.g`. Format 1 (`MST-ROOT`) is allowed only if no earlier generation had format 2. The file may be missing only if no earlier generation had one.
+   - `manifest.g` has exactly the 17 lines `MF-VER|1`, `MF-LEDGER|LEDGERBOL-SYNTHETIC-V3`, `MF-GEN|g`, `MF-DATE|DATE`, `MF-PARENT|CHAIN(g-1)`, ten lines `MF-SHA|NAME|DIGEST`, `MF-CHAIN|CHAIN(g)` and `MF-SEAL|SEAL`. The names are, in this order, `MASTER`, `JOURNAL`, `HOLDS`, `PENDING`, `REJECTS`, `HTLC`, `MERKLE`, `PQKEYS`, `REPLAY`, `SUMMARY`, for the files `master`, `journal`, `holds`, `pending`, `rejects`, `htlc`, `merkle`, `pq-keys`, `replay` and `summary` of `g`. Each file exists and has this digest.
+   - The seal is `SHA256("MF-V1|LEDGERBOL-SYNTHETIC-V3|" || g || "|" || DATE || "|" || PARENT || "|" || DIGEST-1 || "|" || ... || DIGEST-10 || "|" || CHAIN(g))`.
+   - A manifest may be missing only if no earlier generation had one. The verifier SHOULD name the generations without a manifest.
+9. **Tip.** The master digest, the chain seal and the business date of `G` are those in `control.dat`. If any generation has a manifest, `G` has one. If `G` has a manifest, `summary.G` has the generation `G`, `N` as dry run, seven times `Y` and a trial balance of zero, `merkle.G` has the generation `G`, and the numbers of accounts, open holds and waiting approvals (`P`) are those in `control.dat`.
+10. **Checkpoint.** With a checkpoint from outside (section 8) for generation `c`: `c` is not greater than `G`, and the chain seal of `c`, for version 2 also the date and the history hash, are the same.
+
+### 9.3 What `PASS` does not say
+
+The rules show that the files agree with each other. They do not show that the close followed its schedules: rates, fees and limits are not part of the evidence, so a wrong interest amount that was posted to both sides and sealed passes. Only a checkpoint or a witness from before the change finds it. Whoever can write every file can also write another ledger that passes.
