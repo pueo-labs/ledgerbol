@@ -40,8 +40,9 @@ The first line is the answer, the generation it is based on, and the reason code
 - It reads every generation from the newest back until it finds the payment. Going back 200 generations took about 4.5 seconds on the development machine. Each file it uses must match the manifest of its generation, or the answer is `UNKNOWN`. A generation whose manifest was replaced too is found only by `ledgerbol-verify`.
 - Generations from before v5.2.0 do not say which file an item came from. If the agent used the reference there, the answer is `UNKNOWN`.
 - An operator action without a journal or reject row, such as `FRZ` or `REJ`, is `UNKNOWN` too.
+- The question is about payments. An agent's own key rotation (`ROT`) is not one and leaves no row, so `NOT-SEEN` or `REFUSED` does not say whether it took effect. Its root is in `schedules/pq-keys.dat` when it did.
 - A file refused because of its header (`E001`, `E002`) leaves no usable number. It is `NOT-SEEN`, and nothing in it posted.
-- A reference or a file number can occur more than once, for example after a key rotation, which starts again at 1. `POSTED` then wins over `HELD`, and both over `REFUSED`.
+- A reference or a file number can occur more than once, for example after a key rotation, which starts again at 1. The newest `POSTED` or `HELD` then wins, `POSTED` first within one file, and both win over `REFUSED`. The note says when a newer file with this number was refused or its payment did not post, so read it before you rely on the answer.
 - `ledgerbol.lookup.v1` has the fields `answer`, `generation`, `checkedUpTo`, `reasonCode` and `note`.
 
 ## Recovery (`bin/ledgerbol-recover`)

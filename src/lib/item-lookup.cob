@@ -14,8 +14,9 @@ PROGRAM-ID. ITEM-LOOKUP.
 *> It reads every generation from the newest back. master/replay.gNNNN ends with
 *> the files that generation accepted, and master/rejects.gNNNN carries the file
 *> number in columns 105 to 114 of its detail. A number can be accepted twice,
-*> because a key rotation starts again at 1. Then POSTED and HELD win, so that
-*> nobody sends a payment again that is there.
+*> because a key rotation starts again at 1. Then the newest POSTED or HELD wins,
+*> so that nobody sends a payment again that is there, and the note names a newer
+*> file with this number that was refused.
 
 ENVIRONMENT DIVISION.
 INPUT-OUTPUT SECTION.
@@ -58,10 +59,13 @@ COPY "pend-rec.cpy".
 01  WS-HERE                   PIC 9 VALUE 0.
 01  WS-HELD                   PIC 9 VALUE 0.
 01  WS-ACCEPTED               PIC 9 VALUE 0.
+01  WS-ACC-GEN                PIC 9(4) VALUE 0.
+01  WS-OLD-SEEN               PIC 9 VALUE 0.
+01  WS-TEXT                   PIC X(200) VALUE SPACES.
 01  WS-ROW-CODE               PIC X(4) VALUE SPACES.
 01  WS-ITEM-CODE              PIC X(4) VALUE SPACES.
 01  WS-ITEM-GEN               PIC 9(4) VALUE 0.
-01  WS-ITEM-NOTE              PIC X(100) VALUE SPACES.
+01  WS-ITEM-NOTE              PIC X(200) VALUE SPACES.
 01  WS-FILE-CODE              PIC X(4) VALUE SPACES.
 01  WS-FILE-GEN               PIC 9(4) VALUE 0.
 01  WS-EOF                    PIC 9 VALUE 0.
@@ -87,7 +91,7 @@ LINKAGE SECTION.
 01  LK-ANSWER                 PIC X(8).
 01  LK-GEN                    PIC 9(4).
 01  LK-CODE                   PIC X(4).
-01  LK-NOTE                   PIC X(100).
+01  LK-NOTE                   PIC X(200).
 
 PROCEDURE DIVISION USING LK-DIR LK-TIP LK-AGENT LK-SEQ LK-REF
                          LK-ANSWER LK-GEN LK-CODE LK-NOTE.
@@ -96,7 +100,7 @@ MAIN-PARA.
     MOVE LK-TIP TO LK-GEN
     MOVE SPACES TO LK-CODE LK-NOTE WS-SEQ-TAG
     STRING "SEQ=" LK-SEQ DELIMITED BY SIZE INTO WS-SEQ-TAG
-    MOVE 0 TO WS-LAST-SEQ WS-LAST-KNOWN WS-DONE WS-ACCEPTED
+    MOVE 0 TO WS-LAST-SEQ WS-LAST-KNOWN WS-DONE WS-ACCEPTED WS-OLD-SEEN
     MOVE SPACES TO WS-ITEM-CODE WS-FILE-CODE WS-ITEM-NOTE
     PERFORM READ-LAST-SEQUENCE
     IF WS-OK = 0 GOBACK END-IF
@@ -108,6 +112,7 @@ MAIN-PARA.
         PERFORM LOOK-IN-GENERATION
     END-PERFORM
     IF WS-DONE = 0 PERFORM DECIDE END-IF
+    IF LK-ANSWER = "POSTED" OR LK-ANSWER = "HELD" PERFORM NOTE-NEWER-FILE END-IF
     GOBACK.
 
 *> Sets WS-DONE when no older generation can change the answer
@@ -122,6 +127,7 @@ LOOK-IN-GENERATION.
         WHEN WS-LISTED = 0
             PERFORM LOOK-IN-OLD-FORMAT
         WHEN WS-HERE = 1
+            IF WS-ACCEPTED = 0 MOVE WS-G TO WS-ACC-GEN END-IF
             MOVE 1 TO WS-ACCEPTED
             PERFORM LOOK-IN-ACCEPTED-FILE
         WHEN OTHER
@@ -164,6 +170,7 @@ READ-ACCEPTED-FILES.
 *> reference is there at all, it may be this payment.
 LOOK-IN-OLD-FORMAT.
     MOVE 0 TO WS-FOUND
+    MOVE 1 TO WS-OLD-SEEN
     PERFORM CHECK-JOURNAL
     IF WS-OK = 1
         PERFORM UNTIL WS-EOF = 1
@@ -273,6 +280,29 @@ NOTE-REFUSED-FILE.
     CLOSE ROW-FILE
     .
 
+*> The answer comes from an older file than one that was refused later
+NOTE-NEWER-FILE.
+    MOVE SPACES TO WS-TEXT
+    EVALUATE TRUE
+        WHEN WS-ITEM-CODE NOT = SPACES
+            STRING "A newer file with this number used this reference too, and that payment did not post (g"
+                   WS-ITEM-GEN " " WS-ITEM-CODE ")" DELIMITED BY SIZE INTO WS-TEXT
+        WHEN WS-FILE-CODE NOT = SPACES AND WS-FILE-CODE NOT = "E003"
+            STRING "A file with this number was refused as a whole later (g"
+                   WS-FILE-GEN " " WS-FILE-CODE ")" DELIMITED BY SIZE INTO WS-TEXT
+        WHEN OTHER
+            EXIT PARAGRAPH
+    END-EVALUATE
+    IF LK-NOTE = SPACES
+        MOVE WS-TEXT TO LK-NOTE
+    ELSE
+        MOVE LK-NOTE TO WS-ITEM-NOTE
+        MOVE SPACES TO LK-NOTE
+        STRING FUNCTION TRIM(WS-ITEM-NOTE) ". " FUNCTION TRIM(WS-TEXT)
+            DELIMITED BY SIZE INTO LK-NOTE
+    END-IF
+    .
+
 *> The item is in no journal and not waiting
 DECIDE.
     MOVE LK-TIP TO LK-GEN
@@ -288,9 +318,21 @@ DECIDE.
             MOVE "UNKNOWN" TO LK-ANSWER
             MOVE "This file was processed. It may hold an operator action, which has no row of its own"
                 TO LK-NOTE
+        WHEN WS-OLD-SEEN = 1 AND LK-AGENT = "OPERATOR" AND LK-SEQ NOT > WS-LAST-SEQ
+            MOVE "UNKNOWN" TO LK-ANSWER
+            MOVE "Generations from before v5.2.0 did not record file numbers, and an operator action has no row of its own"
+                TO LK-NOTE
         WHEN WS-ACCEPTED = 1 AND (WS-FILE-CODE = SPACES OR WS-FILE-CODE = "E003")
             MOVE "NOT-SEEN" TO LK-ANSWER
-            MOVE "This file was processed, and no payment in it has this reference" TO LK-NOTE
+            STRING "g" WS-ACC-GEN " processed a file with this number. No payment in it has this reference."
+                   " A key rotation is not a payment and leaves no row" DELIMITED BY SIZE INTO LK-NOTE
+            *> The numbers started again, so the file in the inbox may be a newer one
+            IF LK-SEQ > WS-LAST-SEQ
+                MOVE SPACES TO LK-NOTE
+                STRING "g" WS-ACC-GEN " processed a file with this number, without this payment (a key rotation leaves no row)."
+                       " The numbers started again, so a newer file with it is still to be processed"
+                    DELIMITED BY SIZE INTO LK-NOTE
+            END-IF
         WHEN WS-FILE-CODE = "E003"
             MOVE "SKIPPED" TO LK-ANSWER
             MOVE WS-FILE-CODE TO LK-CODE
@@ -304,6 +346,12 @@ DECIDE.
                 MOVE "The whole file was refused. The number can be used again" TO LK-NOTE
             ELSE
                 MOVE "The whole file was refused. To send it again, use a new number" TO LK-NOTE
+            END-IF
+            IF WS-ACCEPTED = 1
+                MOVE LK-NOTE TO WS-TEXT
+                MOVE SPACES TO LK-NOTE
+                STRING FUNCTION TRIM(WS-TEXT) ". Before that, g" WS-ACC-GEN
+                       " processed a file with this number, without this payment" DELIMITED BY SIZE INTO LK-NOTE
             END-IF
         WHEN OTHER
             MOVE "NOT-SEEN" TO LK-ANSWER
@@ -370,6 +418,8 @@ FOLLOW-HELD-ITEM.
         MOVE WS-LAST-G TO WS-ITEM-GEN
         MOVE LK-NOTE TO WS-ITEM-NOTE
     END-IF
+    *> An older generation can still give the answer, and this note is not about it
+    IF WS-DONE = 0 MOVE SPACES TO LK-NOTE END-IF
     .
 
 *> A reference is on the register once. After it is dropped it can be used again,

@@ -2188,6 +2188,59 @@ IN
         expect "POSTED g0038" RESEARCHER 38 N38
         echo "PASS: a file older than the replay register is still found"
     )
+    (
+        # File 1 before a rotation posts. File 1 after it uses the same references.
+        mkdir -p "$work/r/inbox" "$work/r/master" "$work/r/schedules" "$work/r/reports/advice"; cd "$work/r"
+        note() {
+            local got
+            got="$("$L" lookup --agent "$2" --seq "$3" --ref "$4")" || true
+            grep -qF "$1" <<< "$got" || { echo "FAIL: note of $2 $3 $4 lacks '$1': $got"; exit 1; }
+        }
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN test-seed-rotation 01 key.pub >/dev/null
+        send RESEARCHER 1 20261202 20000001 <<'IN'
+D|W|XFR|20000001|20000002| |5.00|0|NONE|FIRST
+D|X|XFR|20000001|20000002| |5.00|0|NONE|FIRST
+D|V|XFR|20000001|20000002| |5.00|0|NONE|FIRST
+IN
+        send OPERATOR 1 20261202 12000000 <<'IN'
+D|FRZ-1|FRZ|20000003|20000003| |0.00|0|NONE|FREEZE
+IN
+        night 20261202
+        send RESEARCHER 2 20261203 20000001 <<IN
+D|ROT-1|ROT|20000001|20000001| |0.00|1|NONE|$(cut -d'|' -f3 key.pub)
+IN
+        night 20261203
+        expect "NOT-SEEN g0002" RESEARCHER 2 ROT-1
+        note "a key rotation leaves no row" RESEARCHER 2 ROT-1
+        note "still to be processed" RESEARCHER 1 NEW-1
+        send RESEARCHER 1 20261204 20000001 <<'IN'
+D|W|XFR|20000001|20000002| |450.00|0|NONE|OVER THE CAP
+D|X|XFR|20000001|20000002| |310.00|0|NONE|DENIED LATER
+D|V|XFR|20000001|20000002| |311.00|0|NONE|EXPIRES
+IN
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN test-seed-rotation 01 0000 RESEARCHER inbox/RESEARCHER.txn inbox/RESEARCHER.sig >/dev/null
+        night 20261204
+        expect "HELD g0003 H001" RESEARCHER 1 X
+        expect "POSTED g0001" RESEARCHER 1 W
+        note "did not post (g0003 E014)" RESEARCHER 1 W
+        send OPERATOR 2 20261205 12000000 <<'IN'
+D|X|REJ|20000001|20000002| |310.00|0|NONE|NO
+IN
+        for i in 20261205 20261206 20261207 20261208; do night "$i"; done
+        for a in "X g0004" "V g0006"; do
+            expect "POSTED g0001" RESEARCHER 1 "${a% *}"
+            note "did not post (${a#* } H001)" RESEARCHER 1 "${a% *}"
+            ! "$L" lookup --agent RESEARCHER --seq 1 --ref "${a% *}" | grep -q "Held first" || { echo "FAIL: ${a% *} is called posted and denied"; exit 1; }
+        done
+        # Before v5.2.0 there was no list of accepted files
+        sed '/^FILES-ACCEPTED/,$d' master/replay.g0001 > t && mv t master/replay.g0001
+        sed "s/^MF-SHA|REPLAY|.*/MF-SHA|REPLAY|$(sha256sum master/replay.g0001 | cut -d' ' -f1)/" master/manifest.g0001 > t && mv t master/manifest.g0001
+        expect "UNKNOWN g0007" OPERATOR 1 FRZ-1
+        note "Generations from before v5.2.0" OPERATOR 1 FRZ-1
+        expect "UNKNOWN g0001" RESEARCHER 1 W
+        echo "PASS: a number and references used again after a rotation"
+    )
     rm -rf "$work"
 }
 

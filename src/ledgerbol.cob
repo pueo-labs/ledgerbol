@@ -82,7 +82,7 @@ COPY "pend-rec.cpy".
 01  WS-LU-ANSWER              PIC X(8) VALUE SPACES.
 01  WS-LU-GEN                 PIC 9(4) VALUE 0.
 01  WS-LU-CODE                PIC X(4) VALUE SPACES.
-01  WS-LU-NOTE                PIC X(100) VALUE SPACES.
+01  WS-LU-NOTE                PIC X(200) VALUE SPACES.
 01  WS-ARGC                   PIC 9(4) COMP-5 VALUE 0.
 01  WS-ARG-I                  PIC 9(4) COMP-5 VALUE 0.
 01  WS-CMD                    PIC X(32) VALUE SPACES.
