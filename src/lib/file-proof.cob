@@ -16,8 +16,9 @@ PROGRAM-ID. FILE-PROOF.
 *>                 its own status
 *>   LK-ERR      : 0 ok, 1 the file is missing, short or different
 *>
-*> COMMIT flushes and syncs open files. An empty OPEN EXTEND adds nothing, and
-*> gives COMMIT a handle on a file that a SORT or an earlier CLOSE completed.
+*> COMMIT syncs open files, but not a record that is still buffered. So this runs
+*> after CLOSE. An empty OPEN EXTEND adds nothing, and gives COMMIT a handle on a
+*> file that a SORT or an earlier CLOSE completed.
 
 ENVIRONMENT DIVISION.
 INPUT-OUTPUT SECTION.

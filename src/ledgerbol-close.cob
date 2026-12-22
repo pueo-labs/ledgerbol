@@ -196,6 +196,7 @@ COPY "hold-rec.cpy".
 01  WS-NEW-PQSNAP-PATH        PIC X(64) VALUE SPACES.
 01  WS-NEW-MANIF-PATH         PIC X(64) VALUE SPACES.
 01  WS-LOCK-STAT              PIC XX VALUE SPACES.
+01  WS-LOCK-OPEN              PIC X(4) VALUE SPACES.
 01  WS-COMMIT-OP              PIC X(1) VALUE SPACES.
 01  WS-COMMIT-REC             PIC X(160) VALUE SPACES.
 01  WS-COMMIT-ERR             PIC 9 VALUE 0.
@@ -341,15 +342,40 @@ MAIN-PARA.
             STOP RUN
         END-IF
     END-IF
+    *> The lock names the generation this close started from, so recovery can
+    *> tell for certain whether it committed
+    MOVE "????" TO WS-LOCK-OPEN
+    OPEN INPUT CTRL-FILE
+    IF WS-FSTAT = "00"
+        READ CTRL-FILE
+            AT END CONTINUE
+            NOT AT END MOVE CTRL-REC(1:4) TO WS-LOCK-OPEN
+        END-READ
+        CLOSE CTRL-FILE
+    END-IF
     OPEN OUTPUT LOCK-FILE
     IF WS-LOCK-STAT NOT = "00"
         DISPLAY "CLOSE FATAL: Cannot create master/batch.lock" UPON SYSERR
         MOVE 4 TO RETURN-CODE
         STOP RUN
     END-IF
-    MOVE "LOCKED|WRITER=LEDGERBOL-CLOSE" TO FD-LOCK-REC
+    MOVE SPACES TO FD-LOCK-REC
+    STRING "LOCKED|WRITER=LEDGERBOL-CLOSE|OPEN=" WS-LOCK-OPEN
+        DELIMITED BY SIZE INTO FD-LOCK-REC
+    END-STRING
+    *> A lock that did not reach the disk excludes nobody
+    MOVE "P" TO WS-OUT-OP
+    MOVE "master/batch.lock" TO WS-OUT-NAME
+    MOVE 1 TO WO-RECS(1)
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-LOCK-REC TRAILING)) TO WO-BYTES(1)
     WRITE FD-LOCK-REC
     CLOSE LOCK-FILE
+    CALL "FILE-PROOF" USING WS-OUT-OP WS-OUT-NAME WO-RECS(1) WO-BYTES(1) WS-OUT-ERR
+    IF WS-OUT-ERR NOT = 0
+        DISPLAY "FATAL: Cannot write master/batch.lock (disk full?)" UPON SYSERR
+        MOVE 4 TO RETURN-CODE
+        STOP RUN
+    END-IF
     *> A leftover control.next must never describe an earlier commit
     MOVE "E" TO WS-COMMIT-OP
     CALL "COMMIT-CONTROL" USING WS-COMMIT-OP WS-COMMIT-REC WS-COMMIT-ERR
@@ -1053,11 +1079,11 @@ SEAL-AND-COMMIT.
         MOVE 4 TO RETURN-CODE
         STOP RUN
     END-IF
+    MOVE "E" TO WS-COMMIT-OP
+    CALL "COMMIT-CONTROL" USING WS-COMMIT-OP WS-COMMIT-REC WS-COMMIT-ERR
     .
 
 RELEASE-LOCK-OK.
-    MOVE "E" TO WS-COMMIT-OP
-    CALL "COMMIT-CONTROL" USING WS-COMMIT-OP WS-COMMIT-REC WS-COMMIT-ERR
     OPEN OUTPUT LOCK-FILE
     IF WS-LOCK-STAT = "00"
         MOVE SPACES TO FD-LOCK-REC

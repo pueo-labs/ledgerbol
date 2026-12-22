@@ -19,8 +19,9 @@ PROGRAM-ID. COMMIT-CONTROL.
 *>                 1 failed before control.dat was touched, old generation stands
 *>                 2 failed while writing control.dat, recovery is needed
 *>
-*> COMMIT syncs each file before it is closed, so control.next is on disk before
-*> control.dat is emptied.
+*> Each file is on disk before the next step begins. COMMIT does not flush a
+*> record still in the LINE SEQUENTIAL buffer: only CLOSE writes that. So each
+*> file is closed, opened again with EXTEND, and synced then.
 *>
 *> control.next exists only while a commit is being finished. Its presence with
 *> the same record as control.dat means the steps after the commit may be undone.
@@ -78,6 +79,10 @@ WRITE-NEXT.
         CLOSE NEXT-FILE
         EXIT PARAGRAPH
     END-IF
+    CLOSE NEXT-FILE
+    IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
+    OPEN EXTEND NEXT-FILE
+    IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
     COMMIT
     CLOSE NEXT-FILE
     IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
@@ -104,6 +109,10 @@ WRITE-CONTROL.
         CLOSE CTRL-FILE
         EXIT PARAGRAPH
     END-IF
+    CLOSE CTRL-FILE
+    IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
+    OPEN EXTEND CTRL-FILE
+    IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
     COMMIT
     CLOSE CTRL-FILE
     IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF

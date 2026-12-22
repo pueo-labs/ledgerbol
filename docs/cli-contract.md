@@ -23,6 +23,7 @@ All ledgerbol CLI programs are 100% pure ISO COBOL, parse arguments via `ARGUMEN
 - `bin/ledgerbol-recover`: reports what an interrupted close left behind and changes nothing. Exit `0` when there is nothing to do, `3` when recovery is needed.
 - `bin/ledgerbol-recover --writer-stopped`: recovers and releases the lock. Exit `1` when the evidence does not allow it, `4` on an I/O failure.
 - A close refuses to start (exit `3`) while the lock is held or `master/control.next` exists. See [recovery.md](recovery.md).
+- A close for a business date before the committed one exits `2` and changes nothing. The same date can be closed again.
 
 ## Evidence states
 

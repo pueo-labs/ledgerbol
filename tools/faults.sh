@@ -5,8 +5,8 @@
 # checks that ledgerbol-verify reports every one.
 #
 # Three faults are used: the process is killed at the call, the disk is full for
-# that one write, or the disk is full from that write on. Loss of power is not simulated: COBOL has no fsync, so the
-# order in which the operating system stores writes is out of reach.
+# that one write, or the disk is full from that write on. Loss of power is not
+# simulated, but the order in which files are synced to disk is checked.
 #
 # Usage: tools/faults.sh [seed ...]     default seed: 42
 # Needs strace, which stops the close at one chosen system call. Local only,
@@ -58,6 +58,13 @@ one_fault() { # <case-dir> <program> <arg> <syscall> <n> <fault>
     else
         out=NEW
     fi
+    # What recovery tells the operator to do next must be true
+    if grep -q "did not commit. Run it again" "$d.rec" && [ "$out" != OLD ]; then
+        fail "recovery said to run a committed close again"; return 0
+    fi
+    if grep -q "Do not run" "$d.rec" && [ "$out" != NEW ]; then
+        fail "recovery said a lost close had committed"; return 0
+    fi
     if [ "$now" != "$(cat "$c/new.sum")" ]; then fail "neither the old nor the new generation ($out)"; return 0; fi
     if ! (cd "$d" && "$BIN/ledgerbol-verify") >"$d.log" 2>&1; then fail "verify failed after recovery"; return 0; fi
     if [ -e "$d/master/control.next" ]; then fail "control.next left behind"; return 0; fi
@@ -66,10 +73,30 @@ one_fault() { # <case-dir> <program> <arg> <syscall> <n> <fault>
 }
 export -f one_fault
 
+# Every file the commit relies on must be on disk before the next step begins,
+# or a power cut could keep the later step and lose the earlier one.
+sync_order() { # <trace> <program> ; prints one line per file synced too late
+    awk -v p="$2" '
+        { sub(/^[0-9]+ +/, "") }
+        function base(x) { sub(/.*\//, "", x); sub(/>.*/, "", x); return x }
+        function flushed(why,   f) { for (f in dirty) if (f !~ /\.(tmp|wrk)$|^metrics|\.txt$/) print f " not synced before " why }
+        /^write\(/ { f = $1; if (f ~ /\/(master|schedules)\//) { dirty[base(f)] = 1; wrote++ } next }
+        /^f(data)?sync\(/ { if ($NF == "0") delete dirty[base($1)]; next }
+        /^openat\(.*control\.next.*O_TRUNC/ { flushed("control.next is written"); a++ }
+        /^openat\(.*control\.dat.*O_TRUNC/ { flushed("control.dat is emptied"); b++ }
+        /^unlink\(.*control\.next/ { flushed("control.next is removed"); c++ }
+        END {
+            if (!wrote || !b || !c || (p != "ledgerbol-recover" && !a)) print "the trace shows no complete commit"
+        }
+    ' "$1"
+}
+
 sweep() { # <case-dir> <label> <program> <arg>
     local c="$1" label="$2" prog="$3" arg="$4" w o n t0="$SECONDS"
     cp -r "$c/before" "$c/ref"
-    (cd "$c/ref" && strace -f -o "$c/trace" -e trace=openat,write,unlink "$BIN/$prog" "$arg" >/dev/null)
+    (cd "$c/ref" && strace -f -y -o "$c/trace" -e trace=openat,write,unlink,fsync,fdatasync "$BIN/$prog" "$arg" >/dev/null)
+    sync_order "$c/trace" "$prog" > "$c/late"
+    if [ -s "$c/late" ]; then echo "FAIL: $label: sync order"; cat "$c/late"; return 1; fi
     # Recovery starts from an unfinished commit, so only the new one is right
     if [ "$prog" = ledgerbol-recover ]; then echo none > "$c/old.sum"; else ledger_digest "$c/before" > "$c/old.sum"; fi
     ledger_digest "$c/ref" > "$c/new.sum"

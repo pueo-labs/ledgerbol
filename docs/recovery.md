@@ -11,16 +11,19 @@ A close that stops leaves `master/batch.lock` held, and every later close refuse
 ./bin/ledgerbol-recover --writer-stopped   # recover and release the lock
 ```
 
-COBOL cannot see whether another close is still running. `--writer-stopped` is your statement that none is. Do not delete the lock or `master/control.next` by hand.
+COBOL cannot see whether another close is still running. `--writer-stopped` is your statement that none is. Do not delete the lock or `master/control.next` by hand, and do not edit `schedules/pq-keys.dat` before you have recovered.
 
 | Finding | What it means | What recovery does |
 |---|---|---|
 | `OLD-STANDS` | The close stopped before its commit | Releases the lock. Run the close again |
-| `NEW-STANDS` | The close stopped after its commit | Restores `schedules/pq-keys.dat` if a key rotation had not reached it, then releases the lock |
+| `NEW-STANDS` | The close stopped after its commit | Restores `schedules/pq-keys.dat` if a key rotation had not reached it, then releases the lock. Do not run the close again |
+| `NOT-KNOWN` | The lock was written by v5.0.0 or older, which did not record where the close started | Names the committed business date, which must not be run again. Restores the key registry only when it is empty or unchanged since the previous generation, and otherwise warns. Then releases the lock |
 | `ROLL-FORWARD` | The close stopped inside its commit | Completes `control.dat` from `control.next`, then does the same |
 | Refused, exit `1` | The files are damaged in a way no interrupted close can cause, or the generation fails its evidence check | Keeps the lock. Restore the ledger from a copy |
 
-Before the lock is released, the generation that stands must pass the full evidence check (`src/lib/snap-check.cob`). The opening generation `g0000` has no manifest; its master digest is checked by the next close. A ledger whose newest generation is from before manifests is refused.
+The lock names the generation the close started from (`OPEN=NNNN`). Recovery compares it with `control.dat`, so it can tell for certain whether the interrupted close committed.
+
+Before the lock is released, the generation that stands must pass the full evidence check (`src/lib/snap-check.cob`). The opening generation `g0000` has no manifest, and neither has a ledger from before manifests. There the master file must match its digest in `control.dat`, and no generation may have a manifest.
 
 After a stop that came later than the commit, advice files, statements or metrics of that night can be missing. They are not ledger evidence and are not rebuilt.
 
@@ -31,7 +34,9 @@ After a stop that came later than the commit, advice files, statements or metric
 3. The new control record is written to `master/control.next`, synced and read back.
 4. The same record is written to `master/control.dat`, synced and read back. This is the commit (`src/lib/commit-control.cob`).
 5. A rotated signing key is copied to `schedules/pq-keys.dat` and proved the same way.
-6. Advice and metrics are written, `control.next` is removed, and the lock is released.
+6. `control.next` is removed. Then advice and metrics are written and the lock is released.
+
+Every sync happens after the file is closed. `COMMIT` in GnuCOBOL 3.2 syncs an open file, but does not first write out a record that is still in the line sequential buffer. Each file is therefore closed, opened again with `EXTEND`, and synced then.
 
 Step 2 exists because GnuCOBOL 3.2 does not report every failed write. Line sequential output is buffered, and when the last buffer does not fit on the disk, `CLOSE` still returns status `00`. Step 3 exists because COBOL has no atomic file replace: `OPEN OUTPUT` empties `control.dat` before the new record is there.
 
@@ -39,7 +44,9 @@ Through v5.0.0 neither step existed. A close killed inside the commit left an em
 
 ## What is tested
 
-`tools/faults.sh` runs a night of transfers with a key rotation, then a period close, and repeats each one with a fault at every call that creates, fills or removes a file. The faults are a kill, a disk that is full for one write, and a disk that is full from then on. Recovery itself is interrupted the same way. After each fault the ledger must be byte for byte the old generation or the complete new one, a rerun must give the uninterrupted result, and `ledgerbol-verify` must pass.
+`tools/faults.sh` runs a night of transfers with a key rotation, then a period close, and repeats each one with a fault at every call that creates, fills or removes a file. The faults are a kill, a disk that is full for one write, and a disk that is full from then on. Recovery itself is interrupted the same way. After each fault the ledger must be byte for byte the old generation or the complete new one, a rerun must give the uninterrupted result, `ledgerbol-verify` must pass, and what recovery told the operator to do must be right.
+
+The system call trace of each uninterrupted run is checked too: every file a commit step relies on must be synced before that step begins.
 
 It then flips bits in the committed files, including every byte of `control.dat`, and `ledgerbol-verify` must report each one.
 
@@ -50,9 +57,23 @@ bash tools/faults.sh 7 8 9    # other seeds; a failure names its seed and call
 
 It needs `strace`.
 
+### The posting rules, checked by an independent model
+
+`test/sim-gen.cob` writes seeded nights of valid, wrong and hostile inbox files. `test/sim-model.cob` works out from the same files what the close must do, and compares every balance, hold, approval, reject and journal leg. It was written from the documents and shares only the record copybooks with the close. It keeps its own state from night to night, so it never learns from the close.
+
+```bash
+./build.sh model              # 25 seeds, 184 nights, part of ./build.sh test
+./build.sh model 37:40 99:10  # seed:nights
+```
+
+It does not model signatures, quorums, valid key rotations, hashes or period closes.
+
 ## Known gaps
 
 - **Power loss is not simulated.** Files are synced in the order above, but the directory entries of new files are not, because COBOL cannot do that. Whether they survive a power cut depends on the file system.
 - **Damage that is not reported:** `batch.lock`, `metrics.gNNNN` and the working files `*.tmp` and `*.wrk` carry no ledger evidence, so `ledgerbol-verify` ignores them. Reports, advice files and schedules are outside the manifest too.
 - **Two closes started at the same instant** can both find the lock free. The lock stops a second close that starts later, not a race.
+- **Device errors during a sync are not reported.** GnuCOBOL drops the result of the sync call. The contents are read back afterwards, but from the operating system's cache.
+- **Advice, statements and metrics are not proved.** A full disk at that point can cut one short while the close reports success. They are not ledger evidence.
+- **`ledgerbol-verify` does not report every change** to files that no digest covers: the `holds`, `pending`, `rejects` and `journal` files of `g0000`, or text added to a sidecar of a generation whose manifest was also deleted when older generations never had one. A manifest with its line order or line endings changed, but the same values, can pass.
 - **`ledgerbol-init`** is not covered. If it is interrupted, start again in an empty directory.

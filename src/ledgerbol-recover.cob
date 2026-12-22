@@ -8,9 +8,11 @@ PROGRAM-ID. LEDGERBOL-RECOVER.
 *> commit when control.dat was emptied but not yet rewritten, and releases the
 *> lock. The result is always the old generation or the complete new one.
 *>
-*>   control.dat good, control.next not equal to it : old generation stands
-*>   control.dat good, control.next equal to it     : new generation stands,
-*>                                                    finish the key registry
+*> The lock names the generation its close started from (OPEN=nnnn):
+*>   control.dat good, generation = OPEN     : old generation stands
+*>   control.dat good, generation = OPEN + 1 : new generation stands,
+*>                                             finish the key registry
+*>   a lock from an older release has no OPEN, so say only what is certain
 *>   control.dat empty or cut short, control.next complete : finish the commit
 *>   anything else : refuse, change nothing further, keep the lock
 *>
@@ -76,6 +78,14 @@ COPY "ctrl-rec.cpy".
 
 01  WS-OUTCOME                PIC X(12) VALUE SPACES.
 01  WS-GEN-X                  PIC X(4) VALUE SPACES.
+01  WS-GEN-N                  PIC 9(4) VALUE 0.
+01  WS-G                      PIC 9(4) VALUE 0.
+01  WS-OLD-LEDGER             PIC 9 VALUE 1.
+01  WS-KEEP-LIVE              PIC 9 VALUE 0.
+01  WS-SHA-MODE               PIC X(1) VALUE "F".
+01  WS-SHA-DATA               PIC X(4096) VALUE SPACES.
+01  WS-SHA-LEN                PIC 9(6) COMP-5 VALUE 0.
+01  WS-SHA-OUT                PIC X(64) VALUE SPACES.
 01  WS-DATE-X                 PIC X(8) VALUE SPACES.
 
 01  WS-CHK-DIR                PIC X(192) VALUE ".".
@@ -107,7 +117,10 @@ MAIN-PARA.
         PERFORM FINISH-COMMIT
     END-IF
     PERFORM CHECK-STANDING-GENERATION
-    IF WS-OUTCOME NOT = "OLD-STANDS"
+    *> Without control.next the registry was already finished, or never due.
+    *> Only a lock from before Wave 26 leaves that open.
+    IF (WS-OUTCOME NOT = "OLD-STANDS" AND WS-UNFINISHED NOT = 0)
+        OR WS-OUTCOME = "NOT-KNOWN"
         PERFORM FIND-WRITER
         IF WS-FROM-BATCH = 1 PERFORM FINISH-KEY-REGISTRY END-IF
     END-IF
@@ -115,12 +128,17 @@ MAIN-PARA.
 
     DISPLAY "RECOVER OK: g" WS-GEN-X " stands (" FUNCTION TRIM(WS-OUTCOME)
             "), writer lock released"
-    IF WS-OUTCOME = "OLD-STANDS"
-        DISPLAY "  The interrupted close did not commit. Run it again."
-    ELSE
-        DISPLAY "  The interrupted close committed. Do not run it again."
-        DISPLAY "  Its advice files, statements or metrics may be missing. They are not ledger evidence."
-    END-IF
+    EVALUATE WS-OUTCOME
+        WHEN "OLD-STANDS"
+            DISPLAY "  The interrupted close did not commit. Run it again."
+        WHEN "NOT-KNOWN"
+            DISPLAY "  This lock is from an older release and does not say which close it was."
+            DISPLAY "  The ledger stands at business date " WS-DATE-X
+                    ". Do not run that date again."
+        WHEN OTHER
+            DISPLAY "  The interrupted close committed. Do not run it again."
+            DISPLAY "  Its advice files, statements or metrics may be missing. They are not ledger evidence."
+    END-EVALUATE
     MOVE 0 TO RETURN-CODE
     STOP RUN.
 
@@ -218,10 +236,28 @@ READ-ONE-CONTROL.
 DECIDE-OUTCOME.
     IF WS-CUR-STATE = "G"
         MOVE WS-CUR-REC TO CTRL-REC
-        IF WS-NXT-STATE = "G" AND WS-NXT-REC = WS-CUR-REC
-            MOVE "NEW-STANDS" TO WS-OUTCOME
+        MOVE 0 TO WS-I
+        INSPECT WS-LOCK-KEEP TALLYING WS-I FOR CHARACTERS BEFORE INITIAL "|OPEN="
+        IF WS-LOCK-KEEP(1:7) = "LOCKED|" AND WS-I < 100
+            MOVE WS-LOCK-KEEP(WS-I + 7:4) TO WS-GEN-X
+            IF WS-GEN-X IS NUMERIC
+                MOVE WS-GEN-X TO WS-GEN-N
+                EVALUATE TRUE
+                    WHEN CTRL-GEN-NUM = WS-GEN-N
+                        MOVE "OLD-STANDS" TO WS-OUTCOME
+                    WHEN CTRL-GEN-NUM = WS-GEN-N + 1
+                        MOVE "NEW-STANDS" TO WS-OUTCOME
+                END-EVALUATE
+            END-IF
         ELSE
-            MOVE "OLD-STANDS" TO WS-OUTCOME
+            EVALUATE TRUE
+                WHEN WS-NXT-STATE = "G" AND WS-NXT-REC = WS-CUR-REC
+                    MOVE "NEW-STANDS" TO WS-OUTCOME
+                WHEN WS-LOCK-KEEP(1:7) = "LOCKED|"
+                    MOVE "NOT-KNOWN" TO WS-OUTCOME
+                WHEN OTHER
+                    MOVE "OLD-STANDS" TO WS-OUTCOME
+            END-EVALUATE
         END-IF
     ELSE
         *> Only an empty file or the leading part of the new record can come from
@@ -261,16 +297,38 @@ CHECK-STANDING-GENERATION.
     CALL "SNAP-CHECK" USING WS-CHK-DIR WS-CHK-STATE WS-CHK-REASON
                             WS-CHK-SEAL CTRL-REC
     IF WS-CHK-STATE = "VERIFIED-MANIFEST" EXIT PARAGRAPH END-IF
-    *> The opening generation never has a manifest. The next close checks its
-    *> master digest before it posts anything.
-    IF WS-CHK-STATE = "UNVERIFIED-NO-MANIFEST" AND WS-GEN-X = "0000"
-        EXIT PARAGRAPH
+    *> The opening generation never has a manifest, and neither has a ledger from
+    *> before manifests. Then no generation may have one, and the master must
+    *> match control.dat.
+    IF WS-CHK-STATE = "UNVERIFIED-NO-MANIFEST"
+        PERFORM CHECK-LEDGER-BEFORE-MANIFESTS
+        IF WS-OLD-LEDGER = 1 EXIT PARAGRAPH END-IF
     END-IF
     DISPLAY "RECOVER REFUSED: g" WS-GEN-X " is " FUNCTION TRIM(WS-CHK-STATE)
             " (" FUNCTION TRIM(WS-CHK-REASON) "); the writer lock stays held"
         UPON SYSERR
     MOVE 1 TO RETURN-CODE
     STOP RUN
+    .
+
+CHECK-LEDGER-BEFORE-MANIFESTS.
+    PERFORM VARYING WS-G FROM 1 BY 1 UNTIL WS-G > CTRL-GEN-NUM
+        MOVE SPACES TO WS-CTRL-PATH
+        STRING "master/manifest.g" WS-G DELIMITED BY SIZE INTO WS-CTRL-PATH
+        OPEN INPUT CTRL-FILE
+        IF WS-FSTAT NOT = "35"
+            MOVE 0 TO WS-OLD-LEDGER
+            IF WS-FSTAT = "00" CLOSE CTRL-FILE END-IF
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "master/master.g" WS-GEN-X DELIMITED BY SIZE INTO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-SHA-DATA)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-SHA-OUT WS-ERR
+    IF WS-ERR NOT = 0 OR WS-SHA-OUT NOT = CTRL-MASTER-HASH
+        MOVE 0 TO WS-OLD-LEDGER
+    END-IF
     .
 
 FIND-WRITER.
@@ -292,10 +350,52 @@ FIND-WRITER.
 
 FINISH-KEY-REGISTRY.
     *> A key rotated by the committed close must not fall back to the old key.
+    IF WS-OUTCOME = "NOT-KNOWN"
+        *> Replace the registry only when it cannot be an operator's edit: it is
+        *> empty, or still exactly what the previous generation held.
+        MOVE 1 TO WS-KEEP-LIVE
+        IF CTRL-GEN-NUM > 1
+            COMPUTE WS-G = CTRL-GEN-NUM - 1
+            PERFORM LOAD-KEY-SNAPSHOT
+            PERFORM COMPARE-LIVE-KEYS
+            IF WS-LIVE-SAME = 1 MOVE 0 TO WS-KEEP-LIVE END-IF
+        END-IF
+    END-IF
+    MOVE CTRL-GEN-NUM TO WS-G
+    PERFORM LOAD-KEY-SNAPSHOT
+    PERFORM COMPARE-LIVE-KEYS
+    IF WS-LIVE-SAME = 1 EXIT PARAGRAPH END-IF
+    IF WS-KEEP-LIVE = 1 AND WS-LIVE-CNT > 0
+        DISPLAY "RECOVER WARNING: schedules/pq-keys.dat differs from master/pq-keys.g" WS-GEN-X
+                "; compare them before the next close" UPON SYSERR
+        EXIT PARAGRAPH
+    END-IF
+    OPEN OUTPUT KEYS-FILE
+    IF WS-FSTAT NOT = "00" PERFORM KEY-REGISTRY-FAIL END-IF
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-SNAP-CNT
+        MOVE SPACES TO FD-KEYS-REC
+        MOVE WS-SNAP-KEY(WS-I) TO FD-KEYS-REC(1:80)
+        WRITE FD-KEYS-REC
+        IF WS-FSTAT NOT = "00" PERFORM KEY-REGISTRY-FAIL END-IF
+    END-PERFORM
+    *> COMMIT does not flush a buffered record, so sync after CLOSE has
+    CLOSE KEYS-FILE
+    OPEN EXTEND KEYS-FILE
+    IF WS-FSTAT NOT = "00" PERFORM KEY-REGISTRY-FAIL END-IF
+    COMMIT
+    CLOSE KEYS-FILE
+    PERFORM COMPARE-LIVE-KEYS
+    IF WS-LIVE-SAME = 0 PERFORM KEY-REGISTRY-FAIL END-IF
+    DISPLAY "RECOVER: schedules/pq-keys.dat restored from master/pq-keys.g" WS-GEN-X
+    .
+
+LOAD-KEY-SNAPSHOT.
     MOVE SPACES TO WS-KEYS-PATH WS-SNAP-KEYS
     MOVE 0 TO WS-SNAP-CNT WS-EOF
-    STRING "master/pq-keys.g" WS-GEN-X DELIMITED BY SIZE INTO WS-KEYS-PATH
+    STRING "master/pq-keys.g" WS-G DELIMITED BY SIZE INTO WS-KEYS-PATH
     OPEN INPUT KEYS-FILE
+    *> Generations from before key snapshots have none
+    IF WS-FSTAT = "35" AND WS-OUTCOME = "NOT-KNOWN" EXIT PARAGRAPH END-IF
     IF WS-FSTAT NOT = "00" PERFORM KEY-REGISTRY-FAIL END-IF
     PERFORM UNTIL WS-EOF = 1
         READ KEYS-FILE
@@ -312,22 +412,6 @@ FINISH-KEY-REGISTRY.
         END-IF
     END-PERFORM
     CLOSE KEYS-FILE
-
-    PERFORM COMPARE-LIVE-KEYS
-    IF WS-LIVE-SAME = 1 EXIT PARAGRAPH END-IF
-    OPEN OUTPUT KEYS-FILE
-    IF WS-FSTAT NOT = "00" PERFORM KEY-REGISTRY-FAIL END-IF
-    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-SNAP-CNT
-        MOVE SPACES TO FD-KEYS-REC
-        MOVE WS-SNAP-KEY(WS-I) TO FD-KEYS-REC(1:80)
-        WRITE FD-KEYS-REC
-        IF WS-FSTAT NOT = "00" PERFORM KEY-REGISTRY-FAIL END-IF
-    END-PERFORM
-    COMMIT
-    CLOSE KEYS-FILE
-    PERFORM COMPARE-LIVE-KEYS
-    IF WS-LIVE-SAME = 0 PERFORM KEY-REGISTRY-FAIL END-IF
-    DISPLAY "RECOVER: schedules/pq-keys.dat restored from master/pq-keys.g" WS-GEN-X
     .
 
 COMPARE-LIVE-KEYS.

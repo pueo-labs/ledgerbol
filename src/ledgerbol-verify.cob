@@ -468,6 +468,12 @@ VERIFY-GENERATION.
         READ JRN-FILE INTO JRN-REC
             AT END MOVE 1 TO WS-EOF
             NOT AT END
+                *> A stray carriage return at the end reads as endless blank lines
+                IF JRN-REC = SPACES
+                    DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Blank journal record"
+                    ADD 1 TO WS-FAILS
+                    EXIT PERFORM
+                END-IF
                 MOVE JRN-AMOUNT TO WS-MNY-LEG
                 IF JRN-SIGN = "-"
                     SUBTRACT WS-MNY-LEG FROM 0 GIVING WS-MNY-LEG
@@ -595,6 +601,11 @@ VERIFY-GENERATION.
             READ HOLD-FILE INTO HOLD-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
+                    IF HOLD-REC = SPACES
+                        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Blank hold record"
+                        ADD 1 TO WS-FAILS
+                        EXIT PERFORM
+                    END-IF
                     IF HOLD-STATUS = "O"
                         ADD HOLD-AMOUNT TO WS-MNY-ESCR-REG
                             ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
@@ -720,6 +731,7 @@ VERIFY-GEN-MANIFEST.
             AT END MOVE 1 TO WS-EOF
             NOT AT END
                 ADD 1 TO WS-MF-LINES
+                IF WS-MF-LINES > 17 EXIT PERFORM END-IF
                 ADD FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-MF-BYTES
                 EVALUATE TRUE
                     WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-VER|1"
