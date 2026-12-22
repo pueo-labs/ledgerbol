@@ -1902,6 +1902,15 @@ run_recovery_tests() {
     expect_recovery older-empty 0 "pq-keys.dat restored"
     expect_recovery no-manifests 0 "Do not run it again"
     expect_recovery one-manifest 1 "UNVERIFIED-NO-MANIFEST"
+    cp -r "$work/base" "$work/older-bad"
+    rm "$work/older-bad"/master/manifest.g*
+    echo "LOCKED|START=2026120300000000|WRITER=LEDGERBOL-BATCH|OPEN=0002" > "$work/older-bad/master/batch.lock"
+    printf 'X' | dd of="$work/older-bad/master/master.g0002" bs=1 seek=20 conv=notrunc 2>/dev/null
+    expect_recovery older-bad 1 "UNVERIFIED-NO-MANIFEST"
+    # A period close of an older release that stopped before its commit
+    cp -r "$work/base" "$work/older-period"
+    echo "LOCKED|WRITER=LEDGERBOL-CLOSE" > "$work/older-period/master/batch.lock"
+    expect_recovery older-period 0 "did not commit. Run it again"
 
     # GnuCOBOL reads a file that ends in a bare carriage return without end
     for d in journal.g0001 journal.g0002 holds.g0002 manifest.g0002 control.dat; do
@@ -1927,13 +1936,17 @@ run_hostile_inbox_tests() {
         "$ROOT_DIR/bin/ledgerbol-inbox" BUILD ../bad.pipe inbox/RESEARCHER.txn >/dev/null
         "$ROOT_DIR/bin/ledgerbol-inbox" BUILD ../good.pipe inbox/CODER.txn >/dev/null
     )
-    for d in return tab nul escape endless plain; do
+    for d in return tab nul escape endless blank blank-approval plain; do
         cp -r "$work/base" "$work/$d"
         case "$d" in
             return)  printf '\r' >> "$work/$d/inbox/RESEARCHER.txn" ;;
             tab)     sed -i 's/MEMO@/MEMO\t/' "$work/$d/inbox/RESEARCHER.txn" ;;
             nul)     sed -i 's/MEMO@/MEMO\x00/' "$work/$d/inbox/RESEARCHER.txn" ;;
             escape)  sed -i 's/MEMO@/MEMO\x1b/' "$work/$d/inbox/RESEARCHER.txn" ;;
+            blank|blank-approval)
+                if [ "$d" = blank ]; then n="HLD|20000001|20000002| |5.00|20261231"; else n="XFR|20000001|20000002| |350.00|0"; fi
+                printf 'H|RESEARCHER|1|20261202|20000001\nD| |%s|NONE|MEMO\n' "$n" > "$work/blank.pipe"
+                (cd "$work/$d" && "$ROOT_DIR/bin/ledgerbol-inbox" BUILD ../blank.pipe inbox/RESEARCHER.txn >/dev/null) ;;
             endless) yes X | head -5000 >> "$work/$d/inbox/RESEARCHER.txn" || true ;;
         esac
         rc=0; (cd "$work/$d" && timeout 30 "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >../out.log 2>&1) || rc=$?
@@ -1948,7 +1961,44 @@ run_hostile_inbox_tests() {
         fi
         (cd "$work/$d" && timeout 30 "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null) || { echo "FAIL: ($d) verify failed"; exit 1; }
     done
-    echo "PASS: control characters, a trailing carriage return and an endless file each give one E008 row"
+    echo "PASS: control characters, a blank reference, a trailing carriage return and an endless file each give one E008 row"
+
+    # The same file again, now grown to 1 TB (sparse, about 4 KB on disk)
+    truncate -s 1T "$work/plain/inbox/RESEARCHER.txn"
+    rc=0; (cd "$work/plain" && timeout 20 "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >../out.log 2>&1) || rc=$?
+    [ "$rc" -eq 0 ] && grep -q 'E008' "$work/plain/master/rejects.g0002" && grep -q 'E003' "$work/plain/master/rejects.g0002" \
+        || { echo "FAIL: a replayed file of 1 TB stopped the close (rc=$rc)"; tail -3 "$work/out.log"; exit 1; }
+    rm "$work/plain/inbox/RESEARCHER.txn"
+
+    # A signature file without an end does not count as signed
+    cp -r "$work/base" "$work/sig"
+    (
+        cd "$work/sig"
+        "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN hostile-sig 01 ../sig.pub >/dev/null
+        printf '%-12s|01|%s\n' RESEARCHER "$(cut -d'|' -f3 ../sig.pub)" > schedules/pq-keys.dat
+        "$ROOT_DIR/bin/ledgerbol-pq" SIGN hostile-sig 01 0000 RESEARCHER inbox/RESEARCHER.txn ../good.sig >/dev/null
+        { grep -v '^SIG-END' ../good.sig; printf '\r'; } > inbox/RESEARCHER.sig
+        cp -r . ../sig-good; cp ../good.sig ../sig-good/inbox/RESEARCHER.sig
+        timeout 10 "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        grep -q 'RESEARCHER.*E040' master/rejects.g0001 && ! grep -q HOST-1 master/journal.g0001
+        cd ../sig-good && "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null && grep -q HOST-1 master/journal.g0001
+    ) || { echo "FAIL: a signature file without an end stalled the close or was accepted"; exit 1; }
+    echo "PASS: a replayed file of any size and a signature file without an end are refused quickly"
+
+    # A key or revocation that does not fit, or a schedule without an end, stops the close
+    for d in keys revoked cr; do
+        cp -r "$work/base" "$work/cfg"
+        case "$d" in
+            keys)    for n in $(seq 65); do printf 'AGENT%07d|01|%064d\n' "$n" 1; done > "$work/cfg/schedules/pq-keys.dat" ;;
+            revoked) for n in $(seq 33); do printf 'REV-ROOT|%064d\n' "$n"; done > "$work/cfg/schedules/revoked.dat" ;;
+            cr)      printf '# keys\n\r' > "$work/cfg/schedules/pq-keys.dat" ;;
+        esac
+        rc=0; (cd "$work/cfg" && timeout 20 "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >../out.log 2>&1) || rc=$?
+        [ "$rc" -eq 2 ] && grep -q 'BATCH FATAL' "$work/out.log" && [ ! -e "$work/cfg/master/master.g0001" ] \
+            || { echo "FAIL: schedule fault ($d) was not refused (rc=$rc)"; exit 1; }
+        rm -rf "$work/cfg"
+    done
+    echo "PASS: too many keys or revocations, or a schedule without an end, stop the close"
 
     # 3 x 256 refused records: every one must be on the register
     cp -r "$work/base" "$work/many"
@@ -1968,6 +2018,9 @@ run_hostile_inbox_tests() {
         rc=0; "$ROOT_DIR/bin/ledgerbol-batch" 20261201 >/dev/null 2>&1 || rc=$?
         [ "$rc" -eq 2 ] && cmp master/control.dat ../before.ctl && [ ! -e master/master.g0002 ] \
             || { echo "FAIL: a close for an earlier date was not refused (rc=$rc)"; exit 1; }
+        rc=0; "$ROOT_DIR/bin/ledgerbol-close" 20261201 >/dev/null 2>&1 || rc=$?
+        [ "$rc" -eq 2 ] && cmp master/control.dat ../before.ctl && [ ! -e master/master.g0002 ] \
+            || { echo "FAIL: a period close for an earlier date was not refused (rc=$rc)"; exit 1; }
         "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
     )
     echo "PASS: all 768 refused records are on the register, and an earlier business date is refused"

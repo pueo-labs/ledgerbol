@@ -471,7 +471,7 @@ CHECK-OPEN-COUNTS.
         READ ROW-FILE INTO HOLD-REC
             AT END MOVE 1 TO WS-EOF
             NOT AT END
-                IF HOLD-ID NOT = SPACES AND HOLD-STATUS = "O"
+                IF HOLD-REC NOT = SPACES AND HOLD-STATUS = "O"
                     ADD 1 TO WS-OPEN-HOLDS
                 END-IF
         END-READ
@@ -487,7 +487,7 @@ CHECK-OPEN-COUNTS.
         READ ROW-FILE INTO PEND-REC
             AT END MOVE 1 TO WS-EOF
             NOT AT END
-                IF PEND-ID NOT = SPACES AND PEND-STATUS = "P"
+                IF PEND-REC NOT = SPACES AND PEND-STATUS = "P"
                     ADD 1 TO WS-OPEN-PENDS
                 END-IF
         END-READ

@@ -17,7 +17,7 @@ COBOL cannot see whether another close is still running. `--writer-stopped` is y
 |---|---|---|
 | `OLD-STANDS` | The close stopped before its commit | Releases the lock. Run the close again |
 | `NEW-STANDS` | The close stopped after its commit | Restores `schedules/pq-keys.dat` if a key rotation had not reached it, then releases the lock. Do not run the close again |
-| `NOT-KNOWN` | The lock was written by v5.0.0 or older, which did not record where the close started | Names the committed business date, which must not be run again. Restores the key registry only when it is empty or unchanged since the previous generation, and otherwise warns. Then releases the lock |
+| `NOT-KNOWN` | The lock was written by v5.0.0 or older, which did not record where the close started, and nothing else shows whether it committed | Names the committed business date, which must not be run again. Restores the key registry only when it is empty or unchanged since the previous generation, and otherwise warns. Then releases the lock |
 | `ROLL-FORWARD` | The close stopped inside its commit | Completes `control.dat` from `control.next`, then does the same |
 | Refused, exit `1` | The files are damaged in a way no interrupted close can cause, or the generation fails its evidence check | Keeps the lock. Restore the ledger from a copy |
 
@@ -76,4 +76,5 @@ It does not model signatures, quorums, valid key rotations, hashes or period clo
 - **Device errors during a sync are not reported.** GnuCOBOL drops the result of the sync call. The contents are read back afterwards, but from the operating system's cache.
 - **Advice, statements and metrics are not proved.** A full disk at that point can cut one short while the close reports success. They are not ledger evidence.
 - **`ledgerbol-verify` does not report every change** to files that no digest covers: the `holds`, `pending`, `rejects` and `journal` files of `g0000`, or text added to a sidecar of a generation whose manifest was also deleted when older generations never had one. A manifest with its line order or line endings changed, but the same values, can pass.
+- **An inbox entry that is a named pipe blocks the close.** COBOL cannot tell a pipe from a file before it opens it. Let agents drop only regular files, for example through a copy step you control.
 - **`ledgerbol-init`** is not covered. If it is interrupted, start again in an empty directory.

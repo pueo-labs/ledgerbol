@@ -145,10 +145,11 @@ Rules that hold for every code:
 - **Escrow is moved only by holds.** `XFR`, `HLD`, `CMP`, `SPL` and `APR` refuse `29000000` as either account (`E013`; `E018` for the whole `CMP` or `SPL` group). `HLD`, `CAP`, `REL` and expiry post the escrow leg themselves.
 - **"Payer owner" means the agent that owns the payer account**, whoever opened the hold. An HTLC hold is captured by its preimage instead.
 - **One agent cannot stop the close.** A bad record, or an amount too large to add up, refuses that file or transaction with a reason code. It never aborts the batch. Only the operator can: an operator entry, or a limit set by the operator, that takes a balance past 9,999,999,999,999.99 stops the batch with `F099`.
-- **A file is accepted or refused as a whole** for `E001` to `E008`: one non-numeric field, unknown record type or detail after the trailer refuses the file, and each of its details counts as rejected. An unknown transaction code (`E008`) refuses only its own record. Control totals too large to hold give `E006`. A refused file gets one row on the reject register, for the first fault found.
+- **A file is accepted or refused as a whole** for `E001` to `E008`: one non-numeric field, blank transaction reference, unknown record type or detail after the trailer refuses the file, and each of its details counts as rejected. An unknown transaction code (`E008`) refuses only its own record. Control totals too large to hold give `E006`. A refused file gets one row on the reject register, for the first fault found.
 - **Control characters are refused.** A byte below `x'20'` anywhere in a record, or a file with 1,000 lines or more, refuses the file (`E008`).
-- **Business dates never go back.** A close for a date before the committed one is refused (exit `2`) and changes nothing.
+- **Business dates never go back.** A nightly or period close for a date before the committed one is refused (exit `2`) and changes nothing.
 - **Registers keep the newest 256 holds and the newest 256 approvals.** When a register is full, the oldest item that is no longer open makes room. `E021` is given only when all 256 are open. The ID of a dropped item can be used again.
+- **Schedules are read whole or not at all.** More rows than fit (64 keys, 64 standing orders, 32 rates, 32 revoked agents, 32 revoked roots, 16 fees, 16 quorum keys) stop the close with exit `2`. A key or revocation that was ignored would let the wrong file through.
 
 ### 4.5 Auxiliary generation files
 
@@ -174,7 +175,7 @@ Rules that hold for every code:
 | `E005` | File | Trailer detail count mismatch (entire file rejected) |
 | `E006` | File | Trailer amount sum mismatch (entire file rejected) |
 | `E007` | File | Trailer account hash total mismatch (entire file rejected) |
-| `E008` | File or record | Invalid record type, non-numeric field, control character or more than 256 details (entire file rejected); unknown transaction code (record) |
+| `E008` | File or record | Invalid record type, non-numeric field, blank reference, control character or more than 256 details (entire file rejected); unknown transaction code (record) |
 | `E010` | Record | Unknown debit or credit account |
 | `E011` | Record | Debit account is frozen (`F`) |
 | `E012` | Record | Debit or credit account is suspended (`S`) or closed (`C`) |

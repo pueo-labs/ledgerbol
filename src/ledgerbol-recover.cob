@@ -117,6 +117,20 @@ MAIN-PARA.
         PERFORM FINISH-COMMIT
     END-IF
     PERFORM CHECK-STANDING-GENERATION
+    IF WS-OUTCOME = "NOT-KNOWN"
+        *> When the newest generation was written by the other kind of close, or
+        *> by ledgerbol-init, the interrupted one cannot have written it
+        IF CTRL-GEN-NUM = 0
+            MOVE "OLD-STANDS" TO WS-OUTCOME
+        ELSE
+            PERFORM FIND-WRITER
+            MOVE 0 TO WS-I
+            INSPECT WS-LOCK-KEEP TALLYING WS-I FOR ALL "LEDGERBOL-CLOSE"
+            IF (WS-I > 0 AND WS-FROM-BATCH = 1) OR (WS-I = 0 AND WS-FROM-BATCH = 0)
+                MOVE "OLD-STANDS" TO WS-OUTCOME
+            END-IF
+        END-IF
+    END-IF
     *> Without control.next the registry was already finished, or never due.
     *> Only a lock from before Wave 26 leaves that open.
     IF (WS-OUTCOME NOT = "OLD-STANDS" AND WS-UNFINISHED NOT = 0)

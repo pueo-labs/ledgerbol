@@ -242,6 +242,8 @@ COPY "sched-rec.cpy".
 01  WS-ABORT-FLAG             PIC 9 VALUE 0.
 01  WS-CALC-OVER              PIC 9 VALUE 0.
 01  WS-LOCK-OPEN              PIC X(4) VALUE SPACES.
+01  WS-REPLAY-DUE             PIC 9 VALUE 0.
+01  WS-CFG-LINES              PIC 9(9) COMP-5 VALUE 0.
 01  WS-SIG-LINES              PIC 9(9) COMP-5 VALUE 0.
 01  WS-REV-REFUSE             PIC 9 VALUE 0.
 01  WS-OPEN-NOW               PIC 9(4) COMP-5 VALUE 0.
@@ -740,6 +742,11 @@ MAIN-PARA.
     PERFORM LOAD-SCHEDULES
     PERFORM LOAD-PQ-AND-HTLC
     PERFORM LOAD-REPLAY-TABLE
+    IF WS-ABORT-FLAG = 1
+        PERFORM RELEASE-LOCK-ABORT
+        MOVE 2 TO RETURN-CODE
+        STOP RUN
+    END-IF
     PERFORM BUILD-OUTPUT-PATHS
     MOVE FUNCTION CURRENT-DATE TO WS-T-LOAD
     PERFORM READ-PEAK-MEMORY
@@ -1249,6 +1256,7 @@ BUILD-AGENT-LIST.
 
 LOAD-HOLDS-AND-PENDING.
     MOVE 0 TO WS-HOLD-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT OLD-HOLD-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -1256,7 +1264,9 @@ LOAD-HOLDS-AND-PENDING.
             READ OLD-HOLD-FILE INTO HOLD-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF HOLD-ID NOT = SPACES AND WS-HOLD-CNT < 256
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    IF HOLD-REC NOT = SPACES AND WS-HOLD-CNT < 256
                         ADD 1 TO WS-HOLD-CNT
                         MOVE HOLD-ID          TO WH-ID(WS-HOLD-CNT)
                         MOVE HOLD-PAYER-ACCT  TO WH-PAYER-ACCT(WS-HOLD-CNT)
@@ -1274,6 +1284,7 @@ LOAD-HOLDS-AND-PENDING.
     END-IF
 
     MOVE 0 TO WS-PEND-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT OLD-PEND-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -1281,7 +1292,9 @@ LOAD-HOLDS-AND-PENDING.
             READ OLD-PEND-FILE INTO PEND-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF PEND-ID NOT = SPACES AND WS-PEND-CNT < 256
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    IF PEND-REC NOT = SPACES AND WS-PEND-CNT < 256
                         ADD 1 TO WS-PEND-CNT
                         MOVE PEND-ID          TO WP-ID(WS-PEND-CNT)
                         MOVE PEND-AGENT-ID    TO WP-AGENT-ID(WS-PEND-CNT)
@@ -1299,8 +1312,25 @@ LOAD-HOLDS-AND-PENDING.
     END-IF
     .
 
+*> GnuCOBOL never reports the end of a file whose last byte is a carriage return
+COUNT-CONFIG-LINE.
+    ADD 1 TO WS-CFG-LINES
+    IF WS-CFG-LINES > 5000
+        DISPLAY "BATCH FATAL: a schedule or register file has too many lines or no proper end" UPON SYSERR
+        MOVE 1 TO WS-ABORT-FLAG
+    END-IF
+    .
+
+*> A row that does not fit would be ignored, and a key or a revocation that is
+*> ignored lets the wrong file through
+REFUSE-LONG-CONFIG.
+    DISPLAY "BATCH FATAL: too many rows in " FUNCTION TRIM(WS-OUT-NAME) UPON SYSERR
+    MOVE 1 TO WS-ABORT-FLAG
+    .
+
 LOAD-SCHEDULES.
     MOVE 0 TO WS-RATE-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT RATE-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -1308,7 +1338,14 @@ LOAD-SCHEDULES.
             READ RATE-FILE INTO RATE-SCHED-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF RATE-TIER NOT = SPACES AND WS-RATE-CNT < 32
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    IF RATE-TIER NOT = SPACES
+                        IF WS-RATE-CNT = 32
+                            MOVE "schedules/rates.dat" TO WS-OUT-NAME
+                            PERFORM REFUSE-LONG-CONFIG
+                            EXIT PERFORM
+                        END-IF
                         ADD 1 TO WS-RATE-CNT
                         MOVE RATE-TIER        TO WR-TIER(WS-RATE-CNT)
                         MOVE RATE-BAL-SIDE    TO WR-BAL-SIDE(WS-RATE-CNT)
@@ -1321,6 +1358,7 @@ LOAD-SCHEDULES.
     END-IF
 
     MOVE 0 TO WS-FSCHED-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT FEE-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -1328,7 +1366,14 @@ LOAD-SCHEDULES.
             READ FEE-FILE INTO FEE-SCHED-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF FEE-TXN-CODE NOT = SPACES AND WS-FSCHED-CNT < 16
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    IF FEE-TXN-CODE NOT = SPACES
+                        IF WS-FSCHED-CNT = 16
+                            MOVE "schedules/fees.dat" TO WS-OUT-NAME
+                            PERFORM REFUSE-LONG-CONFIG
+                            EXIT PERFORM
+                        END-IF
                         ADD 1 TO WS-FSCHED-CNT
                         MOVE FEE-TXN-CODE   TO WF-TXN-CODE(WS-FSCHED-CNT)
                         MOVE FEE-FLAT-AMT   TO WF-MNY-FLAT-FEE(WS-FSCHED-CNT)
@@ -1347,6 +1392,7 @@ LOAD-SCHEDULES.
     END-IF
 
     MOVE 0 TO WS-STND-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT STND-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -1354,7 +1400,14 @@ LOAD-SCHEDULES.
             READ STND-FILE INTO STND-SCHED-REC
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF STND-ID NOT = SPACES AND WS-STND-CNT < 64
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    IF STND-ID NOT = SPACES
+                        IF WS-STND-CNT = 64
+                            MOVE "schedules/standing.dat" TO WS-OUT-NAME
+                            PERFORM REFUSE-LONG-CONFIG
+                            EXIT PERFORM
+                        END-IF
                         ADD 1 TO WS-STND-CNT
                         MOVE STND-ID      TO WST-ID(WS-STND-CNT)
                         MOVE STND-RULE    TO WST-RULE(WS-STND-CNT)
@@ -1400,7 +1453,7 @@ PROCESS-ONE-INBOX.
     END-IF
 
     ADD 1 TO WS-FILES-FOUND
-    MOVE 0 TO WS-EOF WS-FILE-BAD WS-HDR-SEEN WS-TRL-SEEN
+    MOVE 0 TO WS-EOF WS-FILE-BAD WS-HDR-SEEN WS-TRL-SEEN WS-REPLAY-DUE
     MOVE 0 TO WS-FILE-SEQ WS-FILE-REC-NO WS-STG-CNT
     MOVE 0 TO WS-CALC-CNT WS-MNY-CALC-AMT WS-CALC-HASH WS-CALC-OVER
 
@@ -1415,17 +1468,19 @@ PROCESS-ONE-INBOX.
                 *> carriage return. The largest valid file has 258 lines.
                 IF WS-FILE-REC-NO >= 1000
                     MOVE 1 TO WS-EOF
-                    IF WS-FILE-BAD NOT = 2
-                        MOVE "E008" TO WS-REJ-CODE-W
-                        MOVE "FILE" TO WS-REJ-REF-W
-                        MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
-                        MOVE "Inbox has too many lines or no proper end" TO WS-REJ-DTL-W
-                        PERFORM REFUSE-FILE
-                    END-IF
+                    MOVE 0 TO WS-REPLAY-DUE
+                    MOVE "E008" TO WS-REJ-CODE-W
+                    MOVE "FILE" TO WS-REJ-REF-W
+                    MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
+                    MOVE "Inbox has too many lines or no proper end" TO WS-REJ-DTL-W
+                    PERFORM REFUSE-FILE
                 END-IF
         END-READ
     END-PERFORM
     CLOSE INBOX-FILE
+    IF WS-REPLAY-DUE = 1
+        PERFORM CHECK-REPLAY-OR-CONFLICT
+    END-IF
 
     IF WS-HDR-SEEN = 0 AND WS-FILE-BAD = 0
         MOVE 1 TO WS-FILE-BAD
@@ -1481,7 +1536,7 @@ PROCESS-ONE-INBOX.
     .
 
 STAGE-INBOX-LINE.
-    IF WS-FILE-BAD = 2
+    IF WS-REPLAY-DUE = 1
         IF INB-REC-TYPE = "D"
             ADD 1 TO WS-STG-CNT
             ADD 1 TO WS-RECS-READ
@@ -1532,7 +1587,8 @@ STAGE-INBOX-LINE.
             END-IF
             MOVE HDR-BATCH-SEQ TO WS-FILE-SEQ
             IF WS-CUR-PRIM-IDX > 0 AND WS-FILE-SEQ <= WA-LAST-SEQ(WS-CUR-PRIM-IDX)
-                PERFORM CHECK-REPLAY-OR-CONFLICT
+                *> Hashing waits until the whole file proved to be short
+                MOVE 1 TO WS-REPLAY-DUE
                 EXIT PARAGRAPH
             END-IF
 
@@ -1547,7 +1603,9 @@ STAGE-INBOX-LINE.
                 PERFORM REFUSE-FILE
                 EXIT PARAGRAPH
             END-IF
-            IF DTL-DR-ACCT IS NOT NUMERIC
+            *> A hold or approval is found again only by its reference
+            IF DTL-TXN-REF = SPACES
+                OR DTL-DR-ACCT IS NOT NUMERIC
                 OR DTL-CR-ACCT IS NOT NUMERIC
                 OR DTL-AMOUNT IS NOT NUMERIC
                 OR DTL-EXPIRY-DATE IS NOT NUMERIC
@@ -1555,7 +1613,7 @@ STAGE-INBOX-LINE.
                 MOVE "E008" TO WS-REJ-CODE-W
                 MOVE DTL-TXN-REF TO WS-REJ-REF-W
                 MOVE WS-FILE-REC-NO TO WS-REJ-REC-W
-                MOVE "Non-numeric field in detail record" TO WS-REJ-DTL-W
+                MOVE "Non-numeric field or blank reference in detail record" TO WS-REJ-DTL-W
                 PERFORM REFUSE-FILE
                 EXIT PARAGRAPH
             END-IF
@@ -3930,6 +3988,7 @@ LOAD-PQ-AND-HTLC.
     *> Optional PQ agent key registry: schedules/pq-keys.dat
     *> Format: AGENT(12)|HH(2)|ROOT(64)
     MOVE 0 TO WS-PQ-KEY-CNT WS-PQ-KEYS-MODIFIED
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT PQ-KEYS-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -3937,8 +3996,14 @@ LOAD-PQ-AND-HTLC.
             READ PQ-KEYS-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                     IF FD-PQ-REC(1:1) NOT = "#" AND FD-PQ-REC NOT = SPACES
-                        AND WS-PQ-KEY-CNT < 64
+                        IF WS-PQ-KEY-CNT = 64
+                            MOVE "schedules/pq-keys.dat" TO WS-OUT-NAME
+                            PERFORM REFUSE-LONG-CONFIG
+                            EXIT PERFORM
+                        END-IF
                         ADD 1 TO WS-PQ-KEY-CNT
                         MOVE FD-PQ-REC(1:12)  TO WPQ-AGENT-ID(WS-PQ-KEY-CNT)
                         MOVE FD-PQ-REC(14:2)  TO WPQ-HEIGHT(WS-PQ-KEY-CNT)
@@ -3951,6 +4016,7 @@ LOAD-PQ-AND-HTLC.
 
     *> Optional M-of-N PQ operator quorum: schedules/quorum.dat
     MOVE 0 TO WS-QUORUM-M WS-QUORUM-N WS-QRM-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT QUORUM-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -3958,18 +4024,23 @@ LOAD-PQ-AND-HTLC.
             READ QUORUM-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                     EVALUATE FD-QRM-REC(1:6)
                         WHEN "Q-HDR|"
                             MOVE FUNCTION NUMVAL(FD-QRM-REC(7:2))  TO WS-QUORUM-M
                             MOVE FUNCTION NUMVAL(FD-QRM-REC(10:2)) TO WS-QUORUM-N
                         WHEN "Q-KEY|"
-                            IF WS-QRM-CNT < 16
-                                ADD 1 TO WS-QRM-CNT
-                                MOVE FD-QRM-REC(7:12)  TO WQM-SIGNER(WS-QRM-CNT)
-                                MOVE FD-QRM-REC(20:2)  TO WQM-HEIGHT(WS-QRM-CNT)
-                                MOVE FD-QRM-REC(23:64) TO WQM-ROOT(WS-QRM-CNT)
-                                MOVE 0                 TO WQM-USED(WS-QRM-CNT)
+                            IF WS-QRM-CNT = 16
+                                MOVE "schedules/quorum.dat" TO WS-OUT-NAME
+                                PERFORM REFUSE-LONG-CONFIG
+                                EXIT PERFORM
                             END-IF
+                            ADD 1 TO WS-QRM-CNT
+                            MOVE FD-QRM-REC(7:12)  TO WQM-SIGNER(WS-QRM-CNT)
+                            MOVE FD-QRM-REC(20:2)  TO WQM-HEIGHT(WS-QRM-CNT)
+                            MOVE FD-QRM-REC(23:64) TO WQM-ROOT(WS-QRM-CNT)
+                            MOVE 0                 TO WQM-USED(WS-QRM-CNT)
                     END-EVALUATE
             END-READ
         END-PERFORM
@@ -3978,6 +4049,7 @@ LOAD-PQ-AND-HTLC.
 
     *> Optional previous-generation HTLC hashlocks: master/htlc.g<prev>
     MOVE 0 TO WS-HTLC-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT OLD-HTLC-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -3985,6 +4057,8 @@ LOAD-PQ-AND-HTLC.
             READ OLD-HTLC-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                     IF FD-OLD-HTLC-REC NOT = SPACES AND WS-HTLC-CNT < 256
                         ADD 1 TO WS-HTLC-CNT
                         MOVE FD-OLD-HTLC-REC(1:12)  TO WHT-HOLD-ID(WS-HTLC-CNT)
@@ -3998,6 +4072,7 @@ LOAD-PQ-AND-HTLC.
     *> Wave 17: Optional hardened PQ policy (schedules/pq-policy.dat)
     MOVE 0 TO WS-POL-STRICT WS-POL-REQ-V2 WS-POL-REQ-DUAL
     MOVE "LEDGERBOL-SYNTHETIC-V3" TO WS-POL-LEDGER-ID
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT PQ-POLICY-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -4005,6 +4080,8 @@ LOAD-PQ-AND-HTLC.
             READ PQ-POLICY-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                     EVALUATE TRUE
                         WHEN FD-POL-REC(1:13) = "POLICY|STRICT"
                             MOVE 1 TO WS-POL-STRICT
@@ -4024,6 +4101,7 @@ LOAD-PQ-AND-HTLC.
 
     *> Wave 17: Optional revocation list (schedules/revoked.dat)
     MOVE 0 TO WS-REV-AGENT-CNT WS-REV-ROOT-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT REVOKED-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -4031,13 +4109,23 @@ LOAD-PQ-AND-HTLC.
             READ REVOKED-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                     EVALUATE TRUE
                         WHEN FD-REV-REC(1:10) = "REV-AGENT|"
-                            AND WS-REV-AGENT-CNT < 32
+                            IF WS-REV-AGENT-CNT = 32
+                                MOVE "schedules/revoked.dat" TO WS-OUT-NAME
+                                PERFORM REFUSE-LONG-CONFIG
+                                EXIT PERFORM
+                            END-IF
                             ADD 1 TO WS-REV-AGENT-CNT
                             MOVE FD-REV-REC(11:12) TO WRA-ID(WS-REV-AGENT-CNT)
                         WHEN FD-REV-REC(1:9) = "REV-ROOT|"
-                            AND WS-REV-ROOT-CNT < 32
+                            IF WS-REV-ROOT-CNT = 32
+                                MOVE "schedules/revoked.dat" TO WS-OUT-NAME
+                                PERFORM REFUSE-LONG-CONFIG
+                                EXIT PERFORM
+                            END-IF
                             ADD 1 TO WS-REV-ROOT-CNT
                             MOVE FD-REV-REC(10:64) TO WRR-ROOT(WS-REV-ROOT-CNT)
                     END-EVALUATE
@@ -4152,7 +4240,12 @@ VERIFY-AGENT-PQ-SIG.
             AT END MOVE 1 TO WS-SIG-EOF
             NOT AT END
                 ADD 1 TO WS-SIG-LINES
-                IF WS-SIG-LINES > 100000 MOVE 1 TO WS-SIG-EOF END-IF
+                *> One signature has about 150 lines. A longer file, or one without
+                *> a proper end, does not count as signed.
+                IF WS-SIG-LINES > 1000
+                    INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+                    EXIT PERFORM
+                END-IF
                 EVALUATE TRUE
                     WHEN FD-SIG-REC(1:9) = "SIG-VER|2"
                         MOVE 2 TO WS-SIG-VER
@@ -4317,7 +4410,8 @@ VERIFY-OPERATOR-QUORUM.
             AT END MOVE 1 TO WS-SIG-EOF
             NOT AT END
                 ADD 1 TO WS-SIG-LINES
-                IF WS-SIG-LINES > 100000 MOVE 1 TO WS-SIG-EOF END-IF
+                *> At most 16 signers of about 150 lines each
+                IF WS-SIG-LINES > 10000 EXIT PERFORM END-IF
                 EVALUATE TRUE
                     WHEN FD-SIG-REC(1:9) = "SIG-VER|2"
                         MOVE 2 TO WS-SIG-VER
@@ -4580,6 +4674,7 @@ CHECK-HEX-64.
 
 LOAD-REPLAY-TABLE.
     MOVE 0 TO WS-REPLAY-CNT
+    MOVE 0 TO WS-CFG-LINES
     OPEN INPUT OLD-REPLAY-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -4587,6 +4682,8 @@ LOAD-REPLAY-TABLE.
             READ OLD-REPLAY-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
+                    PERFORM COUNT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
                     IF FD-OLD-REPLAY-REC NOT = SPACES AND WS-REPLAY-CNT < 256
                         ADD 1 TO WS-REPLAY-CNT
                         MOVE FD-OLD-REPLAY-REC(1:12)  TO WRP-AGENT-ID(WS-REPLAY-CNT)

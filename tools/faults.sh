@@ -43,7 +43,7 @@ one_fault() { # <case-dir> <program> <arg> <syscall> <n> <fault>
     cp -r "$c/before" "$d"
     (cd "$d" && exec strace -f -o /dev/null -e "trace=$sc" -e "inject=$sc:${fault%-ALL}:when=$when" \
         "$BIN/$prog" "$arg") >"$d.log" 2>&1 || rc=$?
-    fail() { echo "FAIL: $id: $1"; tail -4 "$d.log" "$d.rec" 2>/dev/null | sed 's/^/    /'; }
+    fail() { echo "FAIL: $id: $1"; tail -n 4 "$d.log" "$d.rec" 2>/dev/null | sed 's/^/    /'; }
     # strace passes on the kill, so any other result means the fault never fired
     if [ "$fault" = "signal=KILL" ] && [ "$rc" -ne 137 ]; then fail "the kill did not happen (rc=$rc)"; return 0; fi
     if ! (cd "$d" && "$BIN/ledgerbol-recover" --writer-stopped) >"$d.rec" 2>&1; then
@@ -67,6 +67,7 @@ one_fault() { # <case-dir> <program> <arg> <syscall> <n> <fault>
     fi
     if [ "$now" != "$(cat "$c/new.sum")" ]; then fail "neither the old nor the new generation ($out)"; return 0; fi
     if ! (cd "$d" && "$BIN/ledgerbol-verify") >"$d.log" 2>&1; then fail "verify failed after recovery"; return 0; fi
+    if grep -q '^LOCKED' "$d/master/batch.lock"; then fail "the lock is still held"; return 0; fi
     if [ -e "$d/master/control.next" ]; then fail "control.next left behind"; return 0; fi
     echo "$out"
     rm -rf "$d" "$d.log" "$d.rec"
@@ -100,6 +101,16 @@ sweep() { # <case-dir> <label> <program> <arg>
     # Recovery starts from an unfinished commit, so only the new one is right
     if [ "$prog" = ledgerbol-recover ]; then echo none > "$c/old.sum"; else ledger_digest "$c/before" > "$c/old.sum"; fi
     ledger_digest "$c/ref" > "$c/new.sum"
+    # A close whose lock did not reach the disk must not go on
+    if [ "$prog" != ledgerbol-recover ]; then
+        o="$(awk '/ write\(/ { k++ } / write\(.*batch\.lock/ { print k; exit }' "$c/trace")"
+        cp -r "$c/before" "$c/nolock"; w=0
+        (cd "$c/nolock" && strace -f -o /dev/null -e trace=write -e "inject=write:error=ENOSPC:when=$o" "$BIN/$prog" "$arg") >/dev/null 2>&1 || w=$?
+        if [ "$w" -ne 4 ] || [ "$(ledger_digest "$c/nolock")" != "$(cat "$c/old.sum")" ]; then
+            echo "FAIL: $label: went on without a lock on disk (rc=$w)"; return 1
+        fi
+        rm -rf "$c/nolock"
+    fi
     # A call number is worth stopping at when it creates, empties, fills or
     # removes a real file. Reads and /dev/null change nothing.
     awk -v p="$prog" -v a="$arg" -v c="$c" '

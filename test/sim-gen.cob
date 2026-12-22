@@ -1584,10 +1584,11 @@ SEND-HUGE-CMP.
     PERFORM ADD-DTL
     .
 
-*> Puts a letter or a space into one number of the last detail
+*> Puts a letter or a space into one number of the last detail, or blanks its
+*> reference
 SPOIL-A-FIELD.
     MOVE DT-REC(DT-N) TO INBOX-REC
-    MOVE 8 TO WS-RANGE
+    MOVE 9 TO WS-RANGE
     PERFORM DRAW
     EVALUATE WS-R
         WHEN 0  MOVE "X" TO INBOX-REC(18:1)
@@ -1598,6 +1599,7 @@ SPOIL-A-FIELD.
         WHEN 5  MOVE " " TO INBOX-REC(48:1)
         WHEN 6  MOVE "X" TO INBOX-REC(50:1)
         WHEN 7  MOVE " " TO INBOX-REC(56:1)
+        WHEN 8  MOVE SPACES TO DTL-TXN-REF
     END-EVALUATE
     MOVE INBOX-REC TO DT-REC(DT-N)
     .
