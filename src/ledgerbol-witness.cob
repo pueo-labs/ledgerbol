@@ -9,13 +9,14 @@ PROGRAM-ID. LEDGERBOL-WITNESS.
 *>   ledgerbol-witness COSIGN <state> <history> <checkpoint> <operator-sig>
 *>                     <seed> <key-state> <key-height> <witness> <expiry8> <out-dir>
 *>   ledgerbol-witness OPERATOR-KEY <state> <operator-value> <height>
+*>   ledgerbol-witness RESUME <state>
 *>   ledgerbol-witness STATUS <state>
 *>
 *> Exit 0 done, 1 input is not valid, 2 usage, 3 refused, 4 could not be written.
 *>
 *> The new state is on disk before the signature is made. After a crash between the
 *> two, the same checkpoint can be signed again and another one for the same
-*> generation cannot.
+*> generation cannot. Every file is read once, and what was checked is what is signed.
 
 ENVIRONMENT DIVISION.
 CONFIGURATION SECTION.
@@ -36,9 +37,14 @@ FILE-CONTROL.
     SELECT CHK-FILE ASSIGN TO WS-CHK-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
+    SELECT OUT-SIG-FILE ASSIGN TO WS-SIG-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
 
 DATA DIVISION.
 FILE SECTION.
+FD  OUT-SIG-FILE.
+01  OUT-SIG-REC               PIC X(160).
 FD  STATE-FILE.
 01  STATE-REC                 PIC X(220).
 FD  LOCK-FILE.
@@ -100,6 +106,16 @@ COPY "custody-area.cpy".
 01  WS-STATE-OK               PIC 9 VALUE 0.
 01  WS-STATE-LINES            PIC 9(6) COMP-5 VALUE 0.
 01  WS-NEW-LINE               PIC X(182) VALUE SPACES.
+01  WS-CUT                    PIC 9 VALUE 0.
+01  WS-CUT-LEN                PIC 9(4) COMP-5 VALUE 0.
+01  WS-CUT-WANT.
+    05 FILLER                 PIC X(7) VALUE "WIT-V1|".
+    05 WS-CUT-NO              PIC 9(6) VALUE 0.
+01  WS-CHK-TEXT               PIC X(256) VALUE SPACES.
+01  WS-CHK-LEN                PIC 9(4) COMP-5 VALUE 151.
+01  WS-OUT-CHK                PIC X(256) VALUE SPACES.
+01  WS-OUT-OK                 PIC 9 VALUE 0.
+01  WS-DATE-9                 PIC 9(8) VALUE 0.
 01  WS-LAST-NO                PIC 9(6) VALUE 0.
 01  WS-LONG-ARG               PIC X(4096) VALUE SPACES.
 
@@ -157,10 +173,12 @@ MAIN-PARA.
             PERFORM DO-COSIGN
         WHEN WS-ARG(1) = "OPERATOR-KEY" AND WS-ARGC = 4
             PERFORM DO-OPERATOR-KEY
+        WHEN WS-ARG(1) = "RESUME" AND WS-ARGC = 2
+            PERFORM DO-RESUME
         WHEN WS-ARG(1) = "STATUS" AND WS-ARGC = 2
             PERFORM DO-STATUS
         WHEN OTHER
-            DISPLAY "USAGE: ledgerbol-witness INIT|COSIGN|OPERATOR-KEY|STATUS ... (see docs/witness.md)"
+            DISPLAY "USAGE: ledgerbol-witness INIT|COSIGN|OPERATOR-KEY|RESUME|STATUS ... (see docs/witness.md)"
                 UPON SYSERR
     END-EVALUATE
     IF WS-LOCKED = 1 CLOSE LOCK-FILE END-IF
@@ -185,7 +203,7 @@ DO-INIT.
     MOVE WS-ARG(4) TO WS-HEX-TEXT
     MOVE WS-ARG(5) TO WSL-HEIGHT
     PERFORM CHECK-OPERATOR-VALUE
-    IF WS-HEX-ERR = 1 OR WS-ARG(3) = SPACES OR WS-ARG(3)(25:) NOT = SPACES
+    IF WS-HEX-ERR = 1 OR WS-ARG(5)(3:) NOT = SPACES OR WS-ARG(3)(1:1) = SPACE OR WS-ARG(3)(25:) NOT = SPACES
         DISPLAY "WITNESS FAIL: ledger-id has 1 to 24 characters, the operator value 64 hex digits, "
                 "the height 05 or 10" UPON SYSERR
         MOVE 1 TO WS-RC
@@ -197,7 +215,7 @@ DO-INIT.
     IF WS-FSTAT NOT = "35"
         IF WS-FSTAT = "00" CLOSE STATE-FILE END-IF
         DISPLAY "WITNESS REFUSED: " FUNCTION TRIM(WS-STATE-PATH) " exists. A new start would forget what "
-                "this witness has signed" UPON SYSERR
+                "this witness has signed. If it is damaged, move it away first" UPON SYSERR
         MOVE 3 TO WS-RC
         EXIT PARAGRAPH
     END-IF
@@ -236,7 +254,7 @@ DO-OPERATOR-KEY.
     MOVE WS-ARG(3) TO WS-HEX-TEXT
     MOVE WS-ARG(4) TO WSL-HEIGHT
     PERFORM CHECK-OPERATOR-VALUE
-    IF WS-HEX-ERR = 1
+    IF WS-HEX-ERR = 1 OR WS-ARG(4)(3:) NOT = SPACES
         DISPLAY "WITNESS FAIL: the operator value has 64 hex digits, the height is 05 or 10" UPON SYSERR
         MOVE 1 TO WS-RC
         EXIT PARAGRAPH
@@ -246,22 +264,42 @@ DO-OPERATOR-KEY.
     IF WS-STATE-OK = 1 DISPLAY "WITNESS OPERATOR-KEY OK" END-IF
     .
 
+*> The person who runs the witness has made sure that nothing newer was signed
+DO-RESUME.
+    PERFORM TAKE-LOCK
+    IF WS-LOCKED = 0 EXIT PARAGRAPH END-IF
+    PERFORM READ-STATE
+    IF WS-STATE-OK = 0 EXIT PARAGRAPH END-IF
+    IF WS-CUT = 0
+        DISPLAY "WITNESS RESUME: the state is complete, nothing to do"
+        MOVE 0 TO WS-RC
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM STORE-STATE
+    IF WS-STATE-OK = 1 DISPLAY "WITNESS RESUME OK: continues after g" WSL-GEN END-IF
+    .
+
 DO-STATUS.
     PERFORM READ-STATE
     IF WS-STATE-OK = 0 EXIT PARAGRAPH END-IF
+    IF WS-CUT = 1
+        PERFORM SAY-CUT
+        EXIT PARAGRAPH
+    END-IF
     IF WSL-SEEN = "S"
-        DISPLAY "WITNESS " FUNCTION TRIM(WSL-LEDGER) ": signed up to g" WSL-GEN " history " WSL-HIST
+        DISPLAY "WITNESS " FUNCTION TRIM(WSL-LEDGER) ": accepted up to g" WSL-GEN " history " WSL-HIST
     ELSE
-        DISPLAY "WITNESS " FUNCTION TRIM(WSL-LEDGER) ": nothing signed yet"
+        DISPLAY "WITNESS " FUNCTION TRIM(WSL-LEDGER) ": nothing accepted yet"
     END-IF
     MOVE 0 TO WS-RC
     .
 
 DO-COSIGN.
-    INSPECT WS-ARG(8) REPLACING ALL LOW-VALUE BY SPACE
-    IF WS-ARG(9) = SPACES OR WS-ARG(9)(13:) NOT = SPACES
+    IF WS-ARG(10)(1:8) IS NUMERIC MOVE WS-ARG(10)(1:8) TO WS-DATE-9 END-IF
+    IF WS-ARG(9)(1:1) = SPACE OR WS-ARG(9)(13:) NOT = SPACES
         OR FUNCTION TRIM(WS-ARG(9)) IS NOT WITNESS-NAME
-        OR WS-ARG(10)(1:8) IS NOT NUMERIC OR WS-ARG(10)(9:) NOT = SPACES
+        OR WS-DATE-9 < 20000101 OR WS-ARG(10)(9:) NOT = SPACES
+        OR FUNCTION TEST-DATE-YYYYMMDD(WS-DATE-9) NOT = 0
         OR (WS-ARG(8) NOT = "05" AND WS-ARG(8) NOT = "10")
         DISPLAY "WITNESS FAIL: the witness name has 1 to 12 letters, digits, - or _, the key height is 05 or 10, "
                 "and the expiry is YYYYMMDD" UPON SYSERR
@@ -272,6 +310,10 @@ DO-COSIGN.
     IF WS-LOCKED = 0 EXIT PARAGRAPH END-IF
     PERFORM READ-STATE
     IF WS-STATE-OK = 0 EXIT PARAGRAPH END-IF
+    IF WS-CUT = 1
+        PERFORM SAY-CUT
+        EXIT PARAGRAPH
+    END-IF
 
     *> 1. The operator stands behind this checkpoint. Without this, anyone could show
     *>    the witness an invented history and block the real one.
@@ -283,7 +325,7 @@ DO-COSIGN.
     END-IF
     MOVE WS-ARG(5) TO WS-SIG-PATH
     MOVE WSL-HEIGHT TO WS-ENV-HEIGHT
-    CALL "ENVELOPE-CHECK" USING WS-SIG-PATH WS-CHK-PATH WSL-LEDGER WS-PURPOSE WS-SIGNER
+    CALL "ENVELOPE-CHECK" USING WS-SIG-PATH WS-CHK-TEXT WS-CHK-LEN WSL-LEDGER WS-PURPOSE WS-SIGNER
         WS-ENV-HEIGHT WSL-VALUE WS-ENV-EXPIRY WS-ENV-STAT
     IF WS-ENV-STAT NOT = 0 OR WS-ENV-EXPIRY < WS-CHK-DATE
         DISPLAY "WITNESS REFUSED: no valid signature of the operator on this checkpoint" UPON SYSERR
@@ -319,6 +361,15 @@ DO-COSIGN.
         END-IF
     END-IF
 
+    MOVE SPACES TO WS-OUT-CHK WS-SIG-PATH
+    STRING FUNCTION TRIM(WS-ARG(11)) "/" FUNCTION TRIM(WS-ARG(9)) ".chk" DELIMITED BY SIZE INTO WS-OUT-CHK
+    STRING FUNCTION TRIM(WS-ARG(11)) "/" FUNCTION TRIM(WS-ARG(9)) ".sig" DELIMITED BY SIZE INTO WS-SIG-PATH
+    PERFORM CHECK-OUTPUTS
+    IF WS-OUT-OK = 0
+        MOVE 1 TO WS-RC
+        EXIT PARAGRAPH
+    END-IF
+
     *> 3. Remember it, on disk, before anything is signed
     MOVE "S" TO WSL-SEEN
     MOVE WS-CHK-GEN TO WSL-GEN
@@ -326,21 +377,8 @@ DO-COSIGN.
     PERFORM STORE-STATE
     IF WS-STATE-OK = 0 EXIT PARAGRAPH END-IF
 
-    *> 4. The copy that is signed is the text just checked, not the file that was read
-    MOVE SPACES TO WS-CHK-PATH WS-SIG-PATH
-    STRING FUNCTION TRIM(WS-ARG(11)) "/" FUNCTION TRIM(WS-ARG(9)) ".chk" DELIMITED BY SIZE INTO WS-CHK-PATH
-    STRING FUNCTION TRIM(WS-ARG(11)) "/" FUNCTION TRIM(WS-ARG(9)) ".sig" DELIMITED BY SIZE INTO WS-SIG-PATH
-    OPEN OUTPUT CHK-FILE
-    IF WS-FSTAT = "00"
-        MOVE WS-CHK-LINE TO CHK-REC
-        WRITE CHK-REC
-    END-IF
-    IF WS-FSTAT = "00" CLOSE CHK-FILE END-IF
-    IF WS-FSTAT NOT = "00"
-        DISPLAY "WITNESS FAIL: cannot write " FUNCTION TRIM(WS-CHK-PATH) UPON SYSERR
-        MOVE 4 TO WS-RC
-        EXIT PARAGRAPH
-    END-IF
+    *> 4. Sign the text just checked. The checkpoint is written last, so a key that
+    *>    cannot sign leaves the earlier answer as it was.
     INITIALIZE CUSTODY-AREA
     MOVE "S" TO CUS-OP
     MOVE WS-ARG(6) TO CUS-SEED-PATH
@@ -350,13 +388,57 @@ DO-COSIGN.
     MOVE WSL-LEDGER TO CUS-LEDGER-ID
     MOVE "WITNESS-COSIGN" TO CUS-PURPOSE
     MOVE WS-ARG(10) TO CUS-EXPIRY
-    MOVE WS-CHK-PATH TO CUS-FILE
+    MOVE WS-CHK-TEXT TO CUS-TEXT
+    MOVE WS-CHK-LEN TO CUS-TEXT-LEN
     MOVE WS-SIG-PATH TO CUS-SIG-PATH
     CALL "PQ-CUSTODY" USING CUSTODY-AREA
     MOVE CUS-RC TO WS-RC
-    IF WS-RC = 0
+    IF WS-RC NOT = 0 EXIT PARAGRAPH END-IF
+    MOVE WS-OUT-CHK TO WS-CHK-PATH
+    OPEN OUTPUT CHK-FILE
+    IF WS-FSTAT = "00"
+        MOVE WS-CHK-LINE TO CHK-REC
+        WRITE CHK-REC
+    END-IF
+    IF WS-FSTAT = "00" CLOSE CHK-FILE END-IF
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "WITNESS FAIL: cannot write " FUNCTION TRIM(WS-CHK-PATH) UPON SYSERR
+        MOVE 4 TO WS-RC
+    ELSE
         DISPLAY "WITNESS COSIGN OK: " FUNCTION TRIM(WS-ARG(9)) " signed g" WS-CHK-GEN " of "
                 FUNCTION TRIM(WSL-LEDGER)
+    END-IF
+    .
+
+*> Only earlier answers of a witness are replaced. The operator's own files and
+*> anything else stay.
+CHECK-OUTPUTS.
+    MOVE 1 TO WS-OUT-OK
+    OPEN INPUT OUT-SIG-FILE
+    IF WS-FSTAT = "00"
+        MOVE SPACES TO OUT-SIG-REC
+        READ OUT-SIG-FILE END-READ
+        IF WS-FSTAT = "00" AND OUT-SIG-REC = "SIG-VER|2"
+            READ OUT-SIG-FILE END-READ
+            IF OUT-SIG-REC(1:9) NOT = "SIG-META|" OR OUT-SIG-REC(35:16) NOT = "WITNESS-COSIGN"
+                MOVE 0 TO WS-OUT-OK
+            END-IF
+        ELSE
+            IF WS-FSTAT NOT = "10" MOVE 0 TO WS-OUT-OK END-IF
+        END-IF
+        CLOSE OUT-SIG-FILE
+    END-IF
+    MOVE WS-OUT-CHK TO WS-CHK-PATH
+    OPEN INPUT CHK-FILE
+    IF WS-FSTAT = "00"
+        MOVE SPACES TO CHK-REC
+        READ CHK-FILE END-READ
+        IF WS-FSTAT NOT = "10" AND CHK-REC(1:5) NOT = "CHK-V" MOVE 0 TO WS-OUT-OK END-IF
+        CLOSE CHK-FILE
+    END-IF
+    IF WS-OUT-OK = 0
+        DISPLAY "WITNESS FAIL: " FUNCTION TRIM(WS-SIG-PATH) " or " FUNCTION TRIM(WS-OUT-CHK)
+                " is another kind of file and would be lost" UPON SYSERR
     END-IF
     .
 
@@ -369,7 +451,8 @@ READ-CHECKPOINT.
         IF WS-FSTAT = "00" AND CHK-REC(1:7) = "CHK-V2|" AND CHK-REC(8:4) IS NUMERIC
             AND CHK-REC(12:1) = "|" AND CHK-REC(13:8) IS NUMERIC AND CHK-REC(21:1) = "|"
             AND CHK-REC(86:1) = "|" AND CHK-REC(151:) = SPACES
-            MOVE CHK-REC TO WS-CHK-LINE
+            MOVE CHK-REC TO WS-CHK-LINE WS-CHK-TEXT
+            MOVE X"0A" TO WS-CHK-TEXT(151:1)
             MOVE CHK-REC(8:4)   TO WS-CHK-GEN
             MOVE CHK-REC(13:8)  TO WS-CHK-DATE
             MOVE CHK-REC(22:64) TO WS-CHK-CHAIN
@@ -436,10 +519,11 @@ TAKE-HISTORY-ROW.
     ADD 1 TO WS-G
     .
 
-*> A crash can cut the last line. That checkpoint was not signed, so the line before
-*> counts. Any other damage is refused: it could hide what was signed.
+*> A crash can cut the last line. That checkpoint was not signed. But later damage can
+*> look the same, so WS-CUT is set and a person has to decide (RESUME). A cut line with
+*> a complete one after it was decided before. Any other damage is refused.
 READ-STATE.
-    MOVE 0 TO WS-STATE-OK WS-STATE-LINES WS-LAST-NO
+    MOVE 0 TO WS-STATE-OK WS-STATE-LINES WS-LAST-NO WS-CUT
     MOVE 3 TO WS-RC
     OPEN INPUT STATE-FILE
     IF WS-FSTAT NOT = "00"
@@ -473,6 +557,7 @@ TAKE-STATE-LINE.
         *> the lock through a link, and could stand for two histories.
         IF WIL-NO NOT = WS-LAST-NO + 1 MOVE 0 TO WS-STATE-OK END-IF
         MOVE WIL-NO TO WS-LAST-NO
+        MOVE 0 TO WS-CUT
         *> The generation never goes down
         IF WSL-VALUE NOT = SPACES
             AND (WIL-GEN < WSL-GEN OR WIL-LEDGER NOT = WSL-LEDGER OR (WSL-SEEN = "S" AND WIL-SEEN = "N"))
@@ -480,8 +565,20 @@ TAKE-STATE-LINE.
         END-IF
         MOVE STATE-REC(1:182) TO WS-STATE-LINE
     ELSE
-        IF WIL-END NOT = SPACES OR WSL-VALUE = SPACES MOVE 0 TO WS-STATE-OK END-IF
+        *> The beginning of the next line, and nothing else
+        COMPUTE WS-CUT-NO = WS-LAST-NO + 1
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(STATE-REC TRAILING)) TO WS-CUT-LEN
+        IF WSL-VALUE = SPACES OR WS-CUT-LEN > 181 MOVE 0 TO WS-STATE-OK END-IF
+        IF WS-CUT-LEN > 13 MOVE 13 TO WS-CUT-LEN END-IF
+        IF STATE-REC(1:WS-CUT-LEN) NOT = WS-CUT-WANT(1:WS-CUT-LEN) MOVE 0 TO WS-STATE-OK END-IF
+        MOVE 1 TO WS-CUT
     END-IF
+    .
+
+SAY-CUT.
+    DISPLAY "WITNESS REFUSED: the last line of the state file is cut off after g" WSL-GEN
+            ". See 'Cut state' in docs/witness.md" UPON SYSERR
+    MOVE 3 TO WS-RC
     .
 
 STORE-STATE.

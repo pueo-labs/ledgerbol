@@ -21,7 +21,7 @@ ledgerbol is a deterministic, replayable gate between untrusted agent proposals 
 
 | Wave | Outcome |
 |---|---|
-| 29. Witnesses ([#16](https://github.com/pueo-labs/ledgerbol/issues/16)) | **Complete:** `ledgerbol-witness` signs a checkpoint only if its history contains what it signed before, and stores its state first. `ledgerbol-verify` needs k of n witnesses. Tests cover a fork by the operator, rollback, stale, expired and replayed signatures, lost and damaged state, a stop at every call that changes a file, and two processes at once. Checkpoints now cover every sealed file: before, a rewritten list of refusals got past one ([docs/witness.md](docs/witness.md)). |
+| 29. Witnesses ([#16](https://github.com/pueo-labs/ledgerbol/issues/16)) | **Complete:** `ledgerbol-witness` signs a checkpoint only if its history contains what it signed before, and stores its state first. `ledgerbol-verify` needs k of n witnesses. Tests cover a fork by the operator, rollback, stale, expired and replayed signatures, lost and damaged state, a stop at every call that changes a file, and two processes at once. Checkpoints now cover every sealed file: before, a rewritten list of refusals got past one. An independent review found ten defects before release, one of them old: a ledger with exactly 10,000 errors passed `ledgerbol-verify` ([docs/witness.md](docs/witness.md)). |
 
 ## Wave 30: standard signatures (complete in v5.3.0)
 

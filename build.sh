@@ -2934,14 +2934,48 @@ PYEOF
         done
         # Two lines with one number: two processes got past the lock through a link
         cp W1.kept W1.state; tail -1 W1.kept >> W1.state; refused 3 cosign W1 c4; says 'damaged'
-        # A cut last line belongs to a checkpoint that was not signed
-        cp W1.kept W1.state; printf 'WIT-V1|0000' >> W1.state; cosign W1 c4 >/dev/null; "$B/ledgerbol-witness" STATUS W1.state | grep -q 'g0004' || { echo "FAIL: status"; exit 1; }
+        # A cut last line may be from a crash before the signature, or later damage. A person
+        # decides. Then the same state goes on, and still refuses what it refused before.
+        n=$(($(grep -c END W1.kept) + 1)); full="$(grep END W1.kept | tail -1)"
+        full="WIT-V1|$(printf '%06d' $n)${full:13}"
+        for i in 1 5 7 11 13 40 100 153 170 178 179 180 181; do
+            { cat W1.kept; printf '%s' "${full:0:$i}"; } > W1.state
+            refused 3 cosign W1 c4; says 'cut off'
+            refused 3 "$B/ledgerbol-witness" STATUS W1.state
+            "$B/ledgerbol-witness" RESUME W1.state >/dev/null
+            refused 3 cosign W1 f3; refused 3 cosign W1 c2
+            cosign W1 c4 >/dev/null; "$B/ledgerbol-witness" STATUS W1.state | grep -q 'g0004' || { echo "FAIL: status"; exit 1; }
+        done
+        # Anything else is not the beginning of the next line
+        for i in hello 'WIT-V1|000001' 'WIT-V1|999' 'WIT-V2'; do
+            { cat W1.kept; echo "$i"; } > W1.state; refused 3 cosign W1 c4; says 'damaged'
+            refused 3 "$B/ledgerbol-witness" RESUME W1.state
+        done
+        cp W1.kept W1.state; refused 0 "$B/ledgerbol-witness" RESUME W1.state; cmp W1.kept W1.state
         # A new operator key, and the old one no longer counts
         "$B/ledgerbol-witness" OPERATOR-KEY W1.state "$(value STRANGER)" 05 >/dev/null
         refused 3 cosign W1 c4; says 'no valid signature of the operator'
         "$B/ledgerbol-witness" OPERATOR-KEY W1.state "$(value op)" 05 >/dev/null
-        for i in "INIT" "COSIGN W1.state" "NOTHING" ""; do refused 2 "$B/ledgerbol-witness" $i; done
+        for i in "INIT" "COSIGN W1.state" "NOTHING" "RESUME" ""; do refused 2 "$B/ledgerbol-witness" $i; done
         echo "PASS: lost, damaged and doubled witness state is refused"
+
+        # Nothing happens with a key or an argument that cannot be right, and the earlier
+        # answer stays as it was
+        cp sigs/W1.chk keep/W1.chk; cp sigs/W1.sig keep/W1.sig
+        echo "another seed" > wrong.seed
+        refused 3 "$B/ledgerbol-witness" COSIGN W1.state c4.hist c4.chk c4.sig wrong.seed W1.key 05 W1 20261231 sigs
+        "$B/ledgerbol-pq" KEYGEN-SAFE wrong.seed old.key 05 old.pub L-LMS >/dev/null
+        refused 3 "$B/ledgerbol-witness" COSIGN W1.state c4.hist c4.chk c4.sig wrong.seed old.key 05 W1 20261231 sigs; says 'standard LMS key'
+        for i in 20269999 20260230 00000000 2026123 202612311; do refused 1 cosign W1 c4 "$i"; done
+        refused 1 "$B/ledgerbol-witness" COSIGN W1.state c4.hist c4.chk c4.sig W1.seed W1.key 05 " W1" 20261231 sigs
+        refused 1 "$B/ledgerbol-witness" INIT new.state BANK-A "$(value op)" 05junk
+        refused 1 "$B/ledgerbol-witness" OPERATOR-KEY W1.state "$(value op)" 05junk
+        refused 4 "$B/ledgerbol-witness" COSIGN W1.state c4.hist c4.chk c4.sig W1.seed W1.key 05 W1 20261231 no-such-directory
+        # The operator's own files are not replaced by an answer with the same name
+        cp c4.chk X4.chk; cp c4.sig X4.sig
+        refused 1 "$B/ledgerbol-witness" COSIGN W1.state c4.hist c4.chk c4.sig W1.seed W1.key 05 X4 20261231 .; says 'would be lost'
+        cmp c4.sig X4.sig; cmp sigs/W1.chk keep/W1.chk; cmp sigs/W1.sig keep/W1.sig
+        echo "PASS: a wrong key, date, name or directory changes no earlier answer"
 
         # Policies that would weaken the check. The signatures are all good, so only the policy
         # can be the reason to refuse.
@@ -2954,8 +2988,51 @@ PYEOF
             got=0; check bank >out.log 2>&1 || got=$?
             [ "$got" -ne 0 ] && grep -q 'VERIFY FAIL: witness policy' out.log && ! grep -q 'VERIFY RESULT: PASS' out.log || { echo "FAIL: policy change '$i' accepted"; cat out.log; exit 1; }
         done
+        sed 's/|W2 /|w1 /' policy.ok > policy; refused 1 check bank; says 'witness policy'
         cp policy.ok policy
         echo "PASS: a policy with a mistake never passes"
+
+        # Options that would leave out a check, or cost a file
+        cd bank
+        for i in "--witness-policy|" "--witness-policy||--witness-dir|" "--write-history|" "--checkpoint|" "--write-checkpoint|" "--checkpoint" \
+            "--checkpoint|../c2.chk|--checkpoint|../c5.chk" "--witness-policy|../policy" "--witness-dir|../sigs" \
+            "--witness-policy|../policy|--witness-dir|../sigs|--witness-dir|../keep" "--write-checkpoint|$(printf 'x%.0s' $(seq 1 201))"; do
+            args=(); while IFS= read -r -d '|' a; do args+=("$a"); done <<< "$i|"
+            refused 2 "$B/ledgerbol-verify" "${args[@]}"
+        done
+        # A held checkpoint is still checked when a new one is written
+        cd ../fork; refused 1 "$B/ledgerbol-verify" --checkpoint ../c2.chk --write-checkpoint ../new.chk; [ ! -e ../new.chk ] || { echo "FAIL: checkpoint of a fork written"; exit 1; }
+        cd ../bank; refused 0 "$B/ledgerbol-verify" --checkpoint ../c2.chk --write-checkpoint ../new.chk --write-history ../new.hist
+        cmp ../new.chk ../c5.chk; cmp ../new.hist ../c5.hist
+        for i in ../op.seed ../policy master/journal.g0001 master/control.dat; do
+            cp "$i" ../keep/file
+            refused 1 "$B/ledgerbol-verify" --write-history "$i"; says 'would be lost'; cmp "$i" ../keep/file
+            refused 1 "$B/ledgerbol-verify" --write-checkpoint "$i"; says 'would be lost'; cmp "$i" ../keep/file
+        done
+        refused 1 "$B/ledgerbol-verify" --write-checkpoint ../both --write-history ../both; says 'would be lost'
+        # Files of a stranger among the answers
+        cp ../policy.ok ../policy; mv ../sigs/W3.chk ../keep/W3.chk
+        for i in /dev/zero /dev/full /etc; do
+            ln -sfn $i ../sigs/W3.chk; refused 0 timeout 20 "$B/ledgerbol-verify" --witness-policy ../policy --witness-dir ../sigs; says '02 of 03'
+        done
+        rm ../sigs/W3.chk; mv ../keep/W3.chk ../sigs/W3.chk
+        cd ..
+        echo "PASS: no option is dropped without a word, and no output replaces another kind of file"
+
+        # The number of errors is chosen by whoever writes the files. 9999 and one more
+        # must not be none.
+        cp -r fork flood
+        flood() {
+            cp fork/master/journal.g0002 flood/master/journal.g0002
+            python3 -I -c 'import sys
+row = "000220261203%06dFLOOD       XFRX           %08d20000001+%015d%-4s"
+open("flood/master/journal.g0002", "a").write("".join(row % (i, 30000000 + i, 1, "INBX") + "\n" for i in range(int(sys.argv[1]))))' "$1"
+            refused 1 check flood
+        }
+        flood 10500; n="$(grep -c 'VERIFY FAIL' out.log)"
+        flood $((10500 + 20000 - n)); n="$(grep -c 'VERIFY FAIL' out.log)"
+        [ "$n" -eq 20000 ] && ! grep -q 'VERIFY RESULT: PASS' out.log || { echo "FAIL: $n errors"; tail -3 out.log; exit 1; }
+        echo "PASS: ten thousand errors are not none"
 
         wait $pid1; wait $pid2
     )

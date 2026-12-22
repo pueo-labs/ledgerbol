@@ -19,6 +19,7 @@ ledgerbol-verify --write-checkpoint bank.chk --write-history bank.hist
 ledgerbol-pq SIGN-SAFE op.seed op.key 05 OPERATOR BANK-A CHECKPOINT 20261231 bank.chk bank.sig
 
 # Each witness checks them and answers with <dir>/W1.chk and <dir>/W1.sig
+mkdir -p answers
 ledgerbol-witness COSIGN w1.state bank.hist bank.chk bank.sig w1.seed w1.key 05 W1 20261231 answers
 
 # Anyone who has the ledger and the answers
@@ -36,7 +37,7 @@ W-KEY|W2          |05|<64 hex digits from w2.pub>
 W-KEY|W3          |05|<64 hex digits from w3.pub>
 ```
 
-The first row says: 2 of 3 are needed, a checkpoint may be at most 1 generation old, and the name of the ledger. Names have up to 12 letters, digits, `-` or `_`, filled with spaces.
+The first row says: 2 of 3 are needed, a checkpoint may be at most 1 generation old, and the name of the ledger. Names have up to 12 letters, digits, `-` or `_`, filled with spaces. The directory with the answers must hold plain files: a named pipe in it would make the check wait.
 
 ## What the answers mean
 
@@ -53,11 +54,13 @@ The witness ends with exit code `0` when it signed, `1` when an input is not val
 ## State of the witness
 
 - The new state is on disk before the signature is made. After a crash the same checkpoint can be signed again. Another history cannot.
-- **Lost state:** `ledgerbol-witness INIT` with the last checkpoint this witness signed (`answers/W1.chk`) as an extra argument. Without it the witness trusts the first checkpoint it is shown, as at the very beginning.
-- **Damaged state:** it is refused. Treat it as lost. Do not repair it by hand.
+- **Lost state:** `ledgerbol-witness INIT` with the last checkpoint this witness signed (`answers/W1.chk`) as an extra argument. Take that file from a place you trust, because the program believes it. Without it the witness trusts the first checkpoint it is shown, as at the very beginning.
+- **Cut state:** the last line is not complete. A crash before signing does this, and so can later damage. Compare the generation in the message with the last checkpoint you signed. If nothing newer was signed, `ledgerbol-witness RESUME <state>` goes on. Otherwise treat the state as lost.
+- **Damaged state:** it is refused. Move the file away and treat it as lost. Do not repair it by hand.
+- **Never bring back an old copy of the `.state` file.** The witness would forget what it signed since, and could sign another history. The program cannot notice this. The same is true for the `.key` file, where a one-time leaf would be used twice.
 - **New operator key:** `ledgerbol-witness OPERATOR-KEY <state> <value> <height>`. Be sure that the key really comes from the operator.
 
-The same key rules apply as for every one-time signature: never copy a `.key` file back from a backup.
+A key that cannot sign, a wrong date or a missing directory leaves the earlier answer as it was.
 
 ## What this does not cover
 

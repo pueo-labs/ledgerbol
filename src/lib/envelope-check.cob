@@ -2,10 +2,11 @@
 IDENTIFICATION DIVISION.
 PROGRAM-ID. ENVELOPE-CHECK.
 *> Checks a file that holds exactly one standard LMS signature (SPEC 3.4) over
-*> another file. Every line must be there, once and in the order in which
+*> LK-TEXT(1:LK-LEN). The caller has the text in memory, so what is checked and what
+*> is used cannot be two versions of a file. Every line must be there, once and in the order in which
 *> ledgerbol-pq writes it, so nothing in the envelope can be read in two ways.
 *>
-*> LK-STATUS is 0 only if the signature is over the bytes of LK-FILE for this
+*> LK-STATUS is 0 only if the signature is over that text for this
 *> ledger and purpose, by this signer with the registered value and height.
 *> LK-EXPIRY is then the signed date. The caller decides if it is too old.
 
@@ -30,7 +31,7 @@ WORKING-STORAGE SECTION.
 01  WS-ALGO                   PIC X(21) VALUE SPACES.
 01  WS-LEDGER                 PIC X(24) VALUE SPACES.
 01  WS-PURPOSE                PIC X(16) VALUE SPACES.
-01  WS-SHA-MODE               PIC X(1) VALUE "F".
+01  WS-SHA-MODE               PIC X(1) VALUE "M".
 01  WS-SHA-DATA               PIC X(4096) VALUE SPACES.
 01  WS-SHA-LEN                PIC 9(6) COMP-5 VALUE 0.
 01  WS-SHA-ERR                PIC 9 VALUE 0.
@@ -48,7 +49,8 @@ WORKING-STORAGE SECTION.
 
 LINKAGE SECTION.
 01  LK-SIG-PATH               PIC X(256).
-01  LK-FILE                   PIC X(256).
+01  LK-TEXT                   PIC X(256).
+01  LK-LEN                    PIC 9(4) COMP-5.
 01  LK-LEDGER                 PIC X(24).
 01  LK-PURPOSE                PIC X(16).
 01  LK-SIGNER                 PIC X(12).
@@ -57,12 +59,12 @@ LINKAGE SECTION.
 01  LK-EXPIRY                 PIC 9(8).
 01  LK-STATUS                 PIC 9.
 
-PROCEDURE DIVISION USING LK-SIG-PATH LK-FILE LK-LEDGER LK-PURPOSE LK-SIGNER
+PROCEDURE DIVISION USING LK-SIG-PATH LK-TEXT LK-LEN LK-LEDGER LK-PURPOSE LK-SIGNER
                          LK-HEIGHT LK-VALUE LK-EXPIRY LK-STATUS.
 MAIN-PARA.
     MOVE 1 TO LK-STATUS
     MOVE 0 TO LK-EXPIRY
-    PERFORM HASH-FILE
+    PERFORM HASH-TEXT
     IF WS-SHA-ERR NOT = 0 GOBACK END-IF
 
     MOVE LK-SIG-PATH TO WS-PATH
@@ -94,9 +96,9 @@ MAIN-PARA.
                            WS-PUB-HEX WS-SIG-HEX WS-SIG-LEN LK-STATUS
     GOBACK.
 
-HASH-FILE.
-    MOVE LK-FILE TO WS-SHA-DATA
-    MOVE FUNCTION LENGTH(FUNCTION TRIM(LK-FILE)) TO WS-SHA-LEN
+HASH-TEXT.
+    MOVE LK-TEXT TO WS-SHA-DATA
+    MOVE LK-LEN TO WS-SHA-LEN
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-H256 WS-SHA-ERR
     IF WS-SHA-ERR NOT = 0 EXIT PARAGRAPH END-IF
     CALL "SHA512" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-H512 WS-SHA-ERR

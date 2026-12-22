@@ -4,7 +4,8 @@ PROGRAM-ID. PQ-CUSTODY.
 *> Makes keys and signs files so that no one-time leaf is used twice (SPEC 3.4).
 *> For ledgerbol-pq and ledgerbol-witness.
 *>   CUS-OP "K": new key from CUS-SEED-PATH, with CUS-STATE-PATH and CUS-PUB-PATH
-*>   CUS-OP "S": sign CUS-FILE and write CUS-SIG-PATH
+*>   CUS-OP "S": sign CUS-FILE and write CUS-SIG-PATH. If CUS-TEXT-LEN is not 0, sign
+*>               CUS-TEXT, only with a standard key
 *> CUS-RC: 0 done, 1 input cannot be used, 3 refused and no leaf used,
 *>         4 the state or the signature could not be written
 ENVIRONMENT DIVISION.
@@ -551,6 +552,12 @@ SIGN-FILE.
     MOVE WS-NEXT-LEAF TO WS-LEAF-IDX WS-LEAF-D
     MOVE 1 TO WS-STD
     IF WS-ALGO = WS-ALGO-OLD MOVE 0 TO WS-STD END-IF
+    IF WS-STD = 0 AND CUS-TEXT-LEN > 0
+        DISPLAY "PQ-SIGN-SAFE REFUSED: this needs a standard LMS key, and " FUNCTION TRIM(WS-STATE-PATH)
+                " is for the research scheme" UPON SYSERR
+        MOVE 3 TO CUS-RC
+        EXIT PARAGRAPH
+    END-IF
 
     *> 2. The seed and the text to sign
     PERFORM READ-SEED-FILE
@@ -611,6 +618,11 @@ HASH-FOR-SIGNING.
     MOVE SPACES TO WS-SHA-DATA
     MOVE FUNCTION TRIM(CUS-FILE) TO WS-SHA-DATA
     MOVE FUNCTION LENGTH(FUNCTION TRIM(CUS-FILE)) TO WS-SHA-LEN
+    IF CUS-TEXT-LEN > 0
+        MOVE "M" TO WS-SHA-MODE
+        MOVE CUS-TEXT TO WS-SHA-DATA
+        MOVE CUS-TEXT-LEN TO WS-SHA-LEN
+    END-IF
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-RAW-MSG-SHA WS-SHA-ERR
     IF WS-SHA-ERR NOT = 0 EXIT PARAGRAPH END-IF
     CALL "SHA512" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-SHA512-HEX WS-SHA-ERR

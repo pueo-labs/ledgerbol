@@ -12,5 +12,7 @@
     05 CUS-PURPOSE            PIC X(16).
     05 CUS-EXPIRY             PIC X(8).
     05 CUS-FILE               PIC X(256).
+    05 CUS-TEXT               PIC X(256).
+    05 CUS-TEXT-LEN           PIC 9(4) COMP-5.
     05 CUS-SIG-PATH           PIC X(256).
     05 CUS-APPEND             PIC 9(1).
