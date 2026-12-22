@@ -37,7 +37,9 @@ All monetary values are signed integer cents stored in `S9(13)V99 COMP-3` (8 byt
 
 See [docs/math.md](docs/math.md) for full proofs.
 
-## 3. Post-Quantum Hash-Based Signatures (`L-LMS-SHA256`)
+## 3. Post-Quantum Hash-Based Signatures
+
+New keys use standard LMS (section 3.4). Sections 3.1 to 3.3 describe the older research scheme `L-LMS-SHA256`, which stays valid for registered keys.
 
 To eliminate reliance on elliptic-curve or integer-factorization assumptions (broken by Shor's algorithm) while remaining 100% pure SHA-256, ledgerbol defines **`L-LMS-SHA256`**, a stateful Merkle hash-based signature scheme modeled on **NIST SP 800-208 / RFC 8554 (`LMS_SHA256_M32` + `LMOTS_SHA256_N32_W2`)**.
 
@@ -74,6 +76,27 @@ All inputs to `SHA-256` use explicit ASCII domain prefixes:
 - **Verification:** Recompute `d_i`, advance each `sig_i` by `(3 - d_i)` steps to recover `y_i`, fold into `ots_pk[q]`, compute `leaf[q]`, fold up `h` sibling hashes using the parity bits of `q`, and assert `recovered_root == MAST-PQ-PUBKEY`.
 - **State safety:** Because the ledger rejects any batch whose sequence `<= MAST-LAST-SEQ`, one-time leaf reuse is structurally prevented on-ledger. Key rotation (`ROT`) commits a new 64-hex `PQ-PUBKEY` before `q` reaches `2^h - 1`.
 
+### 3.4 Standard LMS (RFC 8554)
+
+- **Parameters:** `LMS_SHA256_M32_H5` (type 5, 32 files) or `LMS_SHA256_M32_H10` (type 6, 1,024 files), each with `LMOTS_SHA256_N32_W4` (type 3). A public key has 56 bytes and a signature 2,348 or 2,508 bytes, both exactly as in [RFC 8554](https://www.rfc-editor.org/rfc/rfc8554.html). One tree, no HSS.
+- **Registered value:** key registry, quorum file, revocation list and `ROT` hold 64 hex digits per key. For a standard key they are `SHA256("LMS-PUB|" || public key as 112 lowercase hex digits)`. An `L-LMS` root is a hash of other text, so a value fits one scheme only.
+- **Signed message:** these 379 ASCII bytes, not their hash. `LEDGER-ID` is padded with spaces to 24 characters and `PURPOSE` to 16. The hashes are over the bytes of the signed file, in lowercase hex.
+  `"PQ-V2|" || LEDGER-ID || "|" || PURPOSE || "|" || EXPIRY || "|" || SHA-256 || "|" || SHA-512 || "|" || SHA3-512`
+- **Envelope:** one line per field.
+
+| Line | Content |
+|---|---|
+| `SIG-VER\|2` | Required for this scheme |
+| `SIG-META\|` | `LEDGER-ID(24)\|PURPOSE(16)\|ALGORITHM(21)\|EXPIRY(8)`, algorithm `LMS-SHA256-M32-H5-W4` or `LMS-SHA256-M32-H10-W4` |
+| `SIG-SHA512\|`, `SIG-SHA3\|`, `SIG-MSG\|` | The three hashes. `SIG-MSG` is SHA-256 and is not used for the check |
+| `SIG-HDR\|` | `SIGNER(12)\|HEIGHT(2)\|LEAF(4)\|REGISTERED-VALUE(64)` |
+| `SIG-PUB\|` | Public key, 112 lowercase hex digits |
+| `SIG-LMS\|` | Signature in lowercase hex, up to 128 digits per line, in order |
+| `SIG-END` | End of this signature. A quorum file has several signatures |
+
+- **Verification:** the algorithm name must be one of the known ones, the public key must have the registered value and the types of the registered height, the signature must have the exact length, its leaf number must be `HDR-BATCH-SEQ - 1` for an agent, and it must verify as in RFC 8554 section 5.4. Otherwise the file gets `E040`. In a quorum such a signature does not count.
+- **Private key:** derived from the seed file, with the height in the hashed text. One-time elements as in RFC 8554 Appendix A. The randomizer uses the same formula with index `0xFFFD`.
+
 ## 4. Signed-Balance Merkle Sum Tree (`MST-SHA256`, node format 2)
 
 At every close, the bank constructs a complete binary Merkle Sum Tree over all `N` accounts in `master.gNNNN` (padded to next power of 2 with zero-balance sentinel leaves):
@@ -104,7 +127,7 @@ An escrow hold (`HLD`) may optionally carry a 64-hex `HOLD-HASHLOCK` (`SHA256(pr
 
 ## 6. M-of-N Post-Quantum Quorum Governance
 
-When `schedules/quorum.dat` is present and active (`QUORUM-M > 0`), privileged operator actions (`APR`, `REJ`, `FRZ`, `UFR`, `OPN`, `LIM`, `CLS`, `REV`, `ROT`) in `inbox/OPERATOR.txn` MUST be accompanied by at least `M` valid, distinct `L-LMS-SHA256` signatures in `inbox/OPERATOR.sig` matching `N` registered operator public keys in `schedules/quorum.dat`. Fewer than `M` valid distinct signatures rejects the entire operator batch with `E041`.
+When `schedules/quorum.dat` is present and active (`QUORUM-M > 0`), privileged operator actions (`APR`, `REJ`, `FRZ`, `UFR`, `OPN`, `LIM`, `CLS`, `REV`, `ROT`) in `inbox/OPERATOR.txn` MUST be accompanied by at least `M` valid, distinct signatures of either scheme in `inbox/OPERATOR.sig` matching `N` registered operator public keys in `schedules/quorum.dat`. Fewer than `M` valid distinct signatures rejects the entire operator batch with `E041`.
 
 ### 6.1 Approval digest
 
@@ -115,7 +138,7 @@ An `APR` record MUST carry in `DTL-MEMO` the 64-digit hexadecimal SHA-256 of the
 | Code | Scope | Meaning |
 |---|---|---|
 | `E034` | Record | Approval without the digest of the held item, or with the digest of other details |
-| `E040` | File | Missing or invalid post-quantum `L-LMS-SHA256` signature for registered PQ key |
+| `E040` | File | Missing or invalid post-quantum signature for a registered key, or an unknown algorithm name |
 | `E041` | File | Insufficient valid distinct signatures for M-of-N operator quorum |
 | `E042` | Record | HTLC preimage does not match `HOLD-HASHLOCK` (`SHA256(preimage) != lock`) |
 | `E043` | Record | PQ key leaf index exhausted or invalid key rotation (`ROT`) |

@@ -10,13 +10,14 @@ ledgerbol takes the most conservative cryptographic posture available in 100% pu
 
 - **Zero classical asymmetric cryptography:** No RSA, no ECC, no Diffie-Hellman.
 - **Zero structured lattice assumptions:** No ML-KEM or ML-DSA inside the ledger core.
-- **Pure hash-based signatures (`L-LMS-SHA256`):** Modeled on NIST SP 800-208 / RFC 8554 stateful Merkle hash-based signatures (`w=4`, 133 Winternitz chains, `h=1..10`) using custom ASCII domain separators ([SPEC.md](../SPEC.md) section 3). Security reduces solely to hash collision and second-preimage resistance.
+- **Standard hash-based signatures (LMS, RFC 8554):** the default for new keys, with heights 5 and 10 and `w=4` in RFC notation ([SPEC.md](../SPEC.md) section 3.4). Checked with the test cases of [RFC 8554](https://www.rfc-editor.org/rfc/rfc8554.html), [NIST ACVP](https://github.com/usnistgov/ACVP-Server) samples and a second verifier written from the RFC. Other LMS software can check the signatures.
+- **Older research scheme (`L-LMS-SHA256`):** still accepted for registered keys, and made only with `KEYGEN-SAFE ... L-LMS`. Modeled on NIST SP 800-208 / RFC 8554 stateful Merkle hash-based signatures (`w=4`, 133 Winternitz chains, `h=1..10`) using custom ASCII domain separators ([SPEC.md](../SPEC.md) section 3). Security reduces solely to hash collision and second-preimage resistance.
 - **Dual independent 512-bit NIST hash families:**
   - `src/lib/sha256.cob`: FIPS 180-4 SHA-256 (Merkle-Damgard ARX, 128-bit quantum Grover preimage margin).
   - `src/lib/sha512.cob`: FIPS 180-4 SHA-512 (Merkle-Damgard 64-bit ARX, CNSA 2.0 256-bit quantum Grover preimage margin).
   - `src/lib/sha3-512.cob`: FIPS 202 SHA3-512 (Keccak-f[1600] sponge construction, completely independent mathematical family from SHA-2, 256-bit quantum Grover preimage margin).
   - All three primitives are implemented in 100% pure ISO COBOL with zero C calls and verified against official NIST test vectors (`test-sha256`, `test-sha512`, `test-sha3-512`).
-- **Honest scope boundary:** `L-LMS-SHA256` is a research signature profile, **not** wire-interoperable RFC 8554 LMS, **not** FIPS 140-3 validated, and **not** constant-time / side-channel hardened.
+- **Honest scope boundary:** both schemes are experimental, **not** FIPS 140-3 validated, and **not** constant-time / side-channel hardened. NIST SP 800-208 asks for keys that never leave a hardware module; here the seed is a file. `L-LMS-SHA256` is **not** RFC 8554 LMS, and no other software can check it.
 
 ## 2. End-to-End 5-Stage Security Architecture (TLS 1.3 Outer Wire + Pure-COBOL Core)
 
@@ -25,7 +26,7 @@ Per repository policy (`AGENTS.md`), ledgerbol itself is strictly **air-gapped w
 | Stage | Boundary | Required Controls | Implementation |
 |---|---|---|---|
 | **Stage 0: Outer Transit (Outside Air-Gap)** | Moving signed `.txn` / `.sig` / snapshot bundles across networks between staging hosts | **TLS 1.3 (RFC 8446)** with **PQ hybrid key exchange** (`X25519MLKEM768` or CNSA 2.0 `ML-KEM-1024`), **mTLS** client/server authentication, AEAD ciphers (`AES-256-GCM` / `ChaCha20-Poly1305`), and zero TLS 1.2 fallback | Outer OS/proxy transport outside the air-gap; COBOL core never opens a socket |
-| **Stage 1: Offline Key Custody** | Seed storage and one-time leaf allocation | Isolated seed file (zero argv secret exposure); durable `PQ-STATE-V1` monotonic leaf counter persisted on disk BEFORE signature emission; fail-closed refusal (`rc=3`) on leaf exhaustion or height mismatch | `ledgerbol-pq KEYGEN-SAFE` / `SIGN-SAFE` |
+| **Stage 1: Offline Key Custody** | Seed storage and one-time leaf allocation | Isolated seed file (zero argv secret exposure); leaf counter (`PQ-STATE-V2`) synced to disk before a signature is released; one signer at a time; refusal (`rc=3`) on a used-up key, a wrong seed or height, or an existing state file | `ledgerbol-pq KEYGEN-SAFE` / `SIGN-SAFE` |
 | **Stage 2: Inbox Ingestion & Quorum** | Authorizing agent and operator batches | `POLICY|STRICT`, `REQUIRE-V2|Y`, `REQUIRE-DUAL-HASH|Y` / `REQUIRE-TRIPLE-HASH|Y`; `SIG-VER|2` envelopes bind `LEDGER-ID`, `PURPOSE`, `EXPIRY`, `SHA-256`, `SHA-512`, and `SHA3-512` (379-byte domain-separated `PQ-V2|` payload); M-of-N PQ operator quorum; explicit principal & root revocation | `ledgerbol-batch`, `schedules/pq-policy.dat`, `schedules/revoked.dat`, `schedules/quorum.dat` |
 | **Stage 3: Nightly Batch & Close** | Authoritative state transition | Single-writer `master/batch.lock` (released cleanly on pre-commit abort); 7 double-entry/escrow/control invariants; Maxwell Signed-Balance Merkle Sum Root (`MST-SHA256`); self-sealing 10-artifact `master/manifest.gNNNN` written before atomic `control.dat` cutover | `ledgerbol-batch`, `ledgerbol-close` |
 | **Stage 4: Audit, Archival & Read-Only AI Access** | Independent replay and agent inspection | Genesis-to-tip replay (`g0000..gNNNN`) with external rollback/fork checkpoint anchoring (`--checkpoint`); immutable per-generation key snapshots (`master/pq-keys.gNNNN`); read-only principal-scoped MCP 2026-07-28 stdio server (`SCOPE_DENIED` fail-closed) | `ledgerbol-verify`, `ledgerbol-mcp`, `ledgerbol` |
@@ -44,8 +45,32 @@ When `schedules/pq-policy.dat` sets `POLICY|STRICT`, `REQUIRE-V2|Y`, `REQUIRE-TR
 | SHA-256 / SHA-512 weakness or tamper | Recomputes FIPS 180-4 `SHA-512` independently and checks `SIG-SHA512|` | `E047` |
 | SHA-2 family weakness or Keccak tamper | Recomputes FIPS 202 `SHA3-512` independently and checks `SIG-SHA3|` | `E047` |
 | Compromised agent, quorum operator, or key root | `schedules/revoked.dat` (`REV-AGENT|` / `REV-ROOT|`) blocks ingestion, quorum participation, and `ROT` reuse | `E045` / `E041` |
-| Secret exposure in process argv or leaf reuse | `KEYGEN-SAFE` / `SIGN-SAFE` reads seed from file, validates height against state file, preserves root, and increments `NEXT-LEAF` before signing (`rc=3` on exhaustion) | Signer `rc=3` |
+| Secret exposure in process argv or leaf reuse | `KEYGEN-SAFE` / `SIGN-SAFE` reads seed from file, checks that the seed gives the key in the state file, and syncs the next leaf number before the signature is released | Signer `rc=3` |
+
+The close stops with exit `2` when a row in `pq-policy.dat`, `quorum.dat`, `revoked.dat` or `pq-keys.dat` is not valid, or the file cannot be read. Before v5.3.0 such a row was skipped, so a spelling mistake could switch a rule off without a message. Lines that start with `#` and empty lines are allowed.
+
+### Key and state files
+
+- **Seed file:** one line of random text that nobody can guess, for example from `head -c 32 /dev/urandom | base64`. Use a new one for every key.
+- **State file:** one line for each signature. A line cut off by a crash costs one leaf. Never copy it back from a backup, and never use the same seed with a second state file: both would use a leaf twice, and that can let others forge signatures.
+- **`<state>.leaves`:** public values that make signing fast. It can be deleted, and the next signature makes it again.
+- **`<state>.lock`:** held while a process signs. An empty file that stays behind is harmless.
+- **Exit codes of `SIGN-SAFE`:** `1` input cannot be used, `3` refused and no leaf used, `4` the state or the signature could not be written. After `4` a leaf may be used.
+- **File numbers:** an agent's file must have the number `NEXT-LEAF + 1`, with `NEXT-LEAF` from the last line of the state file. When a leaf was lost, skip that file number too.
+
+**Keys from before v5.3.0.** `SIGN-SAFE` did not sync its counter and did not stop a second signer, and `KEYGEN-SAFE` could start a key again at leaf 0. If any of that may have happened to a key, replace it with `ROT`. The first signature after the upgrade changes the state file to version 2. Older versions refuse that file.
+
+### Check a signature with other software
+
+The envelope has everything except the signed file and the registered value:
+
+```sh
+grep '^SIG-PUB|' f.sig | cut -d'|' -f2 | xxd -r -p > key.bin        # RFC 8554 LMS public key
+grep '^SIG-LMS|' f.sig | cut -d'|' -f2 | xxd -r -p > signature.bin  # RFC 8554 LMS signature
+```
+
+Hash the file yourself, build the 379-byte message as in SPEC 3.4, and compare the registered value with the public key. The test in `build.sh` (`run_lms_tests`) does this in about 40 lines of Python.
 
 ## 4. Archival Verification & Key Sunset
 
-Every generation snapshots active PQ public roots to immutable `master/pq-keys.gNNNN` (bound into `master/manifest.gNNNN`), so historical signatures remain independently verifiable after key rotation (`ROT`) or revocation without resetting trust. Standalone `ledgerbol-pq VERIFY` validates both legacy v1 and triple-hash v2 (`SHA-256` + `SHA-512` + `SHA3-512`) envelopes directly.
+Every generation snapshots active PQ public roots to immutable `master/pq-keys.gNNNN` (bound into `master/manifest.gNNNN`), so historical signatures remain independently verifiable after key rotation (`ROT`) or revocation without resetting trust. Standalone `ledgerbol-pq VERIFY` validates envelopes of both schemes, and legacy v1 envelopes, directly.

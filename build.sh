@@ -2316,6 +2316,11 @@ PYEOF
         done
         refused 1 "$PQ" VERIFY "$root" b.txn a.sig
         refused 1 python3 -I lms.py "$root" b.txn a.sig
+        # A valid signature with a key that is not the registered one
+        "$PQ" KEYGEN-SAFE s2 kother 05 pother >/dev/null
+        sign s2 kother AGENT a.txn other.sig >/dev/null
+        "$PQ" VERIFY "$(head -1 pother | cut -d'|' -f3)" a.txn other.sig >/dev/null
+        refused 1 "$PQ" VERIFY "$root" a.txn other.sig
         echo "PASS: a verifier written from RFC 8554 accepts the signatures"
 
         # Each changed envelope must fail
@@ -2341,6 +2346,8 @@ s/^\(SIG-PUB|.\{40\}\)./\1x/
 /^SIG-END/i SIG-LMS|00
 /^SIG-END/i SIG-LMS|0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 0,/^SIG-LMS|0/s/^SIG-LMS|0/SIG-LMS|1/
+0,/^SIG-LMS|0/s/^SIG-LMS|0/SIG-LMS|X/
+0,/^SIG-LMS|00/s/^SIG-LMS|00/SIG-LMS|0X/
 s/^\(SIG-LMS|.*\)a/\1A/
 IN
         echo "PASS: $n changed envelopes are refused"
@@ -2433,14 +2440,15 @@ IN
 D|STD-1|XFR|20000001|20000002| |6.00|0|NONE|SIGNED WITH STANDARD LMS
 IN
         sign sn kn RESEARCHER inbox/RESEARCHER.txn good.sig >/dev/null
-        # Refused: old key, one digit changed, another algorithm name, unknown name, another leaf
-        n=0
+        # Refused: old key, one digit changed, another algorithm name, unknown name, another leaf,
+        # and a valid signature with the standard key of somebody else
         "$PQ" SIGN-SAFE so ko 01 RESEARCHER LEDGERBOL-SYNTHETIC-V3 INBOX-BATCH 20261231 inbox/RESEARCHER.txn bad1.sig >/dev/null
         sed '0,/^SIG-LMS|0/s/^\(SIG-LMS|.\{90\}\)./\1x/' good.sig > bad2.sig
         sed 's/LMS-SHA256-M32-H5-W4 /L-LMS-SHA256-RESEARCH/' good.sig > bad3.sig
         sed 's/LMS-SHA256-M32-H5-W4 /LMS-SHA512-M32-H5-W4 /' good.sig > bad4.sig
         sign sn kn RESEARCHER inbox/RESEARCHER.txn bad5.sig >/dev/null
-        for i in 1 2 3 4 5; do
+        sign sa ka RESEARCHER inbox/RESEARCHER.txn bad6.sig >/dev/null
+        for i in 1 2 3 4 5 6; do
             cp "bad$i.sig" inbox/RESEARCHER.sig
             night 20261203
             grep -q 'RESEARCHER .*E040' "master/rejects.g000$((i + 1))" || { echo "FAIL: bad$i.sig got no E040"; cat "master/rejects.g000$((i + 1))"; exit 1; }
@@ -2454,11 +2462,11 @@ D|FRZ-1|FRZ|20000003|20000003| |0.00|0|NONE|BOTH OPERATORS
 IN
         sign sa ka OP-ALICE inbox/OPERATOR.txn inbox/OPERATOR.sig >/dev/null
         night 20261204
-        grep -q STD-1 master/journal.g0007 || { echo "FAIL: standard signature refused"; cat master/rejects.g0007; exit 1; }
-        grep -q 'OPERATOR .*E041' master/rejects.g0007 || { echo "FAIL: one of two signatures was enough"; cat master/rejects.g0007; exit 1; }
+        grep -q STD-1 master/journal.g0008 || { echo "FAIL: standard signature refused"; cat master/rejects.g0008; exit 1; }
+        grep -q 'OPERATOR .*E041' master/rejects.g0008 || { echo "FAIL: one of two signatures was enough"; cat master/rejects.g0008; exit 1; }
         "$PQ" SIGN-SAFE sb kb 01 OP-BOB LEDGERBOL-SYNTHETIC-V3 INBOX-BATCH 20261231 inbox/OPERATOR.txn inbox/OPERATOR.sig APPEND >/dev/null
         night 20261204
-        ! grep -q 'OPERATOR .*E04' master/rejects.g0008 || { echo "FAIL: quorum with both schemes refused"; cat master/rejects.g0008; exit 1; }
+        ! grep -q 'OPERATOR .*E04' master/rejects.g0009 || { echo "FAIL: quorum with both schemes refused"; cat master/rejects.g0009; exit 1; }
         "$ROOT_DIR/bin/ledgerbol-verify" | grep -q 'VERIFY RESULT: PASS' || { echo "FAIL: verify"; exit 1; }
         echo "PASS: rotation from L-LMS to a standard key, forged envelopes, and a quorum with both schemes"
     )

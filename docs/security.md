@@ -25,8 +25,10 @@ ledgerbol treats every AI agent inbox file as **untrusted input**. Because there
 | Escrow capture hijacking | `HANDLE-CAP` permits capture only by the hold owner or `OPERATOR` | `E022` |
 | Stale HITL approval on a newly frozen account | `HANDLE-APR` re-verifies debit account status `A` and sufficient funds at approval time | `E011` / `E016` |
 | Approval given for other details than the held item, or reused for a later item with the same reference | `HANDLE-APR` requires the SHA-256 of the exact held row, dates included | `E034` |
-| Missing, forged, truncated, or leaf-replayed PQ signature (`L-LMS-SHA256`) | `VERIFY-AGENT-PQ-SIG` enforces exact length, monotonic leaf binding (`leaf = seq - 1`), and SHA-256 Merkle root match against `schedules/pq-keys.dat` | `E040` |
-| Single compromised operator key or duplicate-signer replay | `VERIFY-OPERATOR-QUORUM` requires `M` distinct valid `L-LMS-SHA256` operator signatures matching `schedules/quorum.dat` | `E041` |
+| Missing, forged, truncated, or leaf-replayed PQ signature, or one of another algorithm | `VERIFY-AGENT-PQ-SIG` enforces a known algorithm name, exact length, monotonic leaf binding (`leaf = seq - 1`), and a match with the registered value against `schedules/pq-keys.dat` | `E040` |
+| Single compromised operator key or duplicate-signer replay | `VERIFY-OPERATOR-QUORUM` requires `M` distinct valid operator signatures matching `schedules/quorum.dat` | `E041` |
+| Spelling mistake or unreadable file switching off a quorum, policy, key or revocation | Every row must be valid, and only a file that does not exist may be left out | Exit `2` |
+| One-time leaf used twice after a crash, by two signers, or by a second key generation | `ledgerbol-pq` locks and syncs the leaf state before it releases a signature; tested at every write | Signer exit `3` |
 | HTLC preimage forgery or malformed hashlock | `HANDLE-HLD` validates 64 lowercase hex chars; `HANDLE-CAP` verifies `SHA256(preimage) == HOLD-HASHLOCK` | `E042` |
 | Payer unilaterally cancelling an active HTLC hold mid-swap | `HANDLE-REL` blocks payer early release on HTLC holds until `HOLD-EXPIRY-DATE` (only payee or `OPERATOR` may release early) | `E022` |
 | Invalid PQ key rotation height or non-hex root | `HANDLE-ROT` validates height `1..10`, 64 lowercase hex chars, and non-`SYSTEM` ownership before resetting agent seq to `0` | `E043` / `E013` |
@@ -45,4 +47,4 @@ The digests and seals are unkeyed. They show that the files of a generation agre
 
 ## 4. Non-goals and scope limits
 
-ledgerbol is an experimental research framework and deterministic batch settlement simulator using non-monetary units. Its pure-COBOL `SHA-256` and `L-LMS-SHA256` implementations are not FIPS-140 validated, are not hardened against timing or power side channels, do not encrypt files at rest, and must never be used to custody real funds or protect regulated assets. See [DISCLAIMER.md](DISCLAIMER.md).
+ledgerbol is an experimental research framework and deterministic batch settlement simulator using non-monetary units. Its pure-COBOL `SHA-256`, LMS and `L-LMS-SHA256` implementations are not FIPS-140 validated, are not hardened against timing or power side channels, do not encrypt files at rest, and must never be used to custody real funds or protect regulated assets. See [DISCLAIMER.md](DISCLAIMER.md).
