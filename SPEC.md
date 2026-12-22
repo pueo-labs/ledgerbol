@@ -184,7 +184,7 @@ A verifier reads only the files in `master/` and answers `PASS` or `FAIL`. It MU
 - **All other files** are lines that end with one line feed, the last line too. Spaces at the end of a line are not written, so a short line stands for one filled with spaces. A verifier accepts such spaces if they are there. Column numbers begin at 1. `journal` and `holds` have no carriage return, no zero byte and no line of spaces only, and an empty file is allowed.
 - **Files that only have a digest.** The rules look into `pending` only for the count of rule 9. `rejects`, `htlc`, `pq-keys`, `replay` and all other uses of `pending` are covered by the digest in the manifest alone.
 - **Signed amounts in text** are 16 characters: `+` or `-` and 15 digits of cents. Zero has `+` in every hashed text and in `merkle.g`. A close writes no other zero either, but a verifier takes `-` before fifteen zeros as zero in a journal row and in the summary.
-- **Files with one form only.** `summary.g`, `merkle.g` and `manifest.g` must be, byte for byte, the lines described here, without spaces at the end, carriage returns or further lines. The simplest check is to build the text from values the verifier has computed and to compare.
+- **Files with one form only.** `control.dat`, `summary.g`, `merkle.g` and `manifest.g` must be, byte for byte, the lines described here, without spaces at the end, carriage returns or further lines. The simplest check is to build the text from values the verifier has computed and to compare.
 
 | File | Columns that the rules use |
 |---|---|

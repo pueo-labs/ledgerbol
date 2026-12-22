@@ -90,7 +90,7 @@ A genuine zero is shown as `0`. A value that could not be read is `null` in JSON
 ./bin/ledgerbol explain E044                                        # plain-English reason code lookup
 ./bin/ledgerbol pending --workspace ./bank                          # items awaiting approval, with digests
 ./bin/ledgerbol lookup --agent CODER --seq 4 --ref PAY-17           # what became of one payment
-./bin/ledgerbol-init 20261201                                       # initialize genesis master.g0000 and schedules
+./bin/ledgerbol-init 20261201                                       # new ledger with this opening date; exit 3 if one is there
 ./bin/ledgerbol-pq KEYGEN-SAFE seed.txt key.state 05 agent.pub      # standard LMS key for 32 files; 10 = 1,024 files, takes over a minute
 ./bin/ledgerbol-inbox BUILD a.pipe inbox/RESEARCHER.txn             # package 128-byte inbox with control totals
 ./bin/ledgerbol-inbox CHECK inbox/RESEARCHER.txn                    # pre-flight check trailer totals

@@ -185,6 +185,7 @@ set_control(l, 3)
 
 # Rule 1
 case("control-cut", "FAIL", "1", "Malformed master/control.dat").edit("control.dat", b"OK\n", b"")
+case("control-carriage-return", "FAIL", "1", "Malformed master/control.dat").edit("control.dat", b"OK\n", b"OK\r\n")
 case("control-not-committed", "FAIL", "1", "Malformed master/control.dat").edit("control.dat", b"OK\n", b"NO\n")
 # Rule 2
 l = case("opening-unbalanced", "FAIL", "2", "Genesis trial balance nonzero"); l.add(0, b"20000001", -1); l.reseal(1)

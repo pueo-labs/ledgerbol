@@ -292,6 +292,12 @@ MAIN-PARA.
         MOVE 1 TO RETURN-CODE
         STOP RUN
     END-IF
+    *> 160 characters and a line feed. A line READ does not show a carriage return.
+    MOVE "master/control.dat" TO WS-BLK-PATH
+    PERFORM SCAN-FILE
+    IF WS-BLK-ERR NOT = 0 OR WS-FILE-BYTES NOT = 161 OR WS-FILE-ODD > 0 OR WS-FILE-LAST NOT = X"0A"
+        MOVE 1 TO WS-CTRL-BAD
+    END-IF
     READ CTRL-FILE
         AT END
             DISPLAY "VERIFY FAIL: Empty master/control.dat"

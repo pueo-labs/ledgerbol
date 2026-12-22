@@ -8,6 +8,7 @@ valid-wrong-interest        |PASS|- |One cent too much interest, on both sides a
 valid-all-evidence-removed  |PASS|- |Every manifest and Merkle root deleted: looks like an old ledger, see SPEC 9.3
 valid-set-back-one-night    |PASS|- |Control file of the night before, later files still there: see SPEC 9.3
 control-cut                 |FAIL|1 |Malformed master/control.dat
+control-carriage-return     |FAIL|1 |Malformed master/control.dat
 control-not-committed       |FAIL|1 |Malformed master/control.dat
 opening-unbalanced          |FAIL|2 |Genesis trial balance nonzero
 opening-not-in-order        |FAIL|2 |[g0000]: Master record that is damaged or not in order
