@@ -2302,7 +2302,7 @@ ledger_helpers() {
     }
 }
 
-# What the hunt before v5.5.0 found in the batch and in init: each check here failed on v5.4.0
+# What the hunt before v5.5.0 found in the batch and in init. Each group of checks here fails on the code before it.
 run_batch_hardening_tests() {
     echo "=== Running the checks of the batch engine and init from the v5.5.0 review ==="
     local work i a f got

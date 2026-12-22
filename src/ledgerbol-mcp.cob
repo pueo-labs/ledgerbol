@@ -181,7 +181,7 @@ COPY "rej-rec.cpy".
 01  WS-REJ-TOT-DISP           PIC Z(5)9.
 01  WS-RESP                   PIC X(4096) VALUE SPACES.
 01  WS-RESULT-HEAD            PIC X(160) VALUE
-    '"resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"ledgerbol-mcp","version":"5.4.0"}}'.
+    '"resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"ledgerbol-mcp","version":"5.5.0"}}'.
 
 PROCEDURE DIVISION.
 MAIN-PARA.
@@ -851,7 +851,7 @@ RESPOND-INITIALIZE.
     MOVE SPACES TO WS-RESP
     STRING '{"jsonrpc":"2.0","id":' FUNCTION TRIM(WS-REQ-ID)
            ',"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},'
-           '"serverInfo":{"name":"ledgerbol-mcp","version":"5.4.0"},'
+           '"serverInfo":{"name":"ledgerbol-mcp","version":"5.5.0"},'
            '"instructions":"Read-only synthetic research ledger. Check evidenceState on every result."}}'
         DELIMITED BY SIZE INTO WS-RESP
     END-STRING

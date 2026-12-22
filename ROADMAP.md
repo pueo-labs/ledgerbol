@@ -14,7 +14,20 @@ ledgerbol is a deterministic, replayable gate between untrusted agent proposals 
 
 | Order | Wave | Exit gate |
 | --- | --- | --- |
-| 31 | Independent verifier and ledger corpus ([#18](https://github.com/pueo-labs/ledgerbol/issues/18)) | A verifier written only from the specification reports the same verdicts |
+| Next | Seal the schedules, so that a verifier can compute interest and fees again | The ledger `valid-wrong-interest` fails without a checkpoint |
+| Next | A home outside this repository for a second verifier ([#18](https://github.com/pueo-labs/ledgerbol/issues/18)) | Its own checks judge `vectors/ledgers/` the same way |
+
+## Wave 33: review and hardening (complete in v5.5.0)
+
+| Wave | Outcome |
+|---|---|
+| 33. Bug hunt and security review | **Complete:** three reviews that did not trust the author went through the batch, the command line tools and the evidence programs. What they confirmed was fixed, or documented where it is meant to be so. The main defects: a reversal took in the payment of another agent with the same reference, a dry run wrote into the working files of a running close, an emptied old journal made its references free again, a schedule row with a decimal point was read as another amount, `ledgerbol-init` replaced an existing ledger, a hold could be captured after its last day when nights were skipped, a new signing key accepted a seed that anybody can guess, and a swap could be called final from unverified evidence. |
+
+## Wave 31: rules for judging a ledger (complete in v5.5.0)
+
+| Wave | Outcome |
+|---|---|
+| 31. Ledger corpus and a second verifier ([#18](https://github.com/pueo-labs/ledgerbol/issues/18)) | **Complete, except for a public home of the second verifier:** [vectors/ledgers/](vectors/ledgers/) has 64 small ledgers with their verdict and the rule they break. A second verifier in another language was written from [SPEC.md](SPEC.md) alone, without the source here. It gives the same verdict and names the same rule for all 64, and agreed on 1,200 ledgers with random changes. On the way it found 13 differences and more than 25 unclear points. The text now answers them, and `ledgerbol-verify` became stricter about file form, order, dates and counts. |
 
 ## Wave 32: one payment per reference (complete in v5.5.0)
 
@@ -92,7 +105,7 @@ Design feedback: the [simulated COBOL, incumbent-bank and new-rails review](http
   4. `ORGANIZATION INDEXED`
   5. Money arithmetic without explicit `ROUNDED MODE` or integer `REMAINDER`
   6. Money arithmetic without `ON SIZE ERROR`
-- `test/test-audit.cob` + planted violation fixtures proving the auditor catches every violation class.
+- `test_audit_planted` in `build.sh` + planted violation fixtures proving the auditor catches every violation class.
 - `test/phosphor-proof.cob`: `SCREEN SECTION` test proving `FOREGROUND-COLOR 2` (green) and `FOREGROUND-COLOR 6 HIGHLIGHT` (amber candidate) emit expected SGR sequences under ncurses.
 
 **Exit:** Auditor passes cleanly on the repository and fails on every planted violation; phosphor transcript proof passes.
@@ -119,7 +132,7 @@ Design feedback: the [simulated COBOL, incumbent-bank and new-rails review](http
   - Proves all 7 invariants (Transaction Balance, Trial Balance = 0, Roll-Forward, Control Totals, Escrow Conservation, Hash Chain Continuity, Zero Normalization) before writing `master.gNNNN` and flipping `control.dat`.
   - Supports `DRY-RUN` mode and emits per-agent settlement advice (`reports/advice/<agent-id>.gNNNN.txt`).
 - `src/ledgerbol-verify.cob`: independent genesis-to-tip replay verifier checking every generation's trial balance, roll-forward and SHA-256 chain seal.
-- `test/test-batch.cob`: integration tests covering valid multi-agent posting, bad trailer rejection, idempotent re-run, compound rejection, escrow lifecycle, HITL suspense + operator approval, freeze enforcement, dry-run non-mutation, tamper detection and genesis replay verification.
+- `test/test-batch-gen.cob` and `test/test-batch-assert.cob`: integration tests covering valid multi-agent posting, bad trailer rejection, idempotent re-run, compound rejection, escrow lifecycle, HITL suspense + operator approval, freeze enforcement, dry-run non-mutation, tamper detection and genesis replay verification.
 
 **Exit:** Every batch and verifier test passes; planted tampering halts the batch and leaves the prior master intact.
 
@@ -140,7 +153,7 @@ Design feedback: the [simulated COBOL, incumbent-bank and new-rails review](http
 
 ## Wave 6: 7-day multi-agent simulation, security hardening and CI (complete)
 
-- `test/sim-7day.cob`: pure-COBOL 7-day multi-agent economy workload (8 distinct agents including an active `OPERATOR` and a misbehaving `ROGUE-BOT`) exercising transfers, compound splits, escrows, HITL approvals and expiries, daily interest, tiered split fees, freezes, bad trailers and duplicate re-runs across 7 consecutive generations, followed by `ledgerbol-verify` full-chain replay and a 7-day rounding-account drift summary.
+- `test/sim-7day-gen.cob` and `test/sim-7day-assert.cob`: pure-COBOL 7-day multi-agent economy workload (8 distinct agents including an active `OPERATOR` and a misbehaving `ROGUE-BOT`) exercising transfers, compound splits, escrows, HITL approvals and expiries, daily interest, tiered split fees, freezes, bad trailers and duplicate re-runs across 7 consecutive generations, followed by `ledgerbol-verify` full-chain replay and a 7-day rounding-account drift summary.
 - `.github/workflows/ci.yml`: GitHub Actions workflow on `ubuntu-latest` that installs/builds GnuCOBOL 3.2 and executes `./build.sh test`.
 
 **Exit:** Full 7-day simulation closes all 7 generations cleanly, `ledgerbol-verify` validates `g0000`..`g0007`, auditor passes, and CI is green on `main`.

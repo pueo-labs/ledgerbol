@@ -15,7 +15,7 @@ ledgerbol is an air-gapped, post-quantum verifiable double-entry batch settlemen
 > mfw the batch window and SHA-256 are the trust model
 ```
 
-> **Independent research software (`v5.5.0`, Waves 0-30 and 32 complete on GnuCOBOL 3.2).** ledgerbol models banking and crypto-style settlement with synthetic units only. It does not hold funds, accept real financial data, connect to rails, or provide a financial service. Pure-COBOL cryptography is experimental research software (not FIPS-validated or side-channel hardened). Read [DISCLAIMER.md](DISCLAIMER.md) before use.
+> **Independent research software (`v5.5.0`, Waves 0-33 complete on GnuCOBOL 3.2).** ledgerbol models banking and crypto-style settlement with synthetic units only. It does not hold funds, accept real financial data, connect to rails, or provide a financial service. Pure-COBOL cryptography is experimental research software (not FIPS-validated or side-channel hardened). Read [DISCLAIMER.md](DISCLAIMER.md) before use.
 
 ## Screenshots (live COBOL runs)
 
