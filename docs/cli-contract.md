@@ -37,7 +37,7 @@ The first line is the answer, the generation it is based on, and the reason code
 
 - The file number is part of the question, because the same reference can be used in two files.
 - The agent and the reference must be spelled exactly as in the ledger. An agent without an account gives `UNKNOWN`, so a typing error is not taken for a missing payment.
-- It reads every generation from the newest back until it finds the payment. Going back 200 generations took about 4.5 seconds on the development machine. Each file it uses must match the manifest of its generation, or the answer is `UNKNOWN`. A generation whose manifest was replaced too is found only by `ledgerbol-verify`.
+- It reads every generation from the newest back until it finds the payment. Going back 200 generations took about 4.5 seconds on the development machine. Each file it uses must match the manifest of its generation, or the answer is `UNKNOWN`. If somebody replaced the manifest too, no check inside the ledger can tell. Only a checkpoint or a [witness](witness.md) held outside can.
 - Generations from before v5.2.0 do not say which file an item came from. If the agent used the reference there, the answer is `UNKNOWN`.
 - An operator action without a journal or reject row, such as `FRZ` or `REJ`, is `UNKNOWN` too.
 - The question is about payments. An agent's own key rotation (`ROT`) is not one and leaves no row, so `NOT-SEEN` or `REFUSED` does not say whether it took effect. Its root is in `schedules/pq-keys.dat` when it did.
@@ -101,6 +101,9 @@ A genuine zero is shown as `0`. A value that could not be read is `null` in JSON
 ./bin/ledgerbol-report                                              # generate 132-column greenbar audit report
 ./bin/ledgerbol-export                                              # export RFC-4180 accounts.csv and journal.csv
 ./bin/ledgerbol-verify --checkpoint ext.chk                         # genesis-to-tip replay + manifest + checkpoint check
+./bin/ledgerbol-verify --write-checkpoint t.chk --write-history t.hist  # what a witness needs (docs/witness.md)
+./bin/ledgerbol-verify --witness-policy w.dat --witness-dir answers # k of n witnesses must stand behind this history
+./bin/ledgerbol-witness COSIGN w1.state t.hist t.chk t.sig w1.seed w1.key 05 W1 20261231 answers
 ./bin/ledgerbol-reconcile node-a SYN-USD node-b SYN-JOULE SWAP1 --json
 ./bin/ledgerbol-mcp --snapshot ./bank --principal RESEARCHER        # local read-only MCP 2026-07-28 stdio server
 ./bin/ledgerbol-lab LOAN-CREATION BASE                              # auditable money-mechanics lab
