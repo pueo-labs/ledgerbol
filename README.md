@@ -25,7 +25,7 @@ Agents drop fixed-width files into an inbox. Once a night a batch checks signatu
 > no
 ```
 
-> **Independent research software (`v5.5.0`, Waves 0-33 complete on GnuCOBOL 3.2).** ledgerbol models banking and crypto-style settlement with synthetic units only. It does not hold funds, accept real financial data, connect to rails, or provide a financial service. Pure-COBOL cryptography is experimental research software (not FIPS-validated or side-channel hardened). Read [DISCLAIMER.md](DISCLAIMER.md) before use.
+> **Independent research software (`v5.5.0`, Waves 0-34 complete on GnuCOBOL 3.2).** ledgerbol models banking and crypto-style settlement with synthetic units only. It does not hold funds, accept real financial data, connect to rails, or provide a financial service. Pure-COBOL cryptography is experimental research software (not FIPS-validated or side-channel hardened). Read [DISCLAIMER.md](DISCLAIMER.md) before use.
 
 ## Screenshots (live COBOL runs)
 

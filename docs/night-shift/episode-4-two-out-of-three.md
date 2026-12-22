@@ -49,7 +49,7 @@ $ ledgerbol-batch 20261203 | sed -n 2p
 
 ```console
 $ people="MOM COURIER REVIEWER"
-$ for who in OPERATOR $people; do echo "the secret of $who" > ../$who.seed; ledgerbol-pq KEYGEN-SAFE ../$who.seed ../$who.key 05 ../$who.pub > /dev/null; done
+$ for who in OPERATOR $people; do echo "the secret of $who, please do not read this" > ../$who.seed; ledgerbol-pq KEYGEN-SAFE ../$who.seed ../$who.key 05 ../$who.pub > /dev/null; done
 $ pen() { head -1 ../$1.pub | cut -d'|' -f3; }
 $ for who in $people; do ledgerbol-witness INIT ../$who.state THE-BANK $(pen OPERATOR) 05 > /dev/null; done
 $ { echo "W-HDR|02|03|0000|THE-BANK"; for who in $people; do printf 'W-KEY|%-12s|05|%s\n' $who $(pen $who); done; } > ../who-to-ask

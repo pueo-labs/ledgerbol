@@ -72,8 +72,9 @@ VERIFY RESULT: FAIL (0001 errors)
 ```console
 $ rm master/rejects.g0001
 $ ledgerbol-verify | grep FAIL
+VERIFY FAIL [g0001]: Cannot read master/rejects.g0001
 VERIFY FAIL [g0001]: Manifest REJECTS digest mismatch
-VERIFY RESULT: FAIL (0001 errors)
+VERIFY RESULT: FAIL (0002 errors)
 ```
 
 **ROGUE-BOT:** It can tell when something's *missing*?\
