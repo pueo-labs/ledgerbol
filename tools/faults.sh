@@ -88,17 +88,18 @@ sync_order() { # <trace> <program> ; prints one line per file synced too late
         /^f(data)?sync\(/ { if ($NF == "0") delete dirty[base($1)]; next }
         /^openat\(.*control\.next.*O_TRUNC/ { flushed("control.next is written"); a++ }
         /^openat\(.*control\.dat.*O_TRUNC/ { flushed("control.dat is emptied"); b++ }
-        /^unlink\(.*control\.next/ { flushed("control.next is removed"); c++ }
+        /^unlink(at)?\(.*control\.next/ { flushed("control.next is removed"); c++ }
         END {
             if (!wrote || !b || !c || (p != "ledgerbol-recover" && !a)) print "the trace shows no complete commit"
         }
     ' "$1"
 }
 
+# arm64 Linux has no unlink call, only unlinkat, so both names are followed.
 sweep() { # <case-dir> <label> <program> <arg>
     local c="$1" label="$2" prog="$3" arg="$4" w o n t0="$SECONDS"
     cp -r "$c/before" "$c/ref"
-    (cd "$c/ref" && strace -f -y -o "$c/trace" -e trace=openat,write,unlink,fsync,fdatasync "$BIN/$prog" "$arg" >/dev/null)
+    (cd "$c/ref" && strace -f -y -o "$c/trace" -e "trace=openat,write,?unlink,unlinkat,fsync,fdatasync" "$BIN/$prog" "$arg" >/dev/null)
     sync_order "$c/trace" "$prog" > "$c/late"
     if [ -s "$c/late" ]; then echo "FAIL: $label: sync order"; cat "$c/late"; return 1; fi
     # Recovery starts from an unfinished commit, so only the new one is right
@@ -120,7 +121,7 @@ sweep() { # <case-dir> <label> <program> <arg>
         { sub(/^[0-9]+ +/, ""); s = $0; sub(/\(.*/, "", s); n[s]++ }
         s == "openat" { fd = $NF; real[fd] = (/O_WRONLY|O_RDWR/ && !/\/dev\//) }
         s == "openat" && real[$NF] { emit("openat", "signal=KILL"); next }
-        s == "unlink" { emit("unlink", "signal=KILL"); next }
+        s == "unlink" || s == "unlinkat" { emit(s, "signal=KILL"); next }
         s == "write" { f = $0; sub(/^write\(/, "", f); sub(/,.*/, "", f)
             if (real[f]) { emit("write", "signal=KILL"); emit("write", "error=ENOSPC"); emit("write", "error=ENOSPC-ALL") } }
         function emit(k, x) { printf "%s\n%s\n%s\n%s\n%s\n%s\n", c, p, a, k, n[k], x }
