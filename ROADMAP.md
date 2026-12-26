@@ -2,7 +2,7 @@
 
 ledgerbol is built in disciplined, verifiable **waves**. Every wave ships working COBOL code, automated COBOL tests, and a hard exit gate before the next wave begins. All waves strictly obey the language rule in [README.md](README.md) and the gates in [AGENTS.md](AGENTS.md).
 
-**CI.** This is a public repository, so GitHub Actions workflows run exclusively on GitHub-hosted runners (`ubuntu-latest`) with GnuCOBOL 3.2 (never self-hosted runners, never `cancel-in-progress: true`).
+**CI.** This is a public repository, so GitHub Actions workflows run exclusively on GitHub-hosted runners (`ubuntu-latest`) with GnuCOBOL 3.2 (never self-hosted runners, never `cancel-in-progress: true`). [Dependabot](.github/dependabot.yml) checks workflow actions daily. Minor and patch updates share a pull request. Major upgrades get separate reviews.
 
 **Testing.** Test programs under `test/` are COBOL, print `PASS` or `FAIL` and set a nonzero `RETURN-CODE` on any failure. `build.sh` drives them and adds independent checks, such as Python `hashlib` against the COBOL hashes. `./build.sh test` runs the static auditor first and then every test suite, with independent groups side by side.
 
