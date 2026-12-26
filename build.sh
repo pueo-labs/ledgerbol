@@ -3144,32 +3144,7 @@ run_window_smoke() {
 # Usage: run_model_tests [seed:nights ...]
 run_model_tests() {
     echo "=== Running seeded nights against the independent model (#19) ==="
-    local work cases
-    if [ "$#" -gt 0 ]; then cases=("$@"); else
-        mapfile -t cases < <(for s in $(seq 1 24); do echo "$s:6"; done; echo 37:40)
-    fi
-    work="$(mktemp -d /tmp/ledgerbol-model.XXXXXX)"
-    if ! printf '%s\n' "${cases[@]}" | BIN="$ROOT_DIR/bin" WORK="$work" xargs -P "$BUILD_JOBS" -I{} bash -c '
-        seed="${1%%:*}"; nights="${1##*:}"; d="$WORK/$seed"
-        mkdir -p "$d/inbox" "$d/master" "$d/schedules" "$d/reports/advice"; cd "$d"
-        "$BIN/ledgerbol-init" 20261201 >/dev/null || exit 1
-        for ((i = 1; i <= nights; i++)); do
-            day="$(date -d "20261201 +$i day" +%Y%m%d)"
-            for step in "sim-gen $seed $i $day inbox" "ledgerbol-batch $day" "sim-model $seed $i $day inbox"; do
-                if ! timeout 60 "$BIN/"$step > step.log 2>&1; then
-                    { echo "FAIL: seed $seed night $i: $step"; head -20 step.log; } > "$WORK/$seed.fail"
-                    exit 1
-                fi
-            done
-        done
-        "$BIN/ledgerbol-verify" > step.log 2>&1 || { echo "FAIL: seed $seed: verify" > "$WORK/$seed.fail"; exit 1; }
-        echo "$nights" > "$WORK/$seed.ok"
-    ' _ {}; then
-        cat "$work"/*.fail; rm -rf "$work"; exit 1
-    fi
-    [ "$(cat "$work"/*.ok | wc -l)" -eq "${#cases[@]}" ] || { echo "FAIL: not every seed finished"; exit 1; }
-    echo "PASS: ${#cases[@]} seeds, $(cat "$work"/*.ok | awk '{ n += $1 } END { print n }') nights equal to the model"
-    rm -rf "$work"
+    BUILD_JOBS="$BUILD_JOBS" bash tools/model.sh "$@"
 }
 
 run_cli_hardening_tests() {
@@ -4046,6 +4021,7 @@ run_tests() {
     run_evidence_hardening_tests
     run_recovery_tests
     run_hostile_inbox_tests
+    bash tools/check-model-runner.sh
     run_model_tests
     run_window_smoke
     run_wave22_tests
