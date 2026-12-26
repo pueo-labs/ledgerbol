@@ -66,6 +66,18 @@ It needs `strace`.
 ./build.sh model 37:40 99:10  # seed:nights
 ```
 
+Each argument is a decimal seed (0 through 999999999) and a night count
+(1 through 90), without leading zeros. Each gets a fresh temporary bank,
+even when you repeat a case. To check reproducibility, run the same prefix
+twice, for example `./build.sh model 37:6 37:6`.
+
+On a failing step the runner prints the command to rebuild the history
+from night 1 through that night and the first 20 lines of the step log.
+Compare the failing step and the model difference on both runs. A timeout
+alone does not establish a reproducible mismatch. This replays the entire
+prefix, including earlier inbox files that later nights depend on.
+Reducing individual choices remains open in [#43](https://github.com/pueo-labs/ledgerbol/issues/43).
+
 It does not model signatures, quorums, valid key rotations, hashes or period closes.
 
 ## Known gaps
