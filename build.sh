@@ -66,7 +66,7 @@ test_audit_planted() {
             echo "FAIL: auditor unexpectedly passed on $file (expected $rule)"
             exit 1
         fi
-        if ! printf '%s\n' "$out" | grep -q "\[$rule\]"; then
+        if ! grep -q "\[$rule\]" <<<"$out"; then
             echo "FAIL: auditor failed on $file but did not emit [$rule]"
             printf '%s\n' "$out"
             exit 1
@@ -1827,7 +1827,7 @@ run_recovery_tests() {
         printf '%-12s|01|%064d\n' RESEARCHER 1 > schedules/pq-keys.dat
         "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
         cp master/control.dat ../new.ctl
-        "$ROOT_DIR/bin/ledgerbol-recover" | grep -q "nothing to do"
+        "$ROOT_DIR/bin/ledgerbol-recover" | grep "nothing to do" >/dev/null
         rc=0; "$ROOT_DIR/bin/ledgerbol-recover" --force >/dev/null 2>&1 || rc=$?
         [ "$rc" -eq 2 ] || { echo "FAIL: unknown option returned $rc, expected 2"; exit 1; }
     )
@@ -1925,7 +1925,7 @@ run_recovery_tests() {
 
 run_approval_tests() {
     echo "=== Running approval binding and payment lookup (#20) ==="
-    local work L D old i a acct
+    local work L D old i a acct pending lookup
     work="$(mktemp -d /tmp/ledgerbol-approval.XXXXXX)"
     L="$ROOT_DIR/bin/ledgerbol"
     # Usage: send <agent> <file-number> <date> <account> ; detail lines on standard input
@@ -1937,7 +1937,7 @@ run_approval_tests() {
     # Usage: expect <answer gNNNN code> <agent> <file-number> <ref>
     expect() {
         local got
-        got="$("$L" lookup --agent "$2" --seq "$3" --ref "$4" | head -1 | sed 's/ *$//')" || true
+        got="$("$L" lookup --agent "$2" --seq "$3" --ref "$4" | sed -n '1s/ *$//p')" || true
         [ "$got" = "$1" ] || { echo "FAIL: lookup $2 $3 $4 gave '$got', expected '$1'"; exit 1; }
     }
     digest_of() { grep "^$1 " "$2" | tr -d '\n' | sha256sum | cut -d' ' -f1; }
@@ -2046,7 +2046,8 @@ IN
         expect "UNKNOWN g0003" OPERATOR 2 BIG-2
 
         # The same approval again, and the same references again
-        "$L" pending | grep -q 'BIG-3' && ! "$L" pending | grep -q 'BIG-1' || { echo "FAIL: pending list after the decisions"; exit 1; }
+        pending="$("$L" pending)"
+        grep -q 'BIG-3' <<<"$pending" && ! grep -q 'BIG-1' <<<"$pending" || { echo "FAIL: pending list after the decisions"; exit 1; }
         send OPERATOR 3 20261205 12000000 <<IN
 D|BIG-1|APR|20000001|20000002| |350.00|0|NONE|$D
 IN
@@ -2234,7 +2235,8 @@ IN
         for a in "X g0033" "V g0035"; do
             expect "POSTED g0001" RESEARCHER 1 "${a% *}"
             note "did not post (${a#* } H001)" RESEARCHER 1 "${a% *}"
-            ! "$L" lookup --agent RESEARCHER --seq 1 --ref "${a% *}" | grep -q "Held first" || { echo "FAIL: ${a% *} is called posted and denied"; exit 1; }
+            lookup="$("$L" lookup --agent RESEARCHER --seq 1 --ref "${a% *}")"
+            ! grep -q "Held first" <<<"$lookup" || { echo "FAIL: ${a% *} is called posted and denied"; exit 1; }
         done
         # Before v5.2.0 there was no list of accepted files
         sed '/^FILES-ACCEPTED/,$d' master/replay.g0001 > t && mv t master/replay.g0001
@@ -2836,7 +2838,7 @@ IN
         refused 4 "$PQ" KEYGEN-SAFE s2 ksame 05 ./ksame
         rm ksame; "$PQ" KEYGEN-SAFE s2 ksame 05 psame >/dev/null
         # A pipe is written, not read first
-        timeout 20 "$PQ" SIGN-SAFE s2 ksame 05 AGENT L P 20261231 a.txn /dev/stdout | grep -q '^SIG-END' || { echo "FAIL: no signature through a pipe"; exit 1; }
+        timeout 20 "$PQ" SIGN-SAFE s2 ksame 05 AGENT L P 20261231 a.txn /dev/stdout | grep '^SIG-END' >/dev/null || { echo "FAIL: no signature through a pipe"; exit 1; }
         d="$(printf 'x%.0s' $(seq 1 235))"
         cp a.txn "$d"
         sign s1 k1 AGENT "$d" long.sig >/dev/null; "$PQ" VERIFY "$root" a.txn long.sig >/dev/null
@@ -2960,7 +2962,7 @@ IN
         "$PQ" SIGN-SAFE sb kb 01 OP-BOB LEDGERBOL-SYNTHETIC-V3 INBOX-BATCH 20261231 inbox/OPERATOR.txn inbox/OPERATOR.sig APPEND >/dev/null
         night 20261204
         ! grep -q 'OPERATOR .*E04' master/rejects.g0010 || { echo "FAIL: quorum with both schemes refused"; cat master/rejects.g0010; exit 1; }
-        "$ROOT_DIR/bin/ledgerbol-verify" | grep -q 'VERIFY RESULT: PASS' || { echo "FAIL: verify"; exit 1; }
+        "$ROOT_DIR/bin/ledgerbol-verify" | grep 'VERIFY RESULT: PASS' >/dev/null || { echo "FAIL: verify"; exit 1; }
         echo "PASS: rotation from L-LMS to a standard key, forged envelopes, and a quorum with both schemes"
     )
     rm -rf "$work"
@@ -3861,7 +3863,7 @@ PYEOF
             refused 3 "$B/ledgerbol-witness" STATUS W1.state
             "$B/ledgerbol-witness" RESUME W1.state >/dev/null
             refused 3 cosign W1 f3; refused 3 cosign W1 c2
-            cosign W1 c4 >/dev/null; "$B/ledgerbol-witness" STATUS W1.state | grep -q 'g0004' || { echo "FAIL: status"; exit 1; }
+            cosign W1 c4 >/dev/null; "$B/ledgerbol-witness" STATUS W1.state | grep 'g0004' >/dev/null || { echo "FAIL: status"; exit 1; }
         done
         # Only the empty line that begins a new one is left
         { cat W1.kept; echo; } > W1.state; refused 3 cosign W1 c4; says 'cut off.*accepted g0004'
@@ -3871,7 +3873,7 @@ PYEOF
         # Cut before anything was accepted: the message must not say g0000
         "$B/ledgerbol-witness" INIT early.state BANK-A "$(value op)" 05 >/dev/null; echo >> early.state
         refused 3 "$B/ledgerbol-witness" STATUS early.state; says 'accepted nothing'
-        "$B/ledgerbol-witness" RESUME early.state | grep -q 'nothing accepted yet' || { echo "FAIL: message of RESUME"; exit 1; }
+        "$B/ledgerbol-witness" RESUME early.state | grep 'nothing accepted yet' >/dev/null || { echo "FAIL: message of RESUME"; exit 1; }
         # Anything else is not the beginning of the next line
         for i in hello 'WIT-V1|000001' 'WIT-V1|999' 'WIT-V2' "${full:0:13} garbage" "${full:0:14}X" "${full:0:16}00a"; do
             { cat W1.kept; echo "$i"; } > W1.state; refused 3 cosign W1 c4; says 'damaged'
@@ -4015,6 +4017,12 @@ join_all() {
 }
 
 run_tests() {
+    # A quiet grep may close its pipe early and fail a successful writer under pipefail.
+    # Use a here-string for captured output, or drain a real pipe with grep to /dev/null.
+    if grep -nE '[|][[:space:]]*grep[[:space:]]+(-[[:alpha:]]*q|--quiet|--silent)' build.sh; then
+        echo "FAIL: quiet grep in a pipeline can cause SIGPIPE"
+        exit 1
+    fi
     test_audit_planted
     run_phosphor_test
     beside "Standard LMS" run_lms_tests run_lms_vectors
