@@ -35,6 +35,39 @@ BENCH_CSV=scaling.csv bash tools/bench.sh scaling   # also: micro, hot, growth
 
 One shard fixture is `./bin/ledgerbol-gen RING 42 200 20261202 1 inbox`: five agents, 200 transfers each, 1,000 posted details and 2,024 journal legs including nightly interest. Counts are read from the close receipts. CI runs a tiny version (`tools/bench.sh smoke`) for correctness only; there is no timing gate.
 
+### Compare two local builds on identical work
+
+Use `pair` to check a suspected slowdown in a compatible local build.
+Build both revisions first. A is this checkout, B is the trusted local
+directory containing the other `ledgerbol-batch` executable. Set B to
+`./bin` for an identical-build control. Use a fresh CSV path per run.
+
+```sh
+BENCH_OTHER_BIN=../other/bin BENCH_REPS=20 BENCH_CSV=pair.csv bash tools/bench.sh pair
+awk -v pairs=20 -f tools/pair-report.awk pair.csv
+```
+
+The runner makes the RING fixture above once and copies it into a fresh
+directory for each close. Odd pairs run A then B, even pairs B then A.
+The default is 20 pairs. Choose an even count from 2 through 100. Only the
+batch binary changes. A's verifier and COBOL oracle check every result.
+The master, journal, manifest, control and summary must match the first
+A run byte for byte. Missing, duplicate or malformed timing rows stop the
+comparison. Do not compare releases that intentionally changed the format.
+
+Read each line as B minus A in milliseconds. The report takes the median
+of the paired differences, ranks the six phases from largest increase to
+largest decrease and shows total and wall times separately. It also splits
+the medians by execution order. A direction requires both order medians to
+agree by at least one 10 ms phase tick. A reversal or smaller change stays
+unresolved. This is a diagnostic heuristic, with no significance test or
+CI latency threshold. Retain the environment output and both revisions.
+
+The next test for [#45](https://github.com/pueo-labs/ledgerbol/issues/45)
+is to measure false diagnoses on identical builds before timing reviewers
+on blinded changes. Small apparent differences can come from the host.
+The smoke run checks receipts and report mechanics only.
+
 ## 3. Parallel local closes
 
 **Same work per worker (weak scaling).** Each worker closes its own 1,000-post ledger. Preparation and replay are timed separately.

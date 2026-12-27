@@ -23,14 +23,30 @@ run_case() {
     cd "$work/$index"
 
     step() {
-        if ! timeout 60 "$bin/$1" "${@:2}" >step.log 2>&1; then
-            {
-                echo "FAIL: seed $seed night $i: $*"
-                echo "Replay with ./build.sh model $seed:$i"
-                head -20 step.log
-            } > "$work/$index.fail"
-            exit 1
+        local rc prefix diff trailer
+        if timeout 60 "$bin/$1" "${@:2}" >step.log 2>&1; then
+            return 0
+        else
+            rc=$?
         fi
+        # Only a completed model comparison has a replayable first difference.
+        # A timeout or a parse failure can also leave a partial step log.
+        if [[ $1 == sim-model && $rc == 1 ]]; then
+            printf -v prefix 'seed=%09d night=%04d' "$seed" "$i"
+            diff="$(grep -m1 '^DIFF ' step.log || true)"
+            trailer="$(tail -n1 step.log)"
+            if [[ $diff == "DIFF $prefix "?*" expected=["*"] actual=["*"]" &&
+                  $trailer =~ ^"SIM-MODEL FAIL $prefix differences="([0-9]{6})$ &&
+                  ${BASH_REMATCH[1]} != 000000 ]]; then
+                printf '%s\n' "$diff" > "$work/$index.first"
+            fi
+        fi
+        {
+            echo "FAIL: seed $seed night $i: $*"
+            echo "Replay with ./build.sh model $seed:$i"
+            head -20 step.log
+        } > "$work/$index.fail"
+        exit 1
     }
 
     step ledgerbol-init 20261201
@@ -55,6 +71,14 @@ done | xargs -P "${BUILD_JOBS:-1}" -n 3 bash -euc 'run_case "$@"' _; then
     for log in "$work"/*.fail; do
         if [[ -f $log ]]; then cat "$log"; fi
     done
+    if (( ${#cases[@]} == 2 )) && [[ ${cases[0]} == "${cases[1]}" ]]; then
+        if [[ -s $work/0.first && -s $work/1.first ]] && cmp -s "$work/0.first" "$work/1.first"; then
+            echo "MATCH: both replays reported the same first model difference"
+            cat "$work/0.first"
+        else
+            echo "UNCONFIRMED: missing or different first model difference"
+        fi
+    fi
     exit 1
 fi
 shopt -s nullglob

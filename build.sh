@@ -3461,6 +3461,7 @@ run_wave22_tests() {
         return 0
     fi
     echo "=== Running Waves 22 & 23 (#10, #12): hot account, interrupted close, growing ledger, checkpoint (tiny, no timing gate) ==="
+    bash tools/check-pair-report.sh
     bash tools/bench.sh smoke
 }
 
@@ -3959,7 +3960,7 @@ open("flood/master/journal.g0002", "a").write("".join(row % (i, 60000000 + i, 1,
     rm -rf "$work"
 }
 
-# Usage: ./build.sh bench [micro|scaling|hot|growth ...]   (default: all four)
+# Usage: ./build.sh bench [micro|scaling|hot|growth|pair ...]   (default: all four)
 # Suites run one after another: running them together would distort the timings.
 run_benchmarks() {
     local suite

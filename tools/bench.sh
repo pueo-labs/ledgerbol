@@ -5,8 +5,9 @@
 # (bin/test-bench-oracle, bin/ledgerbol-verify). This script only creates fresh
 # scratch directories, starts processes, waits for them and reads the clock.
 #
-# usage: tools/bench.sh micro|scaling|hot|growth|smoke
-#   BENCH_REPS=5              repetitions per arm
+# usage: tools/bench.sh micro|scaling|hot|growth|pair|smoke
+#   BENCH_REPS=5              repetitions per arm (pair defaults to 20, even 2..100)
+#   BENCH_OTHER_BIN=path      second trusted build directory for pair
 #   BENCH_DEPTHS="1 30 90 365" growth tip depths, ascending
 #   BENCH_PER_AGENT=20        growth details per agent per night (5 agents)
 #   BENCH_TMPDIR=/tmp         where scratch goes; this is the filesystem measured
@@ -96,6 +97,50 @@ pool() { # <concurrency> <worker-command> <dir>...
 }
 
 # --- suites -------------------------------------------------------------------
+# Same RING inputs for both builds. Only the batch binary changes.
+bench_pair() {
+    local other=$1 reps=$2 n=$3 d r arm batch path start stop order field line
+    local -a fields
+    if ! [[ $reps =~ ^([2468]|[1-9][02468]|100)$ ]] || [[ ! -f $other/ledgerbol-batch || ! -x $other/ledgerbol-batch ]]; then
+        echo "pair requires BENCH_OTHER_BIN with ledgerbol-batch and even BENCH_REPS from 2 to 100" >&2
+        exit 2
+    fi
+    other="$(cd -- "$other" && pwd)"
+    echo "PAIR: A=$BIN B=$other RING seed=42 per_agent=$n pairs=$reps"
+    ring_node "$WORK/fixture" "$n"
+    for ((r=1; r<=reps; r++)); do
+        order="A B"
+        if (( r % 2 == 0 )); then order="B A"; fi
+        for arm in $order; do
+            batch="$BIN/ledgerbol-batch"
+            if [[ $arm == B ]]; then batch="$other/ledgerbol-batch"; fi
+            d="$WORK/pair-$r-$arm"
+            cp -r "$WORK/fixture" "$d"
+            start="$(now_ms)"
+            (cd "$d" && "$batch" 20261202 >/dev/null)
+            stop="$(now_ms)"
+            (cd "$d" && "$BIN/ledgerbol-verify" >/dev/null)
+            "$BIN/test-bench-oracle" ORACLE "$d" "$n" >/dev/null
+            for path in master.g0001 journal.g0001 manifest.g0001 control.dat summary.g0001; do
+                cmp "$WORK/pair-1-A/master/$path" "$d/master/$path"
+            done
+            line="$(grep '^MET-MS|' "$d/master/metrics.g0001")" || {
+                echo "FAIL: missing MET-MS for $arm pair $r" >&2
+                exit 1
+            }
+            if [[ $line == *$'\n'* ]]; then echo "FAIL: duplicate MET-MS" >&2; exit 1; fi
+            IFS='|' read -ra fields <<< "$line"
+            for field in "${fields[@]:1}"; do
+                echo "pair,$arm,$r,${field%%=*},phase_ms,${field#*=}" >> "$WORK/pairs.csv"
+            done
+            echo "pair,$arm,$r,WALL,close_wall_ms,$((stop-start))" >> "$WORK/pairs.csv"
+        done
+    done
+    # Publish nothing until all receipts and the complete timing matrix agree.
+    awk -v pairs="$reps" -f "$ROOT_DIR/tools/pair-report.awk" "$WORK/pairs.csv"
+    while IFS= read -r line; do raw "$line"; done < "$WORK/pairs.csv"
+}
+
 bench_micro() {
     echo "=== Cryptographic microbenchmarks (test programs, not close throughput) ==="
     local t r t0 t1 v
@@ -393,11 +438,15 @@ case "${1:-}" in
     scaling) bench_scaling ;;
     hot)     bench_hot 200 ;;
     growth)  bench_growth ;;
+    pair)
+        bench_pair "${BENCH_OTHER_BIN:?set BENCH_OTHER_BIN to the second build directory}" "${BENCH_REPS:-20}" 200
+        ;;
     smoke)
         # Correctness only: the same code paths, tiny sizes, no timing gate
         REPS=2; DEPTHS="1 3 5"; PER_AGENT=2
+        bench_pair "$BIN" 2 20
         bench_hot 20
         bench_growth
         ;;
-    *) echo "usage: tools/bench.sh micro|scaling|hot|growth|smoke" >&2; exit 2 ;;
+    *) echo "usage: tools/bench.sh micro|scaling|hot|growth|pair|smoke" >&2; exit 2 ;;
 esac
