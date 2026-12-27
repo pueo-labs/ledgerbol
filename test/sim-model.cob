@@ -63,6 +63,9 @@ COPY "summary-rec.cpy".
 COPY "sched-rec.cpy".
 
 *> Arguments, paths and switches
+01  ST-PROBE                  PIC X(12) VALUE SPACES.
+01  ST-CAP                    PIC 9 VALUE 0.
+01  ST-DUP                    PIC 9 VALUE 0.
 01  WS-ARGC                   PIC 9(4) COMP-5 VALUE 0.
 01  WS-ARG                    PIC X(200) VALUE SPACES.
 01  WS-SEED                   PIC 9(9) VALUE 0.
@@ -381,7 +384,7 @@ COPY "sched-rec.cpy".
 PROCEDURE DIVISION.
 MAIN-PARA.
     ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
-    IF WS-ARGC NOT = 4
+    IF WS-ARGC NOT = 4 AND 5
         DISPLAY "USAGE: sim-model <seed> <night> <YYYYMMDD> <inbox-dir>" UPON SYSERR
         MOVE 2 TO RETURN-CODE
         STOP RUN
@@ -393,6 +396,15 @@ MAIN-PARA.
     ACCEPT WS-ARG FROM ARGUMENT-VALUE
     MOVE FUNCTION NUMVAL(FUNCTION TRIM(WS-ARG)) TO WS-BUS-DATE
     ACCEPT WS-INBOX-DIR FROM ARGUMENT-VALUE
+    IF WS-ARGC = 5
+        ACCEPT WS-ARG FROM ARGUMENT-VALUE
+        IF WS-ARG NOT = "TRACE" AND "CAP" AND "DUP" AND "BOTH"
+            DISPLAY "SIM-MODEL ERROR: unknown story probe" UPON SYSERR
+            MOVE 2 TO RETURN-CODE
+            STOP RUN
+        END-IF
+        MOVE WS-ARG TO ST-PROBE
+    END-IF
     IF WS-NIGHT = 0 OR FUNCTION TEST-DATE-YYYYMMDD(WS-BUS-DATE) NOT = 0
         DISPLAY "SIM-MODEL ERROR: need night >= 1 and a valid date" UPON SYSERR
         MOVE 2 TO RETURN-CODE
@@ -426,6 +438,29 @@ MAIN-PARA.
     PERFORM COMPARE-REJECTS
     PERFORM COMPARE-JOURNAL
     PERFORM COMPARE-SUMMARY
+
+    *> Only after the unmodified model agrees on every comparison.
+    *> The test-only discrepancy never reaches saved state or the batch.
+    IF WS-DIFFS = 0 AND
+        ((ST-PROBE = "CAP" AND ST-CAP = 1)
+        OR (ST-PROBE = "DUP" AND ST-DUP = 1)
+        OR (ST-PROBE = "BOTH" AND ST-CAP = 1 AND ST-DUP = 1))
+        PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > AC-N
+            IF AC-ID(WS-I) = 20000001
+                ADD 1 TO AC-MNY(WS-I)
+                    ON SIZE ERROR
+                        MOVE 2 TO RETURN-CODE
+                        STOP RUN
+                END-ADD
+            END-IF
+        END-PERFORM
+        DISPLAY "TEST-ONLY balance probe " FUNCTION TRIM(ST-PROBE)
+        PERFORM COMPARE-MASTER
+        IF WS-DIFFS = 0
+            MOVE 2 TO RETURN-CODE
+            STOP RUN
+        END-IF
+    END-IF
 
     IF WS-DIFFS > 0
         DISPLAY "SIM-MODEL FAIL seed=" WS-SEED " night=" WS-NIGHT
@@ -889,6 +924,11 @@ RUN-ONE-DETAIL.
         WHEN OTHER  MOVE "E008" TO WS-CODE
     END-EVALUATE
 
+    IF ST-PROBE NOT = SPACES
+        DISPLAY "CHOICE " WS-TXN " " FUNCTION TRIM(WS-REF) " " WS-CODE
+        IF WS-TXN = "CAP" AND WS-CODE = SPACES MOVE 1 TO ST-CAP END-IF
+        IF WS-TXN = "XFR" AND WS-CODE = "E035" MOVE 1 TO ST-DUP END-IF
+    END-IF
     IF WS-TXN NOT = "CMP" AND WS-TXN NOT = "SPL"
         IF WS-CODE NOT = SPACES
             PERFORM ADD-REJECT

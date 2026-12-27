@@ -4023,6 +4023,7 @@ run_tests() {
     run_recovery_tests
     run_hostile_inbox_tests
     bash tools/check-model-runner.sh
+    python3 -B tools/check-reducer.py
     run_model_tests
     run_window_smoke
     run_wave22_tests

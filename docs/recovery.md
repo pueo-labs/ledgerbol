@@ -80,14 +80,88 @@ comparison on both runs. A timeout, missing result or different first
 difference gives `UNCONFIRMED`. Both outcomes still fail the command.
 Two clean replays pass as before.
 
-This replays the entire prefix, including earlier inbox files that later
-nights depend on. Matching one diagnostic does not prove that earlier
-choices had the same outcomes. Before reducing a case in
-[#43](https://github.com/pueo-labs/ledgerbol/issues/43), give generated
-transfers and holds stable identifiers and retain the links from captures
-to holds. Otherwise removing a row may create a different failure.
+The standard runner always replays the entire prefix. Matching one
+diagnostic cannot establish that every earlier choice had the same outcome.
+The model does not cover signatures, quorums, valid key rotations, hashes
+or period closes.
 
-It does not model signatures, quorums, valid key rotations, hashes or period closes.
+### Reducing a synthetic history
+
+After `./build.sh`, try the same six-night experiment three ways.
+
+```sh
+python3 tools/reduce.py linked 37 6 TRACE
+python3 tools/reduce.py whole 37 6 BOTH
+python3 tools/reduce.py linked 37 6 BOTH
+```
+
+`TRACE` requires a clean history. The other probes deliberately introduce
+a one-cent difference in the model's expected balance of account 20000001
+on the last night. `CAP` requires a successful capture, `DUP` an E035
+duplicate refusal and `BOTH` requires both outcomes. The probe runs only
+after all ordinary model comparisons pass. It repeats the master comparison
+without saving the changed expectation. A genuine earlier difference stops
+the trial. The batch and the standard 184-night gate are unchanged.
+
+The COBOL generator draws once per slot even when a choice is removed.
+The optional Python driver selects slots and invokes the binaries in a
+new temporary bank for each replay. It takes no ledger path. Night numbers
+and dates never move. The six-night linked result reads as follows.
+
+| ID | Result | Requires |
+| --- | --- | --- |
+| 4.2 | Transfer STORY-P posts | |
+| 5.1 | Hold STORY-H opens | |
+| 6.3 | Capture STORY-H succeeds | 5.1 |
+| 6.4 | Repeating STORY-P is refused with E035 | 4.2 |
+
+The remaining ten rows include three headers and three trailers. The last
+output line is a standalone `check` command. Its fixture has five hex digits
+per night, most significant bit first, for at most 40 nights. It encodes
+the four choice slots above and 16 independent transfers per night. The
+checker rejects out-of-schedule slots and orphan captures or repeats. It
+must reproduce the exact seed, night, field, account, expected and observed
+values in two fresh banks, including a successful ledger verification.
+
+Both searches count the prefix and two final reproductions against a
+100-replay limit. The whole-night search drops blocks of dates without
+removing individual rows. Linked search first tries removing unrelated
+transfers together, then blocks and individual choices. Dropping a parent
+also drops its dependent. A different balance discrepancy cannot replace
+the original. A timeout, incomplete result or changed posting or refusal
+outcome stops the experiment. The result need not be a global minimum.
+
+#### Measurement
+
+In one local GnuCOBOL 3.2 run, all 20 clean controls passed. Each
+method reproduced all 20 discrepancies twice, using at most 11 replays
+per case including confirmations. The median original prefix had 190
+rows. The five 40-night prefixes each had 730. The linked search kept
+nine rows for CAP or DUP and ten for BOTH. Whole-night search kept 64
+in every case. Removing a whole day could not separate its unrelated
+transfers from an essential hold or payment.
+
+| Method | Median per-case row reduction | Median prefix time | Median search time | Median confirmation time per replay |
+| --- | ---: | ---: | ---: | ---: |
+| Whole nights | 2.97x | 1.97 s | 10.92 s | 2.65 s |
+| Linked choices | 19.86x | 1.56 s | 10.70 s | 1.76 s |
+
+The ratios are medians of prefix rows divided by retained rows for each
+case. Search excludes the initial prefix and the two confirmations.
+Confirmation time averages those two replays within each case.
+
+The fixed trial uses seeds 1 through 20 in order. Groups of five use
+6, 8, 12 and 40 nights. Cycle CAP, DUP and BOTH starting at seed 1.
+For each seed run a clean control, linked search and whole-night search.
+Count every generated inbox line, including headers and trailers. A case
+that cannot shrink counts as 1x. Times are local observations with up to six concurrent
+trials and other builds on the same machine. They do not establish a speed advantage.
+
+This tests one discrepancy with three triggers. Its unlinked transfers are intentionally separate from the
+affected account. The 10x target needs a second trial with independent
+failure mechanisms before drawing conclusions about general model
+failures. The restricted grammar cannot reduce arbitrary hostile files,
+approvals or reversals from the normal simulation.
 
 ## Known gaps
 
