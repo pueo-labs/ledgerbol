@@ -15,6 +15,17 @@ case "${0##*/}" in
     ledgerbol-batch) test -s generated ;;
     sim-model)
         test "$(cat generated)" = "$2 $3"
+        if [[ $1 == 17 && $2 == 2 ]]; then
+            actual=20
+            if [[ ${SCENARIO:-} == changed && $PWD == */1 ]]; then actual=21; fi
+            echo "DIFF seed=000000017 night=0002 balance 20000002 expected=[10] actual=[$actual]"
+            if [[ ${SCENARIO:-} == partial ]]; then exit 1; fi
+            count=000001
+            if [[ ${SCENARIO:-} == zero ]]; then count=000000; fi
+            echo "SIM-MODEL FAIL seed=000000017 night=0002 differences=$count"
+            if [[ ${SCENARIO:-} == timeout ]]; then exit 124; fi
+            exit 1
+        fi
         if [[ $1 == 37 && $2 == 2 ]]; then
             echo "synthetic mismatch"
             seq 1 25
@@ -44,5 +55,16 @@ for spec in 37:90 37:2; do
     [[ $(grep -Fxc 'FAIL: seed 37 night 2: sim-model 37 2 20261203 inbox' out) == 2 ]]
     [[ $(grep -Fxc 'synthetic mismatch' out) == 2 ]]
     [[ $(wc -l <out) == 44 ]]
+done
+for scenario in same changed partial zero timeout; do
+    status=0
+    SCENARIO="$scenario" bash tools/model.sh 17:2 17:2 >out 2>&1 || status=$?
+    [[ $status == 1 ]]
+    if [[ $scenario == same ]]; then
+        grep -q '^MATCH:' out
+        [[ $(grep -c '^DIFF seed=' out) == 3 ]]
+    else
+        grep -q '^UNCONFIRMED:' out
+    fi
 done
 echo "PASS: independent model replay controls"

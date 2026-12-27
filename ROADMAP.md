@@ -17,6 +17,17 @@ ledgerbol is a deterministic, replayable gate between untrusted agent proposals 
 | Next | Seal the schedules, so that a verifier can compute interest and fees again ([#29](https://github.com/pueo-labs/ledgerbol/issues/29)) | The ledger `valid-wrong-interest` fails without a checkpoint |
 | Next | A home outside this repository for a second verifier ([#18](https://github.com/pueo-labs/ledgerbol/issues/18)) | Its own checks judge `vectors/ledgers/` the same way |
 
+## Test tooling alongside the planned waves
+
+- [Replay a mismatch](docs/recovery.md#the-posting-rules-checked-by-an-independent-model) twice before reducing
+  its history ([#43](https://github.com/pueo-labs/ledgerbol/issues/43)).
+  Next record which generated operations depend on earlier choices.
+  Deleting a hold must not turn a balance difference into a missing hold.
+- [Compare two builds](docs/benchmarks.md#compare-two-local-builds-on-identical-work)
+  on the same synthetic input ([#45](https://github.com/pueo-labs/ledgerbol/issues/45)).
+  Next measure false alarms with identical builds before using the ranked
+  differences for performance decisions.
+
 ## Wave 34: The Night Shift (complete in v5.5.0)
 
 | Wave | Outcome |

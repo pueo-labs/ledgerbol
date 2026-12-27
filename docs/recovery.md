@@ -73,10 +73,19 @@ twice, for example `./build.sh model 37:6 37:6`.
 
 On a failing step the runner prints the command to rebuild the history
 from night 1 through that night and the first 20 lines of the step log.
-Compare the failing step and the model difference on both runs. A timeout
-alone does not establish a reproducible mismatch. This replays the entire
-prefix, including earlier inbox files that later nights depend on.
-Reducing individual choices remains open in [#43](https://github.com/pueo-labs/ledgerbol/issues/43).
+When the only two arguments are identical, the runner compares the first
+`DIFF` line byte for byte. `MATCH` requires the expected seed and night,
+the field description, expected and actual text, and a completed model
+comparison on both runs. A timeout, missing result or different first
+difference gives `UNCONFIRMED`. Both outcomes still fail the command.
+Two clean replays pass as before.
+
+This replays the entire prefix, including earlier inbox files that later
+nights depend on. Matching one diagnostic does not prove that earlier
+choices had the same outcomes. Before reducing a case in
+[#43](https://github.com/pueo-labs/ledgerbol/issues/43), give generated
+transfers and holds stable identifiers and retain the links from captures
+to holds. Otherwise removing a row may create a different failure.
 
 It does not model signatures, quorums, valid key rotations, hashes or period closes.
 
