@@ -19,13 +19,13 @@ ledgerbol is a deterministic, replayable gate between untrusted agent proposals 
 
 ## Test tooling alongside the planned waves
 
-- [Replay a mismatch](docs/recovery.md#the-posting-rules-checked-by-an-independent-model) twice before reducing
-  its history ([#43](https://github.com/pueo-labs/ledgerbol/issues/43)).
-  The [bounded trial](docs/recovery.md#reducing-a-synthetic-history)
-  now preserves hold and transfer links, checks each retained outcome and
-  reproduces a one-cent test discrepancy twice. Next freeze independent
-  failure mechanisms. One probe with three triggers can favor the choice
-  groups we already know about, even across different seeds.
+- [Reduce a synthetic history](docs/recovery.md#frozen-field-trial)
+  ([#43](https://github.com/pueo-labs/ledgerbol/issues/43)). Complete for
+  transfers and holds. Across 20 independent field edits, linked choices
+  reduced rows by a median 37.67x versus 2.97x for whole nights. Both
+  methods reproduced every discrepancy twice and all clean controls
+  passed. Keep the linked search for this grammar. Approvals and reversals
+  need their own dependency rules before expanding the scope.
 - [Compare two builds](docs/benchmarks.md#compare-two-local-builds-on-identical-work)
   on the same synthetic input ([#45](https://github.com/pueo-labs/ledgerbol/issues/45)).
   Next measure false alarms with identical builds before using the ranked

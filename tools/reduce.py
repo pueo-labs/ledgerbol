@@ -10,7 +10,32 @@ from datetime import date, timedelta
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
-PROBES = ("TRACE", "CAP", "DUP", "BOTH")
+# Ordered field names and fixed widths of the actual model projections.
+LAYOUTS = {
+    "H": (
+        ("REF", 12),
+        ("PAYER", 8),
+        ("PAYEE", 8),
+        ("CENTS", 15),
+        ("CREATED", 8),
+        ("EXPIRY", 8),
+        ("STATUS", 1),
+        ("OWNER", 12),
+    ),
+    "R": (("AGENT", 12), ("ROW", 6), ("REF", 12), ("CODE", 4)),
+    "J": (
+        ("ACCT", 8),
+        ("REF", 12),
+        ("CODE", 3),
+        ("AGENT", 12),
+        ("COUNTER", 8),
+        ("SIGN", 1),
+        ("CENTS", 15),
+        ("SOURCE", 4),
+    ),
+}
+FIELDS = tuple(f"{k}-{name}" for k, fields in LAYOUTS.items() for name, _ in fields)
+PROBES = ("TRACE", "CAP", "DUP", "BOTH", *FIELDS)
 LIMIT = 100
 
 
@@ -57,6 +82,38 @@ def expected(n, slot):
     return f"CHOICE XFR X{n:02}{slot + 1:04}"
 
 
+def one_field(line, prefix, probe):
+    family, field = probe.split("-")
+    account = "20000001"
+    if family == "J":
+        account = (
+            "20000004"
+            if field in ("AGENT", "COUNTER", "SIGN", "SOURCE")
+            else "20000002"
+        )
+    match = re.fullmatch(
+        rf"DIFF {prefix} {probe} {account} expected=\[([A-Z0-9 +\-]+)\] actual=\[([A-Z0-9 +\-]+)\]",
+        line,
+    )
+    if not match:
+        return False
+    layout = LAYOUTS[family]
+    length = sum(width for _, width in layout)
+    a, b = match.groups()
+    # Only the hold's final owner is padded in the record and trimmed for display.
+    for text in (a, b):
+        if not (length - (11 if family == "H" else 0) <= len(text) <= length):
+            return False
+    changed = []
+    start = 0
+    for name, width in layout:
+        end = start + width
+        if a[start:end] != b[start:end]:
+            changed.append(name)
+        start = end
+    return changed == [field]
+
+
 def parse(result, prefix, probe, rows):
     lines = [line.rstrip() for line in result.stdout.splitlines()]
     if [line for line in lines if line.startswith("CHOICE ")] != rows:
@@ -68,15 +125,20 @@ def parse(result, prefix, probe, rows):
         and lines[-1].startswith(f"SIM-MODEL PASS {prefix} legs=")
     ):
         return None
+    kind = "field" if probe in FIELDS else "balance"
     if (
         result.returncode == 1
         and probe != "TRACE"
         and len(lines) >= 3
-        and lines[-3] == f"TEST-ONLY balance probe {probe}"
+        and lines[-3] == f"TEST-ONLY {kind} probe {probe}"
         and lines[-1] == f"SIM-MODEL FAIL {prefix} differences=000001"
-        and re.fullmatch(
-            rf"DIFF {prefix} balance 20000001 expected=\[-?\d+\.\d\d\] actual=\[-?\d+\.\d\d\]",
-            lines[-2],
+        and (
+            one_field(lines[-2], prefix, probe)
+            if probe in FIELDS
+            else re.fullmatch(
+                rf"DIFF {prefix} balance 20000001 expected=\[-?\d+\.\d\d\] actual=\[-?\d+\.\d\d\]",
+                lines[-2],
+            )
         )
         and lines[:-3] == rows
     ):
@@ -127,7 +189,8 @@ def replay(seed, nights, probe, keep):
 
 def groups(keep, graph, whole):
     if not whole:
-        # Remove unlinked transfers together, then try each remaining choice.
+        # Try all unlinked transfers first. If one matters, bisect the
+        # surviving set after the coarser calendar search.
         linked = {k for k, v in graph.items() if v} | set(graph.values())
         yield keep - linked
     dates = sorted({n for n, _ in keep})
@@ -139,11 +202,17 @@ def groups(keep, graph, whole):
             yield {k for k in keep if k[0] in block}
         width //= 2
     if not whole:
+        transfers = sorted(keep - linked)
+        width = len(transfers) // 2
+        while width > 1:
+            for i in range(0, len(transfers), width):
+                yield set(transfers[i : i + width])
+            width //= 2
         for k in sorted(keep):
             yield {k}
 
 
-def reduce_case(seed, nights, probe, whole=False):
+def reduce_case(seed, nights, probe, whole=False, emit=print):
     graph = choices(nights)
     keep = set(graph)
     start = time.monotonic()
@@ -152,7 +221,7 @@ def reduce_case(seed, nights, probe, whole=False):
     if not target:
         if probe != "TRACE":
             raise RuntimeError("probe did not fire")
-        print(f"CLEAN seed={seed} nights={nights} rows={original}")
+        emit(f"CLEAN seed={seed} nights={nights} rows={original}")
         return
     best = original
     seen = {frozenset(keep)}
@@ -163,7 +232,7 @@ def reduce_case(seed, nights, probe, whole=False):
         if whole and (drop - group) & keep:
             continue  # Never remove half of another night in the control.
         candidate = keep - drop
-        if candidate in seen:
+        if not group & keep or candidate in seen:
             continue
         if len(seen) >= LIMIT - 2:
             break
@@ -173,18 +242,19 @@ def reduce_case(seed, nights, probe, whole=False):
             keep, best = candidate, count
     reduced = time.monotonic()
     fixture = encode(keep, nights)
-    check(seed, nights, probe, fixture, target)
-    print(
+    check(seed, nights, probe, fixture, target, emit)
+    confirmation = (time.monotonic() - reduced) / 2
+    emit(
         f"RESULT seed={seed} nights={nights} probe={probe} method={'whole' if whole else 'linked'} "
         f"rows={original} kept={best} replays={len(seen) + 2} prefix_s={prefix_seconds:.3f} "
-        f"search_s={reduced - start - prefix_seconds:.3f} replay_s={(time.monotonic() - reduced) / 2:.3f}"
+        f"search_s={reduced - start - prefix_seconds:.3f} replay_s={confirmation:.3f}"
     )
     for key in sorted(keep):
         n, s = key
         parent = graph[key]
         link = f" requires {parent[0]}.{parent[1]}" if parent else ""
-        print(f"{n}.{s} {expected(n, s)}{link}")
-    print(
+        emit(f"{n}.{s} {expected(n, s)}{link}")
+    emit(
         shlex.join(
             [
                 "python3",
@@ -199,14 +269,24 @@ def reduce_case(seed, nights, probe, whole=False):
         )
     )
 
+    return (
+        target,
+        original,
+        best,
+        len(seen) + 2,
+        prefix_seconds,
+        reduced - start - prefix_seconds,
+        confirmation,
+    )
 
-def check(seed, nights, probe, fixture, target):
+
+def check(seed, nights, probe, fixture, target, emit=print):
     keep = decode(fixture, nights, choices(nights))
     for _ in range(2):
         diff, _ = replay(seed, nights, probe, keep)
         if not diff or diff != target:
             raise RuntimeError("fixture does not reproduce the exact difference")
-    print("MATCH twice, test-only", target)
+    emit(f"MATCH twice, test-only {target}")
 
 
 def main():

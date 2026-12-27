@@ -95,7 +95,7 @@ python3 tools/reduce.py whole 37 6 BOTH
 python3 tools/reduce.py linked 37 6 BOTH
 ```
 
-`TRACE` requires a clean history. The other probes deliberately introduce
+`TRACE` requires a clean history. The balance probes introduce
 a one-cent difference in the model's expected balance of account 20000001
 on the last night. `CAP` requires a successful capture, `DUP` an E035
 duplicate refusal and `BOTH` requires both outcomes. The probe runs only
@@ -126,12 +126,13 @@ values in two fresh banks, including a successful ledger verification.
 Both searches count the prefix and two final reproductions against a
 100-replay limit. The whole-night search drops blocks of dates without
 removing individual rows. Linked search first tries removing unrelated
-transfers together, then blocks and individual choices. Dropping a parent
-also drops its dependent. A different balance discrepancy cannot replace
+transfers together, then blocks, progressively smaller sets of unlinked
+transfers and individual choices. Dropping a parent also drops its
+dependent. A different discrepancy cannot replace
 the original. A timeout, incomplete result or changed posting or refusal
 outcome stops the experiment. The result need not be a global minimum.
 
-#### Measurement
+#### Initial balance trial
 
 In one local GnuCOBOL 3.2 run, all 20 clean controls passed. Each
 method reproduced all 20 discrepancies twice, using at most 11 replays
@@ -154,14 +155,85 @@ The fixed trial uses seeds 1 through 20 in order. Groups of five use
 6, 8, 12 and 40 nights. Cycle CAP, DUP and BOTH starting at seed 1.
 For each seed run a clean control, linked search and whole-night search.
 Count every generated inbox line, including headers and trailers. A case
-that cannot shrink counts as 1x. Times are local observations with up to six concurrent
-trials and other builds on the same machine. They do not establish a speed advantage.
+that cannot shrink counts as 1x. Times are local observations with up to
+six concurrent trials and other builds on the same machine. They do not
+establish a speed advantage.
 
-This tests one discrepancy with three triggers. Its unlinked transfers are intentionally separate from the
-affected account. The 10x target needs a second trial with independent
-failure mechanisms before drawing conclusions about general model
-failures. The restricted grammar cannot reduce arbitrary hostile files,
-approvals or reversals from the normal simulation.
+That trial used three triggers for one balance discrepancy. Its unlinked
+transfers never touched the affected account. The next experiment tests
+individual fields, including transfers among those unlinked choices.
+
+#### Frozen field trial
+
+Run all 20 cases or inspect one of the transfer probes.
+
+```sh
+python3 tools/replay-trial.py --jobs 6
+python3 tools/reduce.py linked 18 8 J-SIGN
+```
+
+The [schedule](../tools/replay-trial.py) fixes one independent edit per
+history. Each group uses 6, 8, 12 and 40 nights in order. Within a row
+read the probes from left to right.
+
+| Seeds | Record | Probes |
+| --- | --- | --- |
+| 1 to 4 | Captured hold | H-REF, H-PAYER, H-PAYEE, H-CENTS |
+| 5 to 8 | Captured hold | H-CREATED, H-EXPIRY, H-STATUS, H-OWNER |
+| 9 to 12 | Duplicate refusal | R-AGENT, R-ROW, R-REF, R-CODE |
+| 13 to 16 | Journal leg | J-ACCT, J-REF, J-CODE, J-AGENT |
+| 17 to 20 | Journal leg | J-COUNTER, J-SIGN, J-CENTS, J-SOURCE |
+
+After the ordinary comparisons pass, the model changes one expected field.
+It compares that row to its original partner in the actual records. Sorting
+again after an edit could turn a changed key into two missing rows. The
+driver checks the fixed-width fields independently and rejects a second
+changed field. It requires the same first difference, including the
+account, night and both full row values, for every accepted reduction.
+Removing the triggering choice makes the probe disappear.
+
+J-AGENT, J-COUNTER, J-SIGN and J-SOURCE target slot 11 of the last
+night. The search treats that transfer like every other unlinked choice.
+The other journal probes target the capture. For each seed a clean run
+precedes both methods. Each method measures the original prefix and
+counts both fresh confirmations in its 100-replay budget. The printed
+`check` commands work without any files from the run.
+
+In the [recorded trial](data/replay-fields.csv), all 20 clean controls
+passed. Both methods reproduced all 20 exact first differences twice
+from scratch. The linked search passed the 10x median target. Keep it for
+this grammar. Whole-night deletion left 64 rows in every case.
+
+| Method | Median row reduction | Maximum replays | Median prefix | Median search | Median replay |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Linked choices | 37.67x | 19 | 1.676 s | 9.053 s | 1.499 s |
+| Whole nights | 2.97x | 11 | 1.795 s | 7.666 s | 1.887 s |
+
+Each CSV row includes the original and retained line counts, timings in
+seconds, replay count, fixture and exact difference. Keep the fixture as
+text, including leading zeros. Pass the last two columns as separate
+arguments after `check SEED NIGHTS PROBE` to verify the recorded result.
+The counting rules are the same as in the initial trial. The GnuCOBOL 3.2
+run shared a machine with other tests and used six parallel workers.
+The times describe that run only.
+
+Linked search kept six lines for a hold and capture, ten for a duplicate
+refusal and three for a single unrelated transfer. A refusal records its
+input row number. Deleting the preceding capture changes that number,
+so matching the refusal also requires the capture and its hold.
+
+A transfer case caught an unintended dependency during development.
+Planning yesterday's holds consumed random numbers, so removing a hold
+changed a transfer from one cent to nine. The masked generator now reads
+the account master for sequence numbers and leaves hold planning to
+the normal simulation. The table above comes from a fresh full trial
+after that fix.
+
+The scope is synthetic model discrepancies within this transfer and hold
+grammar. These are controlled edits to model expectations. They establish
+neither the frequency of real defects nor a guarantee of finding a
+minimum for arbitrary histories. Hostile files, approvals and reversals
+from the normal simulation remain outside this trial.
 
 ## Known gaps
 
