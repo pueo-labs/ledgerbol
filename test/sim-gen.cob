@@ -373,6 +373,11 @@ LOAD-TARGETS.
     END-PERFORM
     CLOSE MASTER-FILE
 
+    *> Masked replays need account sequence numbers only. Planning actions
+    *> for yesterday's open holds would consume random draws and change
+    *> unrelated transfer amounts when a hold is removed.
+    IF WS-ARGC = 5 EXIT PARAGRAPH END-IF
+
     MOVE SPACES TO WS-TEXT-PATH
     STRING "master/holds.g" WS-PREV-GEN DELIMITED BY SIZE INTO WS-TEXT-PATH
     PERFORM OPEN-TEXT

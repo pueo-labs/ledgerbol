@@ -286,7 +286,7 @@ def check(seed, nights, probe, fixture, target, emit=print):
         diff, _ = replay(seed, nights, probe, keep)
         if not diff or diff != target:
             raise RuntimeError("fixture does not reproduce the exact difference")
-    emit("MATCH twice, test-only", target)
+    emit(f"MATCH twice, test-only {target}")
 
 
 def main():

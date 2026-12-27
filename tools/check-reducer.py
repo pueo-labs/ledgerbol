@@ -1,6 +1,7 @@
 """Offline controls for the bounded transfer and hold experiment."""
 
 import contextlib
+import importlib
 import io
 import shlex
 import subprocess
@@ -11,6 +12,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import reduce as story
+
+trial = importlib.import_module("replay-trial")
 
 
 class Controls(unittest.TestCase):
@@ -49,6 +52,68 @@ class Controls(unittest.TestCase):
         fake = patch.object(story, "replay", side_effect=changes)
         with fake, self.assertRaises(RuntimeError):
             story.check(37, 6, "DUP", story.encode(set(story.choices(6)), 6), first)
+
+    def test_single_field_only(self):
+        prefix = "seed=000000009 night=0003"
+        field = "R-CODE"
+        line = (
+            f"DIFF {prefix} {field} 20000001 "
+            "expected=[RESEARCHER  000003STORY-P     E003] "
+            "actual=[RESEARCHER  000003STORY-P     E035]"
+        )
+        self.assertTrue(story.one_field(line, prefix, field))
+        for malformed in (
+            line.replace("000003STORY", "000001STORY", 1),
+            line.replace("E035", "E003"),
+            line.replace("E035", "E03"),
+            line.replace("20000001", "20000004"),
+            line.replace("night=0003", "night=0002"),
+            line.replace("R-CODE", "R-ROW"),
+        ):
+            self.assertFalse(story.one_field(malformed, prefix, field))
+
+    def test_frozen_fields(self):
+        self.assertEqual(len(set(trial.PROBES)), 20)
+        self.assertEqual(set(story.FIELDS), set(trial.PROBES))
+        for seed, field in enumerate(trial.PROBES, 1):
+            with self.subTest(probe=field):
+                result, rows = story.replay(seed, 3, field, set(story.choices(3)))
+                self.assertEqual(rows, 64)
+                self.assertIn(f"night=0003 {field} ", result)
+
+    def test_unlinked_target(self):
+        log = []
+        result = story.reduce_case(16, 3, "J-SIGN", emit=log.append)
+        self.assertEqual(result[2], 3)
+        self.assertIn("3.11 CHOICE XFR X030012", log)
+        self.assertEqual(log[0], f"MATCH twice, test-only {result[0]}")
+
+    def test_trial_fails_closed(self):
+        first = ("first", 118, 6, 9, 1.0, 2.0, 3.0)
+        failure = patch.object(story, "replay", return_value=("unexpected", 118))
+        with failure, self.assertRaises(RuntimeError):
+            trial.trial(1)
+        for altered in (("changed", *first[1:]), ("first", 118, 6, 101, 1.0, 2.0, 3.0)):
+            clean = patch.object(story, "replay", return_value=(None, 118))
+            changed = patch.object(story, "reduce_case", side_effect=[first, altered])
+            with clean, changed, self.assertRaises(RuntimeError):
+                trial.trial(1)
+
+    def test_trial_counts_unreduced(self):
+        def clean(seed, nights, *args):
+            return None, 18 * nights + 10
+
+        def unchanged(seed, nights, *args):
+            rows = 18 * nights + 10
+            return "first", rows, rows, 4, 1.0, 2.0, 3.0
+
+        output = io.StringIO()
+        control = patch.object(story, "replay", side_effect=clean)
+        run = patch.object(story, "reduce_case", side_effect=unchanged)
+        cli = patch.object(sys, "argv", ["tools/replay-trial.py"])
+        with control, run, cli, contextlib.redirect_stdout(output):
+            trial.main()
+        self.assertEqual(output.getvalue().count("cases=20 median_reduction=1.00x"), 2)
 
     def test_budget(self):
         first = "first"
