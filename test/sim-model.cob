@@ -64,6 +64,9 @@ COPY "sched-rec.cpy".
 
 *> Arguments, paths and switches
 01  ST-PROBE                  PIC X(12) VALUE SPACES.
+01  ST-HOLD-RAW               PIC X(72) VALUE SPACES.
+01  ST-ACCT                   PIC 9(8) VALUE 0.
+01  ST-REF                    PIC X(12) VALUE SPACES.
 01  ST-CAP                    PIC 9 VALUE 0.
 01  ST-DUP                    PIC 9 VALUE 0.
 01  WS-ARGC                   PIC 9(4) COMP-5 VALUE 0.
@@ -399,6 +402,11 @@ MAIN-PARA.
     IF WS-ARGC = 5
         ACCEPT WS-ARG FROM ARGUMENT-VALUE
         IF WS-ARG NOT = "TRACE" AND "CAP" AND "DUP" AND "BOTH"
+            AND "H-REF" AND "H-PAYER" AND "H-PAYEE" AND "H-CENTS"
+            AND "H-CREATED" AND "H-EXPIRY" AND "H-STATUS" AND "H-OWNER"
+            AND "R-AGENT" AND "R-ROW" AND "R-REF" AND "R-CODE"
+            AND "J-ACCT" AND "J-REF" AND "J-CODE" AND "J-CENTS"
+            AND "J-AGENT" AND "J-COUNTER" AND "J-SIGN" AND "J-SOURCE"
             DISPLAY "SIM-MODEL ERROR: unknown story probe" UPON SYSERR
             MOVE 2 TO RETURN-CODE
             STOP RUN
@@ -460,6 +468,10 @@ MAIN-PARA.
             MOVE 2 TO RETURN-CODE
             STOP RUN
         END-IF
+    END-IF
+
+    IF WS-DIFFS = 0 AND ST-PROBE(2:1) = "-"
+        PERFORM PROBE-ONE-FIELD
     END-IF
 
     IF WS-DIFFS > 0
@@ -2203,6 +2215,9 @@ COMPARE-HOLDS.
             ADD 1 TO WS-K
             MOVE FD-TEXT-REC TO HOLD-REC
             MOVE HOLD-REC(1:72) TO DF-ACT
+            IF ST-PROBE(1:2) = "H-" AND HOLD-ID = "STORY-H"
+                MOVE DF-ACT TO ST-HOLD-RAW
+            END-IF
             MOVE SPACES TO DF-EXP
             IF WS-K <= HL-N
                 STRING HL-ID(WS-K) HL-PAYER(WS-K) HL-PAYEE(WS-K) HL-MNY(WS-K)
@@ -2430,4 +2445,98 @@ PRINT-PASS.
     MOVE JN-N TO WS-NUM-DISP
     DISPLAY "SIM-MODEL PASS seed=" WS-SEED " night=" WS-NIGHT
             " legs=" FUNCTION TRIM(WS-NUM-DISP) FUNCTION TRIM(WS-LINE TRAILING)
+    .
+
+*> The ordinary comparisons have already proved the hold projection and
+*> both sorted lists equal. Change one expected field, keeping its original
+*> partner across the edit. A second sort could split one edit into two
+*> missing rows. No target means the choice was removed from this candidate.
+PROBE-ONE-FIELD.
+    MOVE SPACES TO DF-EXP DF-ACT
+    MOVE 20000001 TO ST-ACCT
+    EVALUATE ST-PROBE(1:2)
+        WHEN "H-"
+            IF ST-CAP = 1 PERFORM PROBE-HOLD END-IF
+        WHEN "R-"
+            IF ST-DUP = 1 PERFORM PROBE-REJECTION END-IF
+        WHEN "J-"
+            PERFORM PROBE-JOURNAL
+    END-EVALUATE
+    IF DF-EXP = SPACES AND DF-ACT = SPACES EXIT PARAGRAPH END-IF
+    IF DF-EXP = DF-ACT OR DF-EXP = SPACES OR DF-ACT = SPACES
+        DISPLAY "SIM-MODEL ERROR: ineffective field probe" UPON SYSERR
+        MOVE 2 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    MOVE SPACES TO DF-WHAT
+    STRING FUNCTION TRIM(ST-PROBE) " " ST-ACCT
+        DELIMITED BY SIZE INTO DF-WHAT
+    END-STRING
+    DISPLAY "TEST-ONLY field probe " FUNCTION TRIM(ST-PROBE)
+    PERFORM REPORT-DIFF
+    .
+
+PROBE-HOLD.
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > HL-N
+        IF HL-ID(WS-I) = "STORY-H" AND HL-ST(WS-I) = "C"
+            MOVE ST-HOLD-RAW TO DF-ACT
+            EVALUATE ST-PROBE
+                WHEN "H-REF"     MOVE "STORY-P" TO HL-ID(WS-I)
+                WHEN "H-PAYER"   MOVE HL-PAYEE(WS-I) TO HL-PAYER(WS-I)
+                WHEN "H-PAYEE"   MOVE HL-PAYER(WS-I) TO HL-PAYEE(WS-I)
+                WHEN "H-CENTS"   MOVE 0 TO HL-MNY(WS-I)
+                WHEN "H-CREATED" MOVE WS-BUS-DATE TO HL-CREATE(WS-I)
+                WHEN "H-EXPIRY"  MOVE HL-CREATE(WS-I) TO HL-EXPIRY(WS-I)
+                WHEN "H-STATUS"  MOVE "O" TO HL-ST(WS-I)
+                WHEN "H-OWNER"   MOVE "CODER" TO HL-AGENT(WS-I)
+            END-EVALUATE
+            MOVE HL(WS-I)(1:72) TO DF-EXP
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    .
+
+PROBE-REJECTION.
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > RN-N
+        IF RN-REF(WS-I) = "STORY-P" AND RN-CODE(WS-I) = "E035"
+            MOVE RA-KEY(WS-I) TO DF-ACT
+            EVALUATE ST-PROBE
+                WHEN "R-AGENT" MOVE "OPERATOR" TO RN-AGENT(WS-I)
+                WHEN "R-ROW"   MOVE 1 TO RN-REC(WS-I)
+                WHEN "R-REF"   MOVE "STORY-H" TO RN-REF(WS-I)
+                WHEN "R-CODE"  MOVE "E003" TO RN-CODE(WS-I)
+            END-EVALUATE
+            MOVE RN-KEY(WS-I) TO DF-EXP
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    .
+
+PROBE-JOURNAL.
+    MOVE "STORY-H" TO ST-REF
+    MOVE 20000002 TO ST-ACCT
+    IF ST-PROBE = "J-AGENT" OR "J-COUNTER" OR "J-SIGN" OR "J-SOURCE"
+        *> An unlinked transfer, slot 11. Its reference is stable even
+        *> when every other transfer disappears.
+        MOVE SPACES TO ST-REF
+        STRING "X" WS-NIGHT(3:2) "0012" DELIMITED BY SIZE INTO ST-REF
+        MOVE 20000004 TO ST-ACCT
+    END-IF
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > JN-N
+        IF JN-ACCT(WS-I) = ST-ACCT AND JN-REF(WS-I) = ST-REF
+            MOVE JA-KEY(WS-I) TO DF-ACT
+            EVALUATE ST-PROBE
+                WHEN "J-ACCT"    MOVE JN-CTR(WS-I) TO JN-ACCT(WS-I)
+                WHEN "J-REF"     MOVE "STORY-P" TO JN-REF(WS-I)
+                WHEN "J-CODE"    MOVE "REL" TO JN-CODE(WS-I)
+                WHEN "J-CENTS"   MOVE 0 TO JN-MNY(WS-I)
+                WHEN "J-AGENT"   MOVE "DESIGNER" TO JN-AGENT(WS-I)
+                WHEN "J-COUNTER" MOVE ST-ACCT TO JN-CTR(WS-I)
+                WHEN "J-SIGN"    MOVE "+" TO JN-SIGN(WS-I)
+                WHEN "J-SOURCE"  MOVE "ESCR" TO JN-SRC(WS-I)
+            END-EVALUATE
+            MOVE JN-KEY(WS-I) TO DF-EXP
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
     .
