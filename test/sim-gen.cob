@@ -61,6 +61,8 @@ COPY "hold-rec.cpy".
 COPY "pend-rec.cpy".
 COPY "jrn-rec.cpy".
 
+01  ST-MASK                   PIC X(20) VALUE SPACES.
+01  ST-SLOT                   PIC 99 VALUE 0.
 01  WS-ARGC                   PIC 9(4) COMP-5 VALUE 0.
 01  WS-ARG                    PIC X(200) VALUE SPACES.
 01  WS-SEED                   PIC 9(9) VALUE 0.
@@ -225,7 +227,7 @@ COPY "jrn-rec.cpy".
 PROCEDURE DIVISION.
 MAIN-PARA.
     ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
-    IF WS-ARGC NOT = 4
+    IF WS-ARGC NOT = 4 AND 5
         DISPLAY "USAGE: sim-gen <seed> <night> <YYYYMMDD> <inbox-dir>" UPON SYSERR
         MOVE 2 TO RETURN-CODE
         STOP RUN
@@ -251,22 +253,37 @@ MAIN-PARA.
     DIVIDE WS-LCG-PROD BY 2147483648 GIVING WS-LCG-Q REMAINDER WS-LCG
     PERFORM NEXT-RANDOM 5 TIMES
 
-    PERFORM LOAD-TARGETS
-    PERFORM PLAN-NIGHT
-    PERFORM BUILD-OPERATOR-FILE
-    PERFORM VARYING WS-AX FROM 1 BY 1 UNTIL WS-AX > 7
-        IF AG-ROLE(WS-AX) NOT = 9
-            PERFORM BUILD-AGENT-FILE
+    IF WS-ARGC = 5
+        ACCEPT WS-ARG FROM ARGUMENT-VALUE
+        MOVE WS-ARG TO ST-MASK
+        INSPECT ST-MASK REPLACING ALL "1" BY "0"
+        IF ST-MASK NOT = ALL "0" OR WS-ARG(21:) NOT = SPACES
+            DISPLAY "SIM-GEN ERROR: expected 20 choice bits" UPON SYSERR
+            MOVE 2 TO RETURN-CODE
+            STOP RUN
         END-IF
-    END-PERFORM
-    IF WS-NIGHT > 1
-        PERFORM BUILD-NEWBIE-FILE
-        PERFORM VARYING WS-ITEM FROM 1 BY 1 UNTIL WS-ITEM > 4
-            PERFORM BUILD-HOSTILE-FILE
-        END-PERFORM
+        MOVE WS-ARG TO ST-MASK
     END-IF
-    IF WS-NIGHT = 4
-        PERFORM BUILD-STRANGER-FILE
+    PERFORM LOAD-TARGETS
+    IF WS-ARGC = 5
+        PERFORM BUILD-STORY
+    ELSE
+        PERFORM PLAN-NIGHT
+        PERFORM BUILD-OPERATOR-FILE
+        PERFORM VARYING WS-AX FROM 1 BY 1 UNTIL WS-AX > 7
+            IF AG-ROLE(WS-AX) NOT = 9
+                PERFORM BUILD-AGENT-FILE
+            END-IF
+        END-PERFORM
+        IF WS-NIGHT > 1
+            PERFORM BUILD-NEWBIE-FILE
+            PERFORM VARYING WS-ITEM FROM 1 BY 1 UNTIL WS-ITEM > 4
+                PERFORM BUILD-HOSTILE-FILE
+            END-PERFORM
+        END-IF
+        IF WS-NIGHT = 4
+            PERFORM BUILD-STRANGER-FILE
+        END-IF
     END-IF
 
     IF WS-SIZE-ERR = 1
@@ -1808,4 +1825,52 @@ WRITE-FILE.
         WRITE FD-OUT-REC FROM WS-LATE-REC
     END-IF
     CLOSE OUT-FILE
+    .
+
+*> A bounded subgrammar for tools/reduce.py. Draw once per slot, even
+*> when omitted. Removing a sibling never renumbers a surviving detail.
+*> H and P are fixed within one history. C and R use their references.
+BUILD-STORY.
+    MOVE "RESEARCHER" TO WS-AGENT
+    MOVE 20000001 TO WS-OWN
+    PERFORM START-FILE
+    PERFORM VARYING ST-SLOT FROM 1 BY 1 UNTIL ST-SLOT > 20
+        IF ST-SLOT = 5
+            IF DT-N > 0 PERFORM WRITE-FILE END-IF
+            MOVE "REVIEWER" TO WS-AGENT
+            MOVE 20000003 TO WS-OWN
+            PERFORM START-FILE
+        END-IF
+        MOVE 9 TO WS-RANGE
+        PERFORM DRAW
+        IF ST-MASK(ST-SLOT:1) = "1"
+            MOVE "XFR" TO WS-TXN
+            IF ST-SLOT = 1 MOVE "HLD" TO WS-TXN END-IF
+            IF ST-SLOT = 3 MOVE "CAP" TO WS-TXN END-IF
+            MOVE ST-SLOT TO WS-REF-NO
+            PERFORM START-DTL
+            MOVE WS-OWN TO DTL-DR-ACCT
+            COMPUTE DTL-CR-ACCT = WS-OWN + 1
+            EVALUATE ST-SLOT
+                WHEN 1
+                    MOVE "STORY-H" TO DTL-TXN-REF
+                    COMPUTE DTL-EXPIRY-DATE = FUNCTION DATE-OF-INTEGER(WS-DAY-INT + 2)
+                WHEN 2 WHEN 4
+                    MOVE "STORY-P" TO DTL-TXN-REF
+                WHEN 3
+                    MOVE "STORY-H" TO DTL-TXN-REF
+                    MOVE 29000000 TO DTL-DR-ACCT
+                    MOVE WS-OWN TO DTL-CR-ACCT
+            END-EVALUATE
+            IF ST-SLOT NOT = 3
+                COMPUTE WS-MNY ROUNDED MODE IS TRUNCATION = WS-R + 1
+                    ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                END-COMPUTE
+                IF ST-SLOT = 2 OR 4 MOVE 7 TO WS-MNY END-IF
+                PERFORM PUT-MNY
+            END-IF
+            PERFORM ADD-DTL
+        END-IF
+    END-PERFORM
+    IF DT-N > 0 PERFORM WRITE-FILE END-IF
     .

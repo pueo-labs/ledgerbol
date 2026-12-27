@@ -50,6 +50,10 @@ More screens, including the amber trial balance and the guardrails matrix: [docs
 
 Every product, library, auditor, generator, and test program in `src/`, `test/`, and `tools/audit/` is pure ISO COBOL compiled with **GnuCOBOL 3.2** (`-free -Wall`, zero warnings, zero C `CALL`s, zero SQL, zero ISAM) and is verified by a 7-rule pure-COBOL static auditor before every build. See [AGENTS.md](AGENTS.md) and [docs/research.md](docs/research.md) for runtime and phosphor SGR verification details.
 
+A [synthetic replay trial](docs/recovery.md#reducing-a-synthetic-history)
+compares removing whole nights with keeping linked transfers, holds and
+their follow-up actions. It only uses fresh temporary banks.
+
 ## Quick start
 
 ```sh
