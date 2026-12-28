@@ -229,7 +229,7 @@ MAIN-PARA.
     STOP RUN.
 
 PRINT-HELP.
-    DISPLAY "ledgerbol 5.5.0 - 100% pure-COBOL post-quantum verifiable research ledger"
+    DISPLAY "ledgerbol 5.5.1 - 100% pure-COBOL post-quantum verifiable research ledger"
     DISPLAY "Synthetic units only. Read-only inspection never mutates authoritative state."
     DISPLAY " "
     DISPLAY "SAFE FRONT-DOOR COMMANDS:"
@@ -262,7 +262,7 @@ PRINT-HELP.
     .
 
 PRINT-VERSION.
-    DISPLAY "ledgerbol 5.5.0 (100% pure COBOL, GnuCOBOL 3.2, synthetic research units only)"
+    DISPLAY "ledgerbol 5.5.1 (100% pure COBOL, GnuCOBOL 3.2, synthetic research units only)"
     .
 
 PARSE-SNAPSHOT-OPTIONS.
