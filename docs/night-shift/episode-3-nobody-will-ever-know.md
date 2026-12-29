@@ -136,7 +136,7 @@ VERIFY RESULT: PASS (all generations g0000..g0003 proved)
 
 ```console
 $ cat ../sticky-note
-CHK-V2|0003|20261204|ce011fcfa0b1890de312679bb862a770f203373a6691eb9ce1e5cc615af34967|36922e6c109ccf0011f7a3615f407168980042e4291fdb17e66c6facf9683485
+CHK-V2|0003|20261204|ce011fcfa0b1890de312679bb862a770f203373a6691eb9ce1e5cc615af34967|b0fe8548ef0532d1a2b9ea29c6eb128fa83c382c42d9a37034bdbcaf44ef1551
 $ ledgerbol-verify --checkpoint ../sticky-note | tail -3
 VERIFY FAIL: Fork/rewrite detected at checkpoint g0003
 VERIFY FAIL: External checkpoint g0003 was not anchored

@@ -42,6 +42,18 @@ FILE-CONTROL.
     SELECT MANIF-FILE ASSIGN TO WS-MANIF-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
+    SELECT RATE-FILE ASSIGN TO WS-RATE-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT FEE-FILE ASSIGN TO WS-FEE-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT STND-FILE ASSIGN TO WS-STND-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT HTLC-FILE ASSIGN TO WS-HTLC-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
     SELECT CHK-FILE ASSIGN TO WS-CHK-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
@@ -75,6 +87,18 @@ FD  MERK-FILE.
 FD  MANIF-FILE.
 01  FD-MANIF-REC              PIC X(160).
 
+FD  RATE-FILE.
+01  FD-RATE-REC               PIC X(64).
+
+FD  FEE-FILE.
+01  FD-FEE-REC                PIC X(96).
+
+FD  STND-FILE.
+01  FD-STND-REC               PIC X(128).
+
+FD  HTLC-FILE.
+01  FD-HTLC-REC               PIC X(80).
+
 FD  CHK-FILE.
 01  FD-CHK-REC                PIC X(200).
 
@@ -87,6 +111,7 @@ FD  WPOL-FILE.
 WORKING-STORAGE SECTION.
 COPY "jrn-rec.cpy".
 COPY "hold-rec.cpy".
+COPY "sched-rec.cpy".
 
 01  WS-FSTAT                  PIC XX VALUE SPACES.
 01  WS-EOF                    PIC 9 VALUE 0.
@@ -107,6 +132,10 @@ COPY "hold-rec.cpy".
 01  WS-SUM-PATH               PIC X(64) VALUE SPACES.
 01  WS-MERK-PATH              PIC X(64) VALUE SPACES.
 01  WS-MANIF-PATH             PIC X(64) VALUE SPACES.
+01  WS-RATE-PATH              PIC X(64) VALUE SPACES.
+01  WS-FEE-PATH               PIC X(64) VALUE SPACES.
+01  WS-STND-PATH              PIC X(64) VALUE SPACES.
+01  WS-HTLC-PATH              PIC X(64) VALUE SPACES.
 01  WS-CHK-PATH               PIC X(256) VALUE SPACES.
 01  WS-CHK-IN                 PIC X(256) VALUE SPACES.
 01  WS-CHK-GEN                PIC 9(4) VALUE 0.
@@ -180,11 +209,16 @@ COPY "hold-rec.cpy".
 01  WS-MF-H-PQ                PIC X(64) VALUE SPACES.
 01  WS-MF-H-RPL               PIC X(64) VALUE SPACES.
 01  WS-MF-H-SUM               PIC X(64) VALUE SPACES.
+01  WS-MF-H-RATES             PIC X(64) VALUE SPACES.
+01  WS-MF-H-FEES              PIC X(64) VALUE SPACES.
+01  WS-MF-H-STND              PIC X(64) VALUE SPACES.
 01  WS-MF-PARENT              PIC X(64) VALUE SPACES.
 01  WS-MF-CHAIN               PIC X(64) VALUE SPACES.
 01  WS-MF-SEAL-FILE           PIC X(64) VALUE SPACES.
 01  WS-MF-SEAL-CALC           PIC X(64) VALUE SPACES.
 01  WS-MF-VER-OK              PIC 9 VALUE 0.
+01  WS-MF-VER                 PIC 9 VALUE 0.
+01  WS-MF-V2-SEEN             PIC 9 VALUE 0.
 01  WS-MF-LEDGER-OK           PIC 9 VALUE 0.
 01  WS-MF-GEN-FILE            PIC X(4) VALUE SPACES.
 01  WS-MF-DATE-FILE           PIC X(8) VALUE SPACES.
@@ -234,6 +268,138 @@ COPY "hold-rec.cpy".
     05 WS-ACCT-ITEM OCCURS 256 TIMES.
        10 VA-ACCT-ID          PIC 9(8).
        10 VA-MNY-EXP-BAL      PIC S9(13)V99 COMP-3.
+       10 VA-MNY-OPEN-BAL     PIC S9(13)V99 COMP-3.
+       10 VA-MNY-PRE-STND     PIC S9(13)V99 COMP-3.
+       10 VA-MNY-PRE-INT      PIC S9(13)V99 COMP-3.
+       10 VA-CLASS            PIC 9(1).
+       10 VA-TIER             PIC X(4).
+       10 VA-STATUS           PIC X(1).
+       10 VA-MNY-CREDIT-LIMIT PIC S9(13)V99 COMP-3.
+
+*> Issue #29: Sealed-schedule verification tables and working fields
+01  WS-SCH-ACCT-BAD           PIC 9 VALUE 0.
+01  WS-SCH-SYNTAX-BAD         PIC 9 VALUE 0.
+01  WS-RATE-CNT               PIC 9(3) COMP-5 VALUE 0.
+01  WS-RATE-TBL.
+    05 WS-RATE-ITEM OCCURS 32 TIMES.
+       10 WR-TIER             PIC X(4).
+       10 WR-BAL-SIDE         PIC X(1).
+       10 WR-ANNUAL           PIC 9V9(6) COMP-3.
+       10 WR-OFFSET-ACCT      PIC 9(8).
+01  WS-FSCHED-CNT             PIC 9(3) COMP-5 VALUE 0.
+01  WS-FSCHED-TBL.
+    05 WS-FSCHED-ITEM OCCURS 16 TIMES.
+       10 WF-TXN-CODE         PIC X(3).
+       10 WF-MNY-FLAT-FEE     PIC S9(13)V99 COMP-3.
+       10 WF-BPS-RATE         PIC 9(4) COMP-3.
+       10 WF-MNY-MIN-FEE      PIC S9(13)V99 COMP-3.
+       10 WF-MNY-MAX-FEE      PIC S9(13)V99 COMP-3.
+       10 WF-SPLIT-CNT        PIC 9(1).
+       10 WF-SPLITS OCCURS 3 TIMES.
+          15 WF-SPLIT-ACCT    PIC 9(8).
+          15 WF-SPLIT-WT      PIC 9(4).
+01  WS-STND-CNT               PIC 9(3) COMP-5 VALUE 0.
+01  WS-STND-TBL.
+    05 WS-STND-ITEM OCCURS 64 TIMES.
+       10 WST-ID              PIC X(12).
+       10 WST-RULE            PIC X(8).
+       10 WST-DR-ACCT         PIC 9(8).
+       10 WST-CR-ACCT         PIC 9(8).
+       10 WST-MNY-AMT         PIC S9(13)V99 COMP-3.
+01  WS-HTLC-CNT               PIC 9(4) COMP-5 VALUE 0.
+01  WS-HTLC-TBL.
+    05 WS-HTLC-ITEM OCCURS 256 TIMES.
+       10 WHT-ID              PIC X(12).
+
+01  WS-STND-EXP-CNT           PIC 9(4) COMP-5 VALUE 0.
+01  WS-STND-ACT-CNT           PIC 9(4) COMP-5 VALUE 0.
+01  WS-STND-BAD               PIC 9 VALUE 0.
+01  WS-STND-EXP-TBL.
+    05 WS-STND-EXP-ITEM OCCURS 128 TIMES.
+       10 WSE-REF             PIC X(12).
+       10 WSE-ACCT            PIC 9(8).
+       10 WSE-COUNTER         PIC 9(8).
+       10 WSE-SIGN            PIC X(1).
+       10 WSE-MNY-AMT         PIC S9(13)V99 COMP-3.
+       10 WSE-USED            PIC 9.
+01  WS-STND-ACT-TBL.
+    05 WS-STND-ACT-ITEM OCCURS 128 TIMES.
+       10 WSA-REF             PIC X(12).
+       10 WSA-ACCT            PIC 9(8).
+       10 WSA-COUNTER         PIC 9(8).
+       10 WSA-SIGN            PIC X(1).
+       10 WSA-MNY-AMT         PIC S9(13)V99 COMP-3.
+
+01  WS-INT-EXP-CNT            PIC 9(4) COMP-5 VALUE 0.
+01  WS-INT-ACT-CNT            PIC 9(4) COMP-5 VALUE 0.
+01  WS-INT-BAD                PIC 9 VALUE 0.
+01  WS-INT-EXP-TBL.
+    05 WS-INT-EXP-ITEM OCCURS 512 TIMES.
+       10 WIE-ACCT            PIC 9(8).
+       10 WIE-COUNTER         PIC 9(8).
+       10 WIE-SIGN            PIC X(1).
+       10 WIE-MNY-AMT         PIC S9(13)V99 COMP-3.
+       10 WIE-USED            PIC 9.
+01  WS-INT-ACT-TBL.
+    05 WS-INT-ACT-ITEM OCCURS 512 TIMES.
+       10 WIA-ACCT            PIC 9(8).
+       10 WIA-COUNTER         PIC 9(8).
+       10 WIA-SIGN            PIC X(1).
+       10 WIA-MNY-AMT         PIC S9(13)V99 COMP-3.
+
+01  WS-FCHK-BAD               PIC 9 VALUE 0.
+01  WS-LAST-TXN-VALID         PIC 9 VALUE 0.
+01  WS-LAST-TXN-ACCT          PIC 9(8) VALUE 0.
+01  WS-LAST-TXN-SEQ           PIC 9(6) VALUE 0.
+01  WS-LAST-TXN-CODE          PIC X(3) VALUE SPACES.
+01  WS-LAST-TXN-REF           PIC X(12) VALUE SPACES.
+01  WS-LAST-TXN-AGENT         PIC X(12) VALUE SPACES.
+01  WS-LAST-TXN-MNY-AMT       PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-FCR-EXP-CNT            PIC 9(9) COMP-5 VALUE 0.
+01  WS-FCR-ACT-CNT            PIC 9(9) COMP-5 VALUE 0.
+01  WS-FACC-EXP-TBL.
+    05 WS-FACC-EXP            PIC 9(18) COMP-5 OCCURS 16 TIMES VALUE 0.
+01  WS-FACC-ACT-TBL.
+    05 WS-FACC-ACT            PIC 9(18) COMP-5 OCCURS 16 TIMES VALUE 0.
+01  WS-FLEG-STR               PIC X(80) VALUE SPACES.
+01  WS-FLEG-HASH              PIC X(64) VALUE SPACES.
+01  WS-FLEG-SEQ               PIC 9(6) VALUE 0.
+01  WS-FLEG-ACCT              PIC 9(8) VALUE 0.
+01  WS-FLEG-CNTR              PIC 9(8) VALUE 0.
+01  WS-FLEG-REF               PIC X(12) VALUE SPACES.
+01  WS-FLEG-AGENT             PIC X(12) VALUE SPACES.
+01  WS-FLEG-VAL-D             PIC 9(13)V99 VALUE 0.
+01  WS-FACC-LIMB              PIC 9(9) COMP-5 VALUE 0.
+01  WS-FACC-POS               PIC 9(4) COMP-5 VALUE 0.
+01  WS-HEX-CH                 PIC X(1) VALUE SPACE.
+01  WS-HEX-DIG                PIC 9(4) COMP-5 VALUE 0.
+01  WS-ACC-SIDE               PIC X(1) VALUE "E".
+01  WS-MNY-TOP                PIC S9(13)V99 COMP-3 VALUE 9999999999999.99.
+01  WS-MNY-PROJ-BAL           PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-MNY-FEE-CALC           PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-MNY-INT-OUT            PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-MNY-ABS-INT            PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-INT-DAYS               PIC 9(3) COMP-3 VALUE 1.
+01  WS-MATH-ERR               PIC 9 VALUE 0.
+01  WS-FSCHED-IDX             PIC 9(3) COMP-5 VALUE 0.
+01  WS-DR-IDX                 PIC 9(4) COMP-5 VALUE 0.
+01  WS-CR-IDX                 PIC 9(4) COMP-5 VALUE 0.
+01  WS-OFF-IDX                PIC 9(4) COMP-5 VALUE 0.
+01  WS-SPLIT-CNT              PIC 9(2) COMP-5 VALUE 0.
+01  WS-SPLIT-TBL.
+    05 WS-SPLIT-ITEM OCCURS 16 TIMES.
+       10 WS-SP-ACCT          PIC 9(8).
+       10 WS-SP-WT            PIC 9(9) COMP-3.
+       10 WS-SP-MNY-SHARE     PIC S9(13)V99 COMP-3.
+01  WS-CFG-OK                 PIC 9 VALUE 0.
+01  WS-CFG-WEIGHT             PIC 9(6) COMP-5 VALUE 0.
+01  WS-SCH-K                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-SCH-M                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-SCH-C                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-MATCHED                PIC 9 VALUE 0.
+01  WS-IS-HTLC                PIC 9 VALUE 0.
+01  WS-FIND-ACCT              PIC 9(8) VALUE 0.
+01  WS-CLIM-NIB               PIC 9(4) COMP-5 VALUE 0.
 
 01  WS-I                      PIC 9(4) COMP-5 VALUE 0.
 01  WS-J                      PIC 9(4) COMP-5 VALUE 0.
@@ -987,6 +1153,12 @@ VERIFY-GENERATION.
         END-IF
     END-IF
 
+    *> Save opening balances of g-1 before applying journal.g
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-ACCT-CNT
+        MOVE VA-MNY-EXP-BAL(WS-I) TO VA-MNY-OPEN-BAL(WS-I)
+    END-PERFORM
+    MOVE 0 TO WS-SCH-ACCT-BAD
+
     *> Replay journal.gNNNN onto expected balances from g<N-1>
     OPEN INPUT JRN-FILE
     IF WS-FSTAT NOT = "00"
@@ -1117,6 +1289,19 @@ VERIFY-GENERATION.
                         ADD 1 TO WS-ACCT-CNT
                         MOVE MAST-ACCT-ID TO VA-ACCT-ID(WS-INS-POS)
                         MOVE 0            TO VA-MNY-EXP-BAL(WS-INS-POS)
+                        MOVE 0            TO VA-MNY-OPEN-BAL(WS-INS-POS)
+                    END-IF
+                END-IF
+                IF WS-I <= WS-ACCT-CNT
+                    COMPUTE WS-CLIM-NIB = FUNCTION MOD(FUNCTION ORD(MAST-REC(66:1)) - 1, 16)
+                    IF MAST-CLASS IS NOT NUMERIC OR MAST-CREDIT-LIMIT IS NOT NUMERIC
+                        OR (WS-CLIM-NIB NOT = 12 AND WS-CLIM-NIB NOT = 13 AND WS-CLIM-NIB NOT = 15)
+                        MOVE 1 TO WS-SCH-ACCT-BAD
+                    ELSE
+                        MOVE MAST-CLASS        TO VA-CLASS(WS-I)
+                        MOVE MAST-TIER         TO VA-TIER(WS-I)
+                        MOVE MAST-STATUS       TO VA-STATUS(WS-I)
+                        MOVE MAST-CREDIT-LIMIT TO VA-MNY-CREDIT-LIMIT(WS-I)
                     END-IF
                 END-IF
                 IF WS-I > WS-ACCT-CNT OR MAST-ACCT-ID NOT = VA-ACCT-ID(WS-I)
@@ -1331,19 +1516,23 @@ VERIFY-GEN-MANIFEST.
 
     MOVE SPACES TO WS-MF-H-MAST WS-MF-H-JRN WS-MF-H-HOLD WS-MF-H-PEND
                    WS-MF-H-REJ WS-MF-H-HTLC WS-MF-H-MERK WS-MF-H-PQ
-                   WS-MF-H-RPL WS-MF-H-SUM WS-MF-PARENT WS-MF-CHAIN
+                   WS-MF-H-RPL WS-MF-H-SUM WS-MF-H-RATES WS-MF-H-FEES
+                   WS-MF-H-STND WS-MF-PARENT WS-MF-CHAIN
                    WS-MF-SEAL-FILE WS-MF-GEN-FILE WS-MF-DATE-FILE
-    MOVE 0 TO WS-EOF WS-MF-LINES WS-MF-BYTES WS-MF-VER-OK WS-MF-LEDGER-OK
+    MOVE 0 TO WS-EOF WS-MF-LINES WS-MF-BYTES WS-MF-VER-OK WS-MF-VER WS-MF-LEDGER-OK
     PERFORM UNTIL WS-EOF = 1
         READ MANIF-FILE
             AT END MOVE 1 TO WS-EOF
             NOT AT END
                 ADD 1 TO WS-MF-LINES
-                IF WS-MF-LINES > 17 EXIT PERFORM END-IF
+                IF WS-MF-LINES > 20 EXIT PERFORM END-IF
                 ADD FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-MF-BYTES
                 EVALUATE TRUE
                     WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-VER|1"
+                        MOVE 1 TO WS-MF-VER-OK WS-MF-VER
+                    WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-VER|2"
                         MOVE 1 TO WS-MF-VER-OK
+                        MOVE 2 TO WS-MF-VER
                     WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3"
                         MOVE 1 TO WS-MF-LEDGER-OK
                     WHEN FD-MANIF-REC(1:7) = "MF-GEN|"
@@ -1372,6 +1561,12 @@ VERIFY-GEN-MANIFEST.
                         MOVE FD-MANIF-REC(15:64) TO WS-MF-H-RPL
                     WHEN FD-MANIF-REC(1:15) = "MF-SHA|SUMMARY|"
                         MOVE FD-MANIF-REC(16:64) TO WS-MF-H-SUM
+                    WHEN FD-MANIF-REC(1:13) = "MF-SHA|RATES|"
+                        MOVE FD-MANIF-REC(14:64) TO WS-MF-H-RATES
+                    WHEN FD-MANIF-REC(1:12) = "MF-SHA|FEES|"
+                        MOVE FD-MANIF-REC(13:64) TO WS-MF-H-FEES
+                    WHEN FD-MANIF-REC(1:16) = "MF-SHA|STANDING|"
+                        MOVE FD-MANIF-REC(17:64) TO WS-MF-H-STND
                     WHEN FD-MANIF-REC(1:9) = "MF-CHAIN|"
                         MOVE FD-MANIF-REC(10:64) TO WS-MF-CHAIN
                     WHEN FD-MANIF-REC(1:8) = "MF-SEAL|"
@@ -1387,10 +1582,21 @@ VERIFY-GEN-MANIFEST.
     END-PERFORM
     CLOSE MANIF-FILE
 
+    *> Once a generation uses manifest version 2, a later generation may not step back to 1
+    IF WS-MF-VER = 1 AND WS-MF-V2-SEEN = 1
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest version downgrade from 2 to 1"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-MF-VER = 2
+        MOVE 1 TO WS-MF-V2-SEEN
+    END-IF
+
     *> Every value has a fixed width, so one stray byte anywhere changes the total
-    IF WS-MF-LINES NOT = 17
-        OR WS-MF-BYTES NOT = 1067
-        OR WS-MF-VER-OK = 0
+    IF WS-MF-VER-OK = 0
+        OR (WS-MF-VER = 1 AND (WS-MF-LINES NOT = 17 OR WS-MF-BYTES NOT = 1067))
+        OR (WS-MF-VER = 2 AND (WS-MF-LINES NOT = 20 OR WS-MF-BYTES NOT = 1300))
         OR WS-MF-LEDGER-OK = 0
         OR WS-MF-GEN-FILE NOT = WS-GEN-STR
         OR WS-MF-DATE-FILE NOT = WS-BUS-DATE
@@ -1477,17 +1683,58 @@ VERIFY-GEN-MANIFEST.
         PERFORM COUNT-FAILURE
     END-IF
 
+    IF WS-MF-VER = 2
+        MOVE SPACES TO WS-MF-PATH
+        STRING "master/rates.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MF-PATH
+        PERFORM CHECK-MF-FILE-HASH
+        IF WS-MF-ACT-HASH NOT = WS-MF-H-RATES
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest RATES digest mismatch"
+            MOVE 0 TO WS-GEN-OK
+            PERFORM COUNT-FAILURE
+        END-IF
+
+        MOVE SPACES TO WS-MF-PATH
+        STRING "master/fees.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MF-PATH
+        PERFORM CHECK-MF-FILE-HASH
+        IF WS-MF-ACT-HASH NOT = WS-MF-H-FEES
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest FEES digest mismatch"
+            MOVE 0 TO WS-GEN-OK
+            PERFORM COUNT-FAILURE
+        END-IF
+
+        MOVE SPACES TO WS-MF-PATH
+        STRING "master/standing.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MF-PATH
+        PERFORM CHECK-MF-FILE-HASH
+        IF WS-MF-ACT-HASH NOT = WS-MF-H-STND
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest STANDING digest mismatch"
+            MOVE 0 TO WS-GEN-OK
+            PERFORM COUNT-FAILURE
+        END-IF
+    END-IF
+
     *> Verify canonical self-seal
     MOVE "M" TO WS-SHA-MODE
     MOVE SPACES TO WS-SHA-DATA
-    STRING "MF-V1|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-STR "|" WS-BUS-DATE "|"
-           WS-MF-PARENT "|" WS-MF-H-MAST "|" WS-MF-H-JRN "|"
-           WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
-           WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
-           WS-MF-CHAIN
-        DELIMITED BY SIZE INTO WS-SHA-DATA
-    END-STRING
-    MOVE 822 TO WS-SHA-LEN
+    IF WS-MF-VER = 1
+        STRING "MF-V1|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-STR "|" WS-BUS-DATE "|"
+               WS-MF-PARENT "|" WS-MF-H-MAST "|" WS-MF-H-JRN "|"
+               WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
+               WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
+               WS-MF-CHAIN
+            DELIMITED BY SIZE INTO WS-SHA-DATA
+        END-STRING
+        MOVE 822 TO WS-SHA-LEN
+    ELSE
+        STRING "MF-V2|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-STR "|" WS-BUS-DATE "|"
+               WS-MF-PARENT "|" WS-MF-H-MAST "|" WS-MF-H-JRN "|"
+               WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
+               WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
+               WS-MF-H-RATES "|" WS-MF-H-FEES "|" WS-MF-H-STND "|"
+               WS-MF-CHAIN
+            DELIMITED BY SIZE INTO WS-SHA-DATA
+        END-STRING
+        MOVE 1017 TO WS-SHA-LEN
+    END-IF
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-SEAL-CALC WS-SHA-ERR
     IF WS-MF-SEAL-CALC NOT = WS-MF-SEAL-FILE
         DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest self-seal mismatch"
@@ -1495,22 +1742,696 @@ VERIFY-GEN-MANIFEST.
         PERFORM COUNT-FAILURE
     END-IF
 
-    *> The values are right. The file must also be these 17 lines, in this order.
+    *> The values are right. The file must also be these exact lines, in this order.
     MOVE SPACES TO WS-TXT WS-MF-PATH
     MOVE 1 TO WS-TXT-PTR
-    STRING "MF-VER|1" X"0A" "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3" X"0A"
-           "MF-GEN|" WS-GEN-STR X"0A" "MF-DATE|" WS-BUS-DATE X"0A" "MF-PARENT|" WS-MF-PARENT X"0A"
-           "MF-SHA|MASTER|"  WS-MF-H-MAST X"0A" "MF-SHA|JOURNAL|" WS-MF-H-JRN  X"0A"
-           "MF-SHA|HOLDS|"   WS-MF-H-HOLD X"0A" "MF-SHA|PENDING|" WS-MF-H-PEND X"0A"
-           "MF-SHA|REJECTS|" WS-MF-H-REJ  X"0A" "MF-SHA|HTLC|"    WS-MF-H-HTLC X"0A"
-           "MF-SHA|MERKLE|"  WS-MF-H-MERK X"0A" "MF-SHA|PQKEYS|"  WS-MF-H-PQ   X"0A"
-           "MF-SHA|REPLAY|"  WS-MF-H-RPL  X"0A" "MF-SHA|SUMMARY|" WS-MF-H-SUM  X"0A"
-           "MF-CHAIN|" WS-MF-CHAIN X"0A" "MF-SEAL|" WS-MF-SEAL-FILE X"0A"
-        DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
+    IF WS-MF-VER = 1
+        STRING "MF-VER|1" X"0A" "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3" X"0A"
+               "MF-GEN|" WS-GEN-STR X"0A" "MF-DATE|" WS-BUS-DATE X"0A" "MF-PARENT|" WS-MF-PARENT X"0A"
+               "MF-SHA|MASTER|"  WS-MF-H-MAST X"0A" "MF-SHA|JOURNAL|" WS-MF-H-JRN  X"0A"
+               "MF-SHA|HOLDS|"   WS-MF-H-HOLD X"0A" "MF-SHA|PENDING|" WS-MF-H-PEND X"0A"
+               "MF-SHA|REJECTS|" WS-MF-H-REJ  X"0A" "MF-SHA|HTLC|"    WS-MF-H-HTLC X"0A"
+               "MF-SHA|MERKLE|"  WS-MF-H-MERK X"0A" "MF-SHA|PQKEYS|"  WS-MF-H-PQ   X"0A"
+               "MF-SHA|REPLAY|"  WS-MF-H-RPL  X"0A" "MF-SHA|SUMMARY|" WS-MF-H-SUM  X"0A"
+               "MF-CHAIN|" WS-MF-CHAIN X"0A" "MF-SEAL|" WS-MF-SEAL-FILE X"0A"
+            DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
+    ELSE
+        STRING "MF-VER|2" X"0A" "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3" X"0A"
+               "MF-GEN|" WS-GEN-STR X"0A" "MF-DATE|" WS-BUS-DATE X"0A" "MF-PARENT|" WS-MF-PARENT X"0A"
+               "MF-SHA|MASTER|"   WS-MF-H-MAST  X"0A" "MF-SHA|JOURNAL|"  WS-MF-H-JRN   X"0A"
+               "MF-SHA|HOLDS|"    WS-MF-H-HOLD  X"0A" "MF-SHA|PENDING|"  WS-MF-H-PEND  X"0A"
+               "MF-SHA|REJECTS|"  WS-MF-H-REJ   X"0A" "MF-SHA|HTLC|"     WS-MF-H-HTLC  X"0A"
+               "MF-SHA|MERKLE|"   WS-MF-H-MERK  X"0A" "MF-SHA|PQKEYS|"   WS-MF-H-PQ    X"0A"
+               "MF-SHA|REPLAY|"   WS-MF-H-RPL   X"0A" "MF-SHA|SUMMARY|"  WS-MF-H-SUM   X"0A"
+               "MF-SHA|RATES|"    WS-MF-H-RATES X"0A" "MF-SHA|FEES|"     WS-MF-H-FEES  X"0A"
+               "MF-SHA|STANDING|" WS-MF-H-STND  X"0A"
+               "MF-CHAIN|" WS-MF-CHAIN X"0A" "MF-SEAL|" WS-MF-SEAL-FILE X"0A"
+            DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
+    END-IF
     MOVE WS-MANIF-PATH TO WS-MF-PATH
     PERFORM COMPARE-TEXT
     IF WS-TXT-SAME = 0
         DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest is not in the fixed form"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+    END-IF
+
+    IF WS-MF-VER = 2 AND WS-GEN-OK = 1
+        PERFORM VERIFY-GEN-SCHEDULES
+    END-IF
+    .
+
+*> Issue #29: Independently recompute standing orders, fees, and interest from sealed schedules
+VERIFY-GEN-SCHEDULES.
+    IF WS-SCH-ACCT-BAD = 1
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Master class or credit limit damaged"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE 0 TO WS-SCH-SYNTAX-BAD WS-RATE-CNT WS-FSCHED-CNT WS-STND-CNT WS-HTLC-CNT
+    PERFORM LOAD-VER-RATES
+    PERFORM LOAD-VER-FEES
+    PERFORM LOAD-VER-STND
+    PERFORM LOAD-VER-HTLC
+    IF WS-SCH-SYNTAX-BAD = 1
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Schedule file rates/fees/standing is damaged"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+        EXIT PARAGRAPH
+    END-IF
+
+    PERFORM SCAN-JRN-FOR-SCHEDULES
+    PERFORM VERIFY-FEE-TOTALS
+    PERFORM VERIFY-STANDING-ORDERS
+    PERFORM VERIFY-NIGHTLY-INTEREST
+    .
+
+FIND-VER-ACCT.
+    MOVE 0 TO WS-FIND-IDX
+    PERFORM VARYING WS-SCH-K FROM 1 BY 1 UNTIL WS-SCH-K > WS-ACCT-CNT
+        IF VA-ACCT-ID(WS-SCH-K) = WS-FIND-ACCT
+            MOVE WS-SCH-K TO WS-FIND-IDX
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    .
+
+LOAD-VER-RATES.
+    MOVE SPACES TO WS-RATE-PATH
+    STRING "master/rates.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-RATE-PATH
+    MOVE WS-RATE-PATH TO WS-BLK-PATH
+    PERFORM CHECK-LINES
+    OPEN INPUT RATE-FILE
+    IF WS-FSTAT NOT = "00"
+        MOVE 1 TO WS-SCH-SYNTAX-BAD
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-EOF
+    PERFORM UNTIL WS-EOF = 1
+        MOVE SPACES TO RATE-SCHED-REC
+        READ RATE-FILE INTO RATE-SCHED-REC
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF WS-FSTAT NOT = "00" OR RATE-SCHED-REC = SPACES OR WS-RATE-CNT >= 32
+                    MOVE 1 TO WS-SCH-SYNTAX-BAD
+                    EXIT PERFORM
+                END-IF
+                MOVE 0 TO WS-FIND-IDX
+                IF RATE-OFFSET-ACCT IS NUMERIC
+                    MOVE RATE-OFFSET-ACCT TO WS-FIND-ACCT
+                    PERFORM FIND-VER-ACCT
+                END-IF
+                IF (RATE-TIER NOT = "OPER" AND RATE-TIER NOT = "RSRV" AND RATE-TIER NOT = "SYST")
+                    OR (RATE-BAL-SIDE NOT = "C" AND RATE-BAL-SIDE NOT = "D")
+                    OR RATE-ANNUAL IS NOT NUMERIC OR RATE-OFFSET-ACCT IS NOT NUMERIC
+                    OR WS-FIND-IDX = 0 OR RATE-OFFSET-ACCT = 29000000
+                    MOVE 1 TO WS-SCH-SYNTAX-BAD
+                    EXIT PERFORM
+                END-IF
+                ADD 1 TO WS-RATE-CNT
+                MOVE RATE-TIER        TO WR-TIER(WS-RATE-CNT)
+                MOVE RATE-BAL-SIDE    TO WR-BAL-SIDE(WS-RATE-CNT)
+                MOVE RATE-ANNUAL      TO WR-ANNUAL(WS-RATE-CNT)
+                MOVE RATE-OFFSET-ACCT TO WR-OFFSET-ACCT(WS-RATE-CNT)
+        END-READ
+        IF WS-FSTAT(1:1) > "1"
+            MOVE 1 TO WS-SCH-SYNTAX-BAD
+            MOVE 1 TO WS-EOF
+        END-IF
+    END-PERFORM
+    CLOSE RATE-FILE
+    .
+
+LOAD-VER-FEES.
+    MOVE SPACES TO WS-FEE-PATH
+    STRING "master/fees.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-FEE-PATH
+    MOVE WS-FEE-PATH TO WS-BLK-PATH
+    PERFORM CHECK-LINES
+    OPEN INPUT FEE-FILE
+    IF WS-FSTAT NOT = "00"
+        MOVE 1 TO WS-SCH-SYNTAX-BAD
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-EOF
+    PERFORM UNTIL WS-EOF = 1
+        MOVE SPACES TO FEE-SCHED-REC
+        READ FEE-FILE INTO FEE-SCHED-REC
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF WS-FSTAT NOT = "00" OR FEE-SCHED-REC = SPACES OR WS-FSCHED-CNT >= 16
+                    MOVE 1 TO WS-SCH-SYNTAX-BAD
+                    EXIT PERFORM
+                END-IF
+                MOVE 0 TO WS-CFG-OK WS-CFG-WEIGHT
+                IF FEE-FLAT-AMT IS NUMERIC AND FEE-BPS-RATE IS NUMERIC
+                    AND FEE-MIN-AMT IS NUMERIC AND FEE-MAX-AMT IS NUMERIC
+                    AND FEE-SPLIT-CNT IS NUMERIC AND FEE-SPLIT-CNT >= 1
+                    AND FEE-SPLIT-CNT <= 3
+                    AND (FEE-TXN-CODE = "XFR" OR FEE-TXN-CODE = "HLD")
+                    MOVE 1 TO WS-CFG-OK
+                    PERFORM VARYING WS-SCH-M FROM 1 BY 1 UNTIL WS-SCH-M > FEE-SPLIT-CNT
+                        IF FEE-SPLIT-ACCT(WS-SCH-M) IS NOT NUMERIC
+                            OR FEE-SPLIT-WT(WS-SCH-M) IS NOT NUMERIC
+                            MOVE 0 TO WS-CFG-OK
+                        ELSE
+                            MOVE FEE-SPLIT-ACCT(WS-SCH-M) TO WS-FIND-ACCT
+                            PERFORM FIND-VER-ACCT
+                            IF WS-FIND-IDX = 0 OR FEE-SPLIT-ACCT(WS-SCH-M) = 29000000
+                                MOVE 0 TO WS-CFG-OK
+                            END-IF
+                            ADD FEE-SPLIT-WT(WS-SCH-M) TO WS-CFG-WEIGHT
+                        END-IF
+                    END-PERFORM
+                    IF WS-CFG-WEIGHT = 0 MOVE 0 TO WS-CFG-OK END-IF
+                END-IF
+                IF WS-CFG-OK = 0
+                    MOVE 1 TO WS-SCH-SYNTAX-BAD
+                    EXIT PERFORM
+                END-IF
+                ADD 1 TO WS-FSCHED-CNT
+                MOVE FEE-TXN-CODE  TO WF-TXN-CODE(WS-FSCHED-CNT)
+                MOVE FEE-FLAT-AMT  TO WF-MNY-FLAT-FEE(WS-FSCHED-CNT)
+                MOVE FEE-BPS-RATE  TO WF-BPS-RATE(WS-FSCHED-CNT)
+                MOVE FEE-MIN-AMT   TO WF-MNY-MIN-FEE(WS-FSCHED-CNT)
+                MOVE FEE-MAX-AMT   TO WF-MNY-MAX-FEE(WS-FSCHED-CNT)
+                MOVE FEE-SPLIT-CNT TO WF-SPLIT-CNT(WS-FSCHED-CNT)
+                PERFORM VARYING WS-SCH-M FROM 1 BY 1 UNTIL WS-SCH-M > FEE-SPLIT-CNT
+                    MOVE FEE-SPLIT-ACCT(WS-SCH-M) TO WF-SPLIT-ACCT(WS-FSCHED-CNT, WS-SCH-M)
+                    MOVE FEE-SPLIT-WT(WS-SCH-M)   TO WF-SPLIT-WT(WS-FSCHED-CNT, WS-SCH-M)
+                END-PERFORM
+        END-READ
+        IF WS-FSTAT(1:1) > "1"
+            MOVE 1 TO WS-SCH-SYNTAX-BAD
+            MOVE 1 TO WS-EOF
+        END-IF
+    END-PERFORM
+    CLOSE FEE-FILE
+    .
+
+LOAD-VER-STND.
+    MOVE SPACES TO WS-STND-PATH
+    STRING "master/standing.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-STND-PATH
+    MOVE WS-STND-PATH TO WS-BLK-PATH
+    PERFORM CHECK-LINES
+    OPEN INPUT STND-FILE
+    IF WS-FSTAT NOT = "00"
+        MOVE 1 TO WS-SCH-SYNTAX-BAD
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-EOF
+    PERFORM UNTIL WS-EOF = 1
+        MOVE SPACES TO STND-SCHED-REC
+        READ STND-FILE INTO STND-SCHED-REC
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF WS-FSTAT NOT = "00" OR STND-SCHED-REC = SPACES OR WS-STND-CNT >= 64
+                    MOVE 1 TO WS-SCH-SYNTAX-BAD
+                    EXIT PERFORM
+                END-IF
+                MOVE 0 TO WS-CFG-OK
+                IF STND-RULE = "DAILY" AND STND-DR-ACCT IS NUMERIC
+                    AND STND-CR-ACCT IS NUMERIC AND STND-AMOUNT IS NUMERIC
+                    AND STND-DR-ACCT NOT = 29000000 AND STND-CR-ACCT NOT = 29000000
+                    MOVE STND-DR-ACCT TO WS-FIND-ACCT
+                    PERFORM FIND-VER-ACCT
+                    IF WS-FIND-IDX > 0
+                        MOVE STND-CR-ACCT TO WS-FIND-ACCT
+                        PERFORM FIND-VER-ACCT
+                    END-IF
+                    IF WS-FIND-IDX > 0 MOVE 1 TO WS-CFG-OK END-IF
+                END-IF
+                IF WS-CFG-OK = 0
+                    MOVE 1 TO WS-SCH-SYNTAX-BAD
+                    EXIT PERFORM
+                END-IF
+                ADD 1 TO WS-STND-CNT
+                MOVE STND-ID      TO WST-ID(WS-STND-CNT)
+                MOVE STND-RULE    TO WST-RULE(WS-STND-CNT)
+                MOVE STND-DR-ACCT TO WST-DR-ACCT(WS-STND-CNT)
+                MOVE STND-CR-ACCT TO WST-CR-ACCT(WS-STND-CNT)
+                MOVE STND-AMOUNT  TO WST-MNY-AMT(WS-STND-CNT)
+        END-READ
+        IF WS-FSTAT(1:1) > "1"
+            MOVE 1 TO WS-SCH-SYNTAX-BAD
+            MOVE 1 TO WS-EOF
+        END-IF
+    END-PERFORM
+    CLOSE STND-FILE
+    .
+
+LOAD-VER-HTLC.
+    MOVE SPACES TO WS-HTLC-PATH
+    STRING "master/htlc.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-HTLC-PATH
+    MOVE WS-HTLC-PATH TO WS-BLK-PATH
+    PERFORM CHECK-LINES
+    OPEN INPUT HTLC-FILE
+    IF WS-FSTAT NOT = "00"
+        MOVE 1 TO WS-SCH-SYNTAX-BAD
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-EOF
+    PERFORM UNTIL WS-EOF = 1
+        MOVE SPACES TO FD-HTLC-REC
+        READ HTLC-FILE
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF FD-HTLC-REC NOT = SPACES AND WS-HTLC-CNT < 256
+                    ADD 1 TO WS-HTLC-CNT
+                    MOVE FD-HTLC-REC(1:12) TO WHT-ID(WS-HTLC-CNT)
+                END-IF
+        END-READ
+    END-PERFORM
+    CLOSE HTLC-FILE
+    .
+
+SCAN-JRN-FOR-SCHEDULES.
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-ACCT-CNT
+        MOVE VA-MNY-OPEN-BAL(WS-I) TO VA-MNY-PRE-STND(WS-I) VA-MNY-PRE-INT(WS-I)
+    END-PERFORM
+    MOVE 0 TO WS-STND-ACT-CNT WS-STND-BAD WS-INT-ACT-CNT WS-INT-BAD
+              WS-FCHK-BAD WS-LAST-TXN-VALID WS-LAST-TXN-ACCT
+              WS-FCR-EXP-CNT WS-FCR-ACT-CNT
+    PERFORM VARYING WS-SCH-M FROM 1 BY 1 UNTIL WS-SCH-M > 16
+        MOVE 0 TO WS-FACC-EXP(WS-SCH-M) WS-FACC-ACT(WS-SCH-M)
+    END-PERFORM
+
+    OPEN INPUT JRN-FILE
+    IF WS-FSTAT NOT = "00"
+        MOVE 1 TO WS-FCHK-BAD WS-STND-BAD WS-INT-BAD
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-EOF
+    PERFORM UNTIL WS-EOF = 1
+        READ JRN-FILE INTO JRN-REC
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF JRN-ACCT-ID NOT = WS-LAST-TXN-ACCT
+                    MOVE 0 TO WS-LAST-TXN-VALID
+                    MOVE JRN-ACCT-ID TO WS-LAST-TXN-ACCT
+                END-IF
+
+                MOVE JRN-AMOUNT TO WS-MNY-LEG
+                IF JRN-SIGN = "-"
+                    SUBTRACT WS-MNY-LEG FROM 0 GIVING WS-MNY-LEG
+                        ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                    END-SUBTRACT
+                END-IF
+                MOVE JRN-ACCT-ID TO WS-FIND-ACCT
+                PERFORM FIND-VER-ACCT
+                IF WS-FIND-IDX > 0
+                    IF JRN-SOURCE NOT = "INTR"
+                        ADD WS-MNY-LEG TO VA-MNY-PRE-INT(WS-FIND-IDX)
+                            ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                        END-ADD
+                    END-IF
+                    IF JRN-SOURCE NOT = "INTR" AND JRN-SOURCE NOT = "STND"
+                        AND NOT (JRN-SOURCE = "ESCR" AND JRN-TXN-CODE = "EXP")
+                        ADD WS-MNY-LEG TO VA-MNY-PRE-STND(WS-FIND-IDX)
+                            ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                        END-ADD
+                    END-IF
+                END-IF
+
+                *> Track adjacent fee-eligible debit legs (XFR / HLD) on this account
+                IF (JRN-SOURCE = "INBX" AND JRN-TXN-CODE = "XFR" AND JRN-SIGN = "+")
+                    OR (JRN-SOURCE = "ESCR" AND JRN-TXN-CODE = "HLD" AND JRN-SIGN = "+")
+                    MOVE 1             TO WS-LAST-TXN-VALID
+                    MOVE JRN-ENTRY-SEQ TO WS-LAST-TXN-SEQ
+                    MOVE JRN-TXN-CODE  TO WS-LAST-TXN-CODE
+                    MOVE JRN-TXN-REF   TO WS-LAST-TXN-REF
+                    MOVE JRN-AGENT-ID  TO WS-LAST-TXN-AGENT
+                    MOVE JRN-AMOUNT    TO WS-LAST-TXN-MNY-AMT
+                END-IF
+
+                *> Check FEE rows
+                IF JRN-SOURCE = "FEE " OR JRN-TXN-CODE = "FEE"
+                    PERFORM CHECK-JRN-FEE-ROW
+                END-IF
+
+                *> Collect STND rows
+                IF JRN-SOURCE = "STND" OR JRN-TXN-CODE = "STD"
+                    IF JRN-SOURCE NOT = "STND" OR JRN-TXN-CODE NOT = "STD"
+                        OR JRN-AGENT-ID NOT = "SYSTEM"
+                        OR JRN-COUNTER-ACCT IS NOT NUMERIC
+                        OR WS-STND-ACT-CNT >= 128
+                        MOVE 1 TO WS-STND-BAD
+                    ELSE
+                        ADD 1 TO WS-STND-ACT-CNT
+                        MOVE JRN-TXN-REF      TO WSA-REF(WS-STND-ACT-CNT)
+                        MOVE JRN-ACCT-ID      TO WSA-ACCT(WS-STND-ACT-CNT)
+                        MOVE JRN-COUNTER-ACCT TO WSA-COUNTER(WS-STND-ACT-CNT)
+                        MOVE JRN-SIGN         TO WSA-SIGN(WS-STND-ACT-CNT)
+                        MOVE JRN-AMOUNT       TO WSA-MNY-AMT(WS-STND-ACT-CNT)
+                    END-IF
+                END-IF
+
+                *> Collect INTR rows
+                IF JRN-SOURCE = "INTR" OR JRN-TXN-CODE = "INT"
+                    IF JRN-SOURCE NOT = "INTR" OR JRN-TXN-CODE NOT = "INT"
+                        OR JRN-TXN-REF NOT = "INT-ACCRUAL"
+                        OR JRN-AGENT-ID NOT = "SYSTEM"
+                        OR JRN-COUNTER-ACCT IS NOT NUMERIC
+                        OR WS-INT-ACT-CNT >= 512
+                        MOVE 1 TO WS-INT-BAD
+                    ELSE
+                        ADD 1 TO WS-INT-ACT-CNT
+                        MOVE JRN-ACCT-ID      TO WIA-ACCT(WS-INT-ACT-CNT)
+                        MOVE JRN-COUNTER-ACCT TO WIA-COUNTER(WS-INT-ACT-CNT)
+                        MOVE JRN-SIGN         TO WIA-SIGN(WS-INT-ACT-CNT)
+                        MOVE JRN-AMOUNT       TO WIA-MNY-AMT(WS-INT-ACT-CNT)
+                    END-IF
+                END-IF
+        END-READ
+    END-PERFORM
+    CLOSE JRN-FILE
+    .
+
+CHECK-JRN-FEE-ROW.
+    IF JRN-SOURCE NOT = "FEE " OR JRN-TXN-CODE NOT = "FEE"
+        OR JRN-COUNTER-ACCT IS NOT NUMERIC
+        MOVE 1 TO WS-FCHK-BAD
+        EXIT PARAGRAPH
+    END-IF
+    IF JRN-SIGN = "-"
+        MOVE JRN-ENTRY-SEQ    TO WS-FLEG-SEQ
+        MOVE JRN-ACCT-ID      TO WS-FLEG-ACCT
+        MOVE JRN-COUNTER-ACCT TO WS-FLEG-CNTR
+        MOVE JRN-TXN-REF      TO WS-FLEG-REF
+        MOVE JRN-AGENT-ID     TO WS-FLEG-AGENT
+        MOVE JRN-AMOUNT       TO WS-FLEG-VAL-D
+        MOVE "A"              TO WS-ACC-SIDE
+        PERFORM ACCUM-FEE-CREDIT-LEG
+        ADD 1 TO WS-FCR-ACT-CNT
+        EXIT PARAGRAPH
+    END-IF
+
+    *> Fee debit leg (+): must match immediately preceding XFR/HLD debit leg on this account
+    IF WS-LAST-TXN-VALID = 0
+        OR JRN-ENTRY-SEQ NOT = WS-LAST-TXN-SEQ + 2
+        OR JRN-TXN-REF NOT = WS-LAST-TXN-REF
+        OR JRN-AGENT-ID NOT = WS-LAST-TXN-AGENT
+        OR JRN-AGENT-ID = "OPERATOR"
+        MOVE 1 TO WS-FCHK-BAD
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-LAST-TXN-VALID
+
+    IF WS-LAST-TXN-CODE = "HLD"
+        MOVE 0 TO WS-IS-HTLC
+        PERFORM VARYING WS-SCH-K FROM 1 BY 1 UNTIL WS-SCH-K > WS-HTLC-CNT
+            IF WHT-ID(WS-SCH-K) = WS-LAST-TXN-REF
+                MOVE 1 TO WS-IS-HTLC
+                EXIT PERFORM
+            END-IF
+        END-PERFORM
+        IF WS-IS-HTLC = 1
+            MOVE 1 TO WS-FCHK-BAD
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+
+    MOVE 0 TO WS-FSCHED-IDX
+    PERFORM VARYING WS-SCH-K FROM 1 BY 1 UNTIL WS-SCH-K > WS-FSCHED-CNT
+        IF WF-TXN-CODE(WS-SCH-K) = WS-LAST-TXN-CODE
+            MOVE WS-SCH-K TO WS-FSCHED-IDX
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-FSCHED-IDX = 0
+        MOVE 1 TO WS-FCHK-BAD
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE 0 TO WS-MNY-FEE-CALC WS-MATH-ERR
+    CALL "MATH-FEE" USING WS-LAST-TXN-MNY-AMT
+                          WF-MNY-FLAT-FEE(WS-FSCHED-IDX)
+                          WF-BPS-RATE(WS-FSCHED-IDX)
+                          WF-MNY-MIN-FEE(WS-FSCHED-IDX)
+                          WF-MNY-MAX-FEE(WS-FSCHED-IDX)
+                          WS-MNY-FEE-CALC
+                          WS-MATH-ERR
+    IF WS-MATH-ERR NOT = 0 OR WS-MNY-FEE-CALC <= 0
+        OR JRN-AMOUNT NOT = WS-MNY-FEE-CALC
+        OR JRN-COUNTER-ACCT NOT = WF-SPLIT-ACCT(WS-FSCHED-IDX, 1)
+        MOVE 1 TO WS-FCHK-BAD
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE WF-SPLIT-CNT(WS-FSCHED-IDX) TO WS-SPLIT-CNT
+    PERFORM VARYING WS-SCH-K FROM 1 BY 1 UNTIL WS-SCH-K > WS-SPLIT-CNT
+        MOVE WF-SPLIT-ACCT(WS-FSCHED-IDX, WS-SCH-K) TO WS-SP-ACCT(WS-SCH-K)
+        MOVE WF-SPLIT-WT(WS-FSCHED-IDX, WS-SCH-K)   TO WS-SP-WT(WS-SCH-K)
+        MOVE 0                                      TO WS-SP-MNY-SHARE(WS-SCH-K)
+    END-PERFORM
+    MOVE 0 TO WS-MATH-ERR
+    CALL "MATH-SPLIT" USING WS-MNY-FEE-CALC WS-SPLIT-CNT WS-SPLIT-TBL WS-MATH-ERR
+    IF WS-MATH-ERR NOT = 0
+        MOVE 1 TO WS-FCHK-BAD
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE JRN-ENTRY-SEQ TO WS-FLEG-SEQ
+    PERFORM VARYING WS-SCH-K FROM 1 BY 1 UNTIL WS-SCH-K > WS-SPLIT-CNT
+        IF WS-SP-MNY-SHARE(WS-SCH-K) > 0
+            ADD 1 TO WS-FLEG-SEQ
+            MOVE WS-SP-ACCT(WS-SCH-K)      TO WS-FLEG-ACCT
+            MOVE JRN-ACCT-ID               TO WS-FLEG-CNTR
+            MOVE JRN-TXN-REF               TO WS-FLEG-REF
+            MOVE JRN-AGENT-ID              TO WS-FLEG-AGENT
+            MOVE WS-SP-MNY-SHARE(WS-SCH-K) TO WS-FLEG-VAL-D
+            MOVE "E"                       TO WS-ACC-SIDE
+            PERFORM ACCUM-FEE-CREDIT-LEG
+            ADD 1 TO WS-FCR-EXP-CNT
+        END-IF
+    END-PERFORM
+    .
+
+ACCUM-FEE-CREDIT-LEG.
+    MOVE SPACES TO WS-FLEG-STR
+    STRING "FEE-LEG|" WS-FLEG-SEQ "|" WS-FLEG-ACCT "|" WS-FLEG-CNTR "|"
+           WS-FLEG-REF "|" WS-FLEG-AGENT "|" WS-FLEG-VAL-D
+        DELIMITED BY SIZE INTO WS-FLEG-STR
+    END-STRING
+    MOVE "M" TO WS-SHA-MODE
+    MOVE WS-FLEG-STR TO WS-SHA-DATA
+    MOVE 74 TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-FLEG-HASH WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0
+        MOVE 1 TO WS-FCHK-BAD
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM VARYING WS-SCH-M FROM 1 BY 1 UNTIL WS-SCH-M > 16
+        MOVE 0 TO WS-FACC-LIMB
+        COMPUTE WS-FACC-POS = (WS-SCH-M - 1) * 4 + 1
+        PERFORM VARYING WS-SCH-C FROM 0 BY 1 UNTIL WS-SCH-C > 3
+            MOVE WS-FLEG-HASH(WS-FACC-POS + WS-SCH-C:1) TO WS-HEX-CH
+            IF WS-HEX-CH >= "0" AND WS-HEX-CH <= "9"
+                COMPUTE WS-HEX-DIG = FUNCTION ORD(WS-HEX-CH) - FUNCTION ORD("0")
+            ELSE
+                COMPUTE WS-HEX-DIG = FUNCTION ORD(WS-HEX-CH) - FUNCTION ORD("a") + 10
+            END-IF
+            COMPUTE WS-FACC-LIMB = WS-FACC-LIMB * 16 + WS-HEX-DIG
+        END-PERFORM
+        IF WS-ACC-SIDE = "E"
+            ADD WS-FACC-LIMB TO WS-FACC-EXP(WS-SCH-M)
+        ELSE
+            ADD WS-FACC-LIMB TO WS-FACC-ACT(WS-SCH-M)
+        END-IF
+    END-PERFORM
+    .
+
+VERIFY-FEE-TOTALS.
+    IF WS-FCR-EXP-CNT NOT = WS-FCR-ACT-CNT
+        MOVE 1 TO WS-FCHK-BAD
+    END-IF
+    PERFORM VARYING WS-SCH-M FROM 1 BY 1 UNTIL WS-SCH-M > 16
+        IF WS-FACC-EXP(WS-SCH-M) NOT = WS-FACC-ACT(WS-SCH-M)
+            MOVE 1 TO WS-FCHK-BAD
+        END-IF
+    END-PERFORM
+    IF WS-FCHK-BAD = 1
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Fee mismatch against sealed fee schedule"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+    END-IF
+    .
+
+VERIFY-STANDING-ORDERS.
+    MOVE 0 TO WS-STND-EXP-CNT
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-STND-CNT
+        IF FUNCTION TRIM(WST-RULE(WS-I)) = "DAILY" AND WST-MNY-AMT(WS-I) > 0
+            MOVE WST-DR-ACCT(WS-I) TO WS-FIND-ACCT
+            PERFORM FIND-VER-ACCT
+            MOVE WS-FIND-IDX TO WS-DR-IDX
+            MOVE WST-CR-ACCT(WS-I) TO WS-FIND-ACCT
+            PERFORM FIND-VER-ACCT
+            MOVE WS-FIND-IDX TO WS-CR-IDX
+            IF WS-DR-IDX > 0 AND WS-CR-IDX > 0
+                AND VA-STATUS(WS-DR-IDX) = "A"
+                AND VA-STATUS(WS-CR-IDX) = "A"
+                ADD VA-MNY-PRE-STND(WS-DR-IDX) WST-MNY-AMT(WS-I) GIVING WS-MNY-PROJ-BAL
+                    ON SIZE ERROR MOVE WS-MNY-TOP TO WS-MNY-PROJ-BAL
+                END-ADD
+                IF VA-CLASS(WS-DR-IDX) = 2 AND WS-MNY-PROJ-BAL > VA-MNY-CREDIT-LIMIT(WS-DR-IDX)
+                    EXIT PERFORM CYCLE
+                END-IF
+                ADD 1 TO WS-STND-EXP-CNT
+                MOVE WST-ID(WS-I)      TO WSE-REF(WS-STND-EXP-CNT)
+                MOVE WST-DR-ACCT(WS-I) TO WSE-ACCT(WS-STND-EXP-CNT)
+                MOVE WST-CR-ACCT(WS-I) TO WSE-COUNTER(WS-STND-EXP-CNT)
+                MOVE "+"               TO WSE-SIGN(WS-STND-EXP-CNT)
+                MOVE WST-MNY-AMT(WS-I) TO WSE-MNY-AMT(WS-STND-EXP-CNT)
+                MOVE 0                 TO WSE-USED(WS-STND-EXP-CNT)
+
+                ADD 1 TO WS-STND-EXP-CNT
+                MOVE WST-ID(WS-I)      TO WSE-REF(WS-STND-EXP-CNT)
+                MOVE WST-CR-ACCT(WS-I) TO WSE-ACCT(WS-STND-EXP-CNT)
+                MOVE WST-DR-ACCT(WS-I) TO WSE-COUNTER(WS-STND-EXP-CNT)
+                MOVE "-"               TO WSE-SIGN(WS-STND-EXP-CNT)
+                MOVE WST-MNY-AMT(WS-I) TO WSE-MNY-AMT(WS-STND-EXP-CNT)
+                MOVE 0                 TO WSE-USED(WS-STND-EXP-CNT)
+
+                ADD WST-MNY-AMT(WS-I) TO VA-MNY-PRE-STND(WS-DR-IDX)
+                    ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                END-ADD
+                SUBTRACT WST-MNY-AMT(WS-I) FROM VA-MNY-PRE-STND(WS-CR-IDX)
+                    ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                END-SUBTRACT
+            END-IF
+        END-IF
+    END-PERFORM
+
+    IF WS-STND-ACT-CNT NOT = WS-STND-EXP-CNT
+        MOVE 1 TO WS-STND-BAD
+    END-IF
+    IF WS-STND-BAD = 0
+        PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-STND-ACT-CNT OR WS-STND-BAD = 1
+            MOVE 0 TO WS-MATCHED
+            PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-STND-EXP-CNT
+                IF WSE-USED(WS-J) = 0
+                    AND WSE-REF(WS-J)     = WSA-REF(WS-I)
+                    AND WSE-ACCT(WS-J)    = WSA-ACCT(WS-I)
+                    AND WSE-COUNTER(WS-J) = WSA-COUNTER(WS-I)
+                    AND WSE-SIGN(WS-J)    = WSA-SIGN(WS-I)
+                    AND WSE-MNY-AMT(WS-J) = WSA-MNY-AMT(WS-I)
+                    MOVE 1 TO WSE-USED(WS-J) WS-MATCHED
+                    EXIT PERFORM
+                END-IF
+            END-PERFORM
+            IF WS-MATCHED = 0 MOVE 1 TO WS-STND-BAD END-IF
+        END-PERFORM
+    END-IF
+    IF WS-STND-BAD = 1
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Standing order mismatch against sealed standing schedule"
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+    END-IF
+    .
+
+VERIFY-NIGHTLY-INTEREST.
+    MOVE 0 TO WS-INT-EXP-CNT
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-ACCT-CNT
+        IF (VA-STATUS(WS-I) = "A" OR VA-STATUS(WS-I) = "F")
+            AND VA-MNY-PRE-INT(WS-I) NOT = 0
+            PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-RATE-CNT
+                IF WR-TIER(WS-J) = VA-TIER(WS-I)
+                    AND ((WR-BAL-SIDE(WS-J) = "C" AND VA-MNY-PRE-INT(WS-I) < 0)
+                      OR (WR-BAL-SIDE(WS-J) = "D" AND VA-MNY-PRE-INT(WS-I) > 0))
+                    MOVE 0 TO WS-MNY-INT-OUT WS-MATH-ERR
+                    MOVE 1 TO WS-INT-DAYS
+                    CALL "MATH-INTEREST" USING VA-MNY-PRE-INT(WS-I)
+                                               WR-ANNUAL(WS-J)
+                                               WS-INT-DAYS
+                                               WS-MNY-INT-OUT
+                                               WS-MATH-ERR
+                    IF WS-MATH-ERR NOT = 0
+                        MOVE 1 TO WS-INT-BAD
+                        EXIT PERFORM
+                    END-IF
+                    IF WS-MNY-INT-OUT NOT = 0
+                        MOVE WR-OFFSET-ACCT(WS-J) TO WS-FIND-ACCT
+                        PERFORM FIND-VER-ACCT
+                        MOVE WS-FIND-IDX TO WS-OFF-IDX
+                        IF WS-MNY-INT-OUT < 0
+                            SUBTRACT WS-MNY-INT-OUT FROM 0 GIVING WS-MNY-ABS-INT
+                                ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                            END-SUBTRACT
+                            ADD 1 TO WS-INT-EXP-CNT
+                            MOVE WR-OFFSET-ACCT(WS-J) TO WIE-ACCT(WS-INT-EXP-CNT)
+                            MOVE VA-ACCT-ID(WS-I)     TO WIE-COUNTER(WS-INT-EXP-CNT)
+                            MOVE "+"                  TO WIE-SIGN(WS-INT-EXP-CNT)
+                            MOVE WS-MNY-ABS-INT       TO WIE-MNY-AMT(WS-INT-EXP-CNT)
+                            MOVE 0                    TO WIE-USED(WS-INT-EXP-CNT)
+
+                            ADD 1 TO WS-INT-EXP-CNT
+                            MOVE VA-ACCT-ID(WS-I)     TO WIE-ACCT(WS-INT-EXP-CNT)
+                            MOVE WR-OFFSET-ACCT(WS-J) TO WIE-COUNTER(WS-INT-EXP-CNT)
+                            MOVE "-"                  TO WIE-SIGN(WS-INT-EXP-CNT)
+                            MOVE WS-MNY-ABS-INT       TO WIE-MNY-AMT(WS-INT-EXP-CNT)
+                            MOVE 0                    TO WIE-USED(WS-INT-EXP-CNT)
+
+                            IF WS-OFF-IDX > 0
+                                ADD WS-MNY-ABS-INT TO VA-MNY-PRE-INT(WS-OFF-IDX)
+                                    ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                                END-ADD
+                            END-IF
+                            SUBTRACT WS-MNY-ABS-INT FROM VA-MNY-PRE-INT(WS-I)
+                                ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                            END-SUBTRACT
+                        ELSE
+                            ADD 1 TO WS-INT-EXP-CNT
+                            MOVE VA-ACCT-ID(WS-I)     TO WIE-ACCT(WS-INT-EXP-CNT)
+                            MOVE WR-OFFSET-ACCT(WS-J) TO WIE-COUNTER(WS-INT-EXP-CNT)
+                            MOVE "+"                  TO WIE-SIGN(WS-INT-EXP-CNT)
+                            MOVE WS-MNY-INT-OUT       TO WIE-MNY-AMT(WS-INT-EXP-CNT)
+                            MOVE 0                    TO WIE-USED(WS-INT-EXP-CNT)
+
+                            ADD 1 TO WS-INT-EXP-CNT
+                            MOVE WR-OFFSET-ACCT(WS-J) TO WIE-ACCT(WS-INT-EXP-CNT)
+                            MOVE VA-ACCT-ID(WS-I)     TO WIE-COUNTER(WS-INT-EXP-CNT)
+                            MOVE "-"                  TO WIE-SIGN(WS-INT-EXP-CNT)
+                            MOVE WS-MNY-INT-OUT       TO WIE-MNY-AMT(WS-INT-EXP-CNT)
+                            MOVE 0                    TO WIE-USED(WS-INT-EXP-CNT)
+
+                            ADD WS-MNY-INT-OUT TO VA-MNY-PRE-INT(WS-I)
+                                ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                            END-ADD
+                            IF WS-OFF-IDX > 0
+                                SUBTRACT WS-MNY-INT-OUT FROM VA-MNY-PRE-INT(WS-OFF-IDX)
+                                    ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                                END-SUBTRACT
+                            END-IF
+                        END-IF
+                    END-IF
+                    EXIT PERFORM
+                END-IF
+            END-PERFORM
+        END-IF
+    END-PERFORM
+
+    IF WS-INT-ACT-CNT NOT = WS-INT-EXP-CNT
+        MOVE 1 TO WS-INT-BAD
+    END-IF
+    IF WS-INT-BAD = 0
+        PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-INT-ACT-CNT OR WS-INT-BAD = 1
+            MOVE 0 TO WS-MATCHED
+            PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-INT-EXP-CNT
+                IF WIE-USED(WS-J) = 0
+                    AND WIE-ACCT(WS-J)    = WIA-ACCT(WS-I)
+                    AND WIE-COUNTER(WS-J) = WIA-COUNTER(WS-I)
+                    AND WIE-SIGN(WS-J)    = WIA-SIGN(WS-I)
+                    AND WIE-MNY-AMT(WS-J) = WIA-MNY-AMT(WS-I)
+                    MOVE 1 TO WIE-USED(WS-J) WS-MATCHED
+                    EXIT PERFORM
+                END-IF
+            END-PERFORM
+            IF WS-MATCHED = 0 MOVE 1 TO WS-INT-BAD END-IF
+        END-PERFORM
+    END-IF
+    IF WS-INT-BAD = 1
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Interest mismatch against sealed rate schedule"
         MOVE 0 TO WS-GEN-OK
         PERFORM COUNT-FAILURE
     END-IF
@@ -1545,4 +2466,5 @@ INSERT-VER-ACCT-FROM-JRN.
     ADD 1 TO WS-ACCT-CNT
     MOVE JRN-ACCT-ID TO VA-ACCT-ID(WS-INS-POS)
     MOVE 0           TO VA-MNY-EXP-BAL(WS-INS-POS)
+    MOVE 0           TO VA-MNY-OPEN-BAL(WS-INS-POS)
     .

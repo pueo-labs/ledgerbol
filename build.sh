@@ -1168,7 +1168,7 @@ run_wave21_tests() {
     fault wrong-seal; sed -i 's/^MF-SEAL|.*/MF-SEAL|0000000000000000000000000000000000000000000000000000000000000000/' "$work/wrong-seal/master/manifest.g0001"
     withheld wrong-seal INVALID MANIFEST_SEAL_MISMATCH '"manifestSeal":"NONE"'
     # An earlier CLI called this file verified: a lone, well-formed seal line
-    fault seal-only; sed -i '1,16d' "$work/seal-only/master/manifest.g0001"
+    fault seal-only; sed -i '1,19d' "$work/seal-only/master/manifest.g0001"
     withheld seal-only INVALID MALFORMED_MANIFEST '"manifestSeal":"NONE"'
 
     # control.dat points at g0002 while the renamed artifacts still describe g0001
@@ -1473,7 +1473,7 @@ run_evidence_hardening_tests() {
 import hashlib, json, os, pty, select, shutil, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 work, bins = os.path.abspath(sys.argv[1]), sys.argv[2]
-KEYS = ["master", "journal", "holds", "pending", "rejects", "htlc", "merkle", "pq-keys", "replay", "summary"]
+KEYS = ["master", "journal", "holds", "pending", "rejects", "htlc", "merkle", "pq-keys", "replay", "summary", "rates", "fees", "standing"]
 sha = lambda b: hashlib.sha256(b).hexdigest()
 bad = []
 def check(ok, name, got=""):
@@ -1493,16 +1493,19 @@ def reseal(d, parent=None, keep_chain=False):
     """Recompute every unkeyed digest, as anyone able to write the files could."""
     lines = rd(art(d, "manifest")).decode().splitlines()
     val = [l.rsplit("|", 1)[1] for l in lines]
+    ver = val[0]
+    keys = KEYS if ver == "2" else KEYS[:10]
+    cidx = len(val) - 2
     if parent: val[4] = parent
     val[5], val[6] = sha(rd(art(d, "master"))), sha(rd(art(d, "journal")))
     if not keep_chain:
-        val[15] = sha("|".join([val[4], val[2], val[3], val[5], val[6]]).encode())
+        val[cidx] = sha("|".join([val[4], val[2], val[3], val[5], val[6]]).encode())
     c, s = bytearray(rd(ctrl(d))), bytearray(rd(art(d, "summary")))
-    c[12:76], c[76:140] = val[5].encode(), val[15].encode()
-    s[208:272], s[272:336], s[336:400] = val[5].encode(), val[6].encode(), val[15].encode()
+    c[12:76], c[76:140] = val[5].encode(), val[cidx].encode()
+    s[208:272], s[272:336], s[336:400] = val[5].encode(), val[6].encode(), val[cidx].encode()
     wr(ctrl(d), c); wr(art(d, "summary"), s)
-    for i, k in enumerate(KEYS): val[5 + i] = sha(rd(art(d, k)))
-    val[16] = sha("|".join(["MF-V1", val[1]] + val[2:16]).encode())
+    for i, k in enumerate(keys): val[5 + i] = sha(rd(art(d, k)))
+    val[-1] = sha("|".join(["MF-V" + ver, val[1]] + val[2:-1]).encode())
     wr(art(d, "manifest"), "".join(l.rsplit("|", 1)[0] + "|" + v + "\n" for l, v in zip(lines, val)).encode())
 
 def patch(p, at, new):
@@ -3546,7 +3549,7 @@ for name, text, want in (("whole", whole, 2), ("last line gone", whole[:at], 2),
 group("a leaf number that was lost from the state is skipped, not used again")
 
 # 3. Masters whose digests, seals and Merkle root all agree
-KEYS = ["master", "journal", "holds", "pending", "rejects", "htlc", "merkle", "pq-keys", "replay", "summary"]
+KEYS = ["master", "journal", "holds", "pending", "rejects", "htlc", "merkle", "pq-keys", "replay", "summary", "rates", "fees", "standing"]
 sha = lambda b: hashlib.sha256(b).hexdigest()
 def newest(d): return int(rd(f"{d}/master/control.dat")[:4])
 def art(d, k): return f"{d}/master/{k}.g{newest(d):04d}"
@@ -3557,12 +3560,13 @@ def clone(src, name):
 def reseal(d):
     """Recompute every unkeyed digest, as anyone able to write the files could."""
     lines = rd(art(d, "manifest")).decode().splitlines(); val = [l.rsplit("|", 1)[1] for l in lines]
+    ver = val[0]; keys = KEYS if ver == "2" else KEYS[:10]; cidx = len(val) - 2
     val[5], val[6] = sha(rd(art(d, "master"))), sha(rd(art(d, "journal")))
-    val[15] = sha("|".join([val[4], val[2], val[3], val[5], val[6]]).encode())
-    patch(f"{d}/master/control.dat", 12, (val[5] + val[15]).encode())
-    patch(art(d, "summary"), 208, (val[5] + val[6] + val[15]).encode())
-    for i, k in enumerate(KEYS): val[5 + i] = sha(rd(art(d, k)))
-    val[16] = sha("|".join(["MF-V1", val[1]] + val[2:16]).encode())
+    val[cidx] = sha("|".join([val[4], val[2], val[3], val[5], val[6]]).encode())
+    patch(f"{d}/master/control.dat", 12, (val[5] + val[cidx]).encode())
+    patch(art(d, "summary"), 208, (val[5] + val[6] + val[cidx]).encode())
+    for i, k in enumerate(keys): val[5 + i] = sha(rd(art(d, k)))
+    val[-1] = sha("|".join(["MF-V" + ver, val[1]] + val[2:-1]).encode())
     wr(art(d, "manifest"), "".join(l.rsplit("|", 1)[0] + "|" + v + "\n" for l, v in zip(lines, val)).encode())
 def master(name, rows, tail=b"", cut=0, src="bank"):
     """A ledger with these rows, its account count and Merkle root made to fit."""
@@ -3787,7 +3791,7 @@ p = d + "/manifest.g0001"
 lines = open(p).read().splitlines()
 lines = ["MF-SHA|REJECTS|" + sha(b) if l.startswith("MF-SHA|REJECTS|") else l for l in lines]
 val = [l.rsplit("|", 1)[1] for l in lines]
-lines[16] = "MF-SEAL|" + sha("|".join(["MF-V1", val[1]] + val[2:16]).encode())
+lines[-1] = "MF-SEAL|" + sha("|".join(["MF-V" + val[0], val[1]] + val[2:-1]).encode())
 open(p, "w").write("\n".join(lines) + "\n")
 PYEOF
         cd edit
@@ -3960,6 +3964,254 @@ open("flood/master/journal.g0002", "a").write("".join(row % (i, 60000000 + i, 1,
     rm -rf "$work"
 }
 
+# Issue #29: sealed schedules (MF-VER|2), schedule recomputation, night-to-night changes, downgrade refusal
+run_sealed_schedule_tests() {
+    echo "=== Running sealed-schedule verification tests (Issue #29, MF-VER|2) ==="
+    local work
+    work="$(mktemp -d /tmp/ledgerbol-sched.XXXXXX)"
+    python3 -I - "$work" "$ROOT_DIR/bin" <<'PYEOF'
+import hashlib, os, shutil, subprocess, sys
+
+work, bins = sys.argv[1:]
+KEYS = ["master", "journal", "holds", "pending", "rejects", "htlc", "merkle",
+        "pq-keys", "replay", "summary", "rates", "fees", "standing"]
+sha = lambda b: hashlib.sha256(b).hexdigest()
+
+def run(d, *cmd):
+    r = subprocess.run([os.path.join(bins, cmd[0]), *cmd[1:]], cwd=d, capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+def must(d, *cmd):
+    rc, out = run(d, *cmd)
+    if rc != 0:
+        sys.exit(f"FAIL: {' '.join(cmd)} exited {rc}\n{out}")
+    return out
+
+def rd(p): return open(p, "rb").read()
+def wr(p, b): open(p, "wb").write(b)
+
+def send(d, agent, seq, date, acct, lines):
+    pipe = os.path.join(d, "in.pipe")
+    wr(pipe, (f"H|{agent}|{seq}|{date}|{acct}\n" + "".join(l + "\n" for l in lines)).encode())
+    must(d, "ledgerbol-inbox", "BUILD", "in.pipe", f"inbox/{agent}.txn")
+
+def night(d, date):
+    must(d, "ledgerbol-batch", date)
+    for f in os.listdir(os.path.join(d, "inbox")):
+        os.remove(os.path.join(d, "inbox", f))
+
+def accounts(d, g):
+    m = rd(os.path.join(d, "master", f"master.g{g:04d}"))
+    return [m[i:i + 115] for i in range(0, len(m), 115)]
+
+def cents(rec):
+    h = rec[50:58].hex()
+    return -int(h[:15]) if h[15] == "d" else int(h[:15])
+
+def add_bal(d, g, acct, delta):
+    recs = accounts(d, g)
+    for i, r in enumerate(recs):
+        if r[:8] == acct:
+            v = cents(r) + delta
+            recs[i] = r[:50] + bytes.fromhex("%015d%s" % (abs(v), "d" if v < 0 else "c")) + r[58:]
+    wr(os.path.join(d, "master", f"master.g{g:04d}"), b"".join(recs))
+
+def merkle_root(d, g):
+    recs = accounts(d, g)
+    depth = 1
+    while 2 ** depth < len(recs): depth += 1
+    nodes = []
+    for i in range(2 ** depth):
+        if i < len(recs):
+            r = recs[i]; v = cents(r)
+            nodes.append((sha(b"MST-LEAF|" + r[:8] + b"|" + b"%+016d" % v + b"|" + r[49:50] + b"|" + r[8:20]), v))
+        else:
+            nodes.append((sha(b"MST-PAD|%04d" % (i + 1)), 0))
+    while len(nodes) > 1:
+        nodes = [(sha(f"MST-NODE2|{a[0]}|{a[1]:+016d}|{b[0]}|{b[1]:+016d}".encode()), a[1] + b[1])
+                 for a, b in zip(nodes[::2], nodes[1::2])]
+    return depth, len(recs), nodes[0][0]
+
+def chain_of(d, g):
+    if g == 0:
+        m = rd(os.path.join(d, "master", "master.g0000"))
+        return sha(b"GENESIS|0000|" + m[94:102] + b"|" + sha(m).encode())
+    return rd(os.path.join(d, "master", f"summary.g{g:04d}"))[336:400].decode()
+
+def reseal(d, first, tip, ver_override=None):
+    for g in range(first, tip + 1):
+        n = f"{g:04d}"
+        mpath = os.path.join(d, "master")
+        depth, cnt, root = merkle_root(d, g)
+        wr(os.path.join(mpath, f"merkle.g{n}"),
+           f"MST-RTV2|{n}|{depth:02d}|{cnt:04d}|+000000000000000|{root}\n".encode())
+        s = rd(os.path.join(mpath, f"summary.g{n}"))
+        jrows = [l for l in rd(os.path.join(mpath, f"journal.g{n}")).split(b"\n") if l]
+        prev = chain_of(d, g - 1)
+        mh = sha(rd(os.path.join(mpath, f"master.g{n}")))
+        jh = sha(rd(os.path.join(mpath, f"journal.g{n}")))
+        date = s[4:12].decode()
+        ch = sha("|".join([prev, n, date, mh, jh]).encode())
+        s = s[:67] + f"{len(jrows):06d}".encode() + s[73:144] + (prev + mh + jh + ch).encode() + s[400:]
+        wr(os.path.join(mpath, f"summary.g{n}"), s)
+        ver = ver_override.get(g, 2) if ver_override else 2
+        keys = KEYS if ver == 2 else KEYS[:10]
+        labels = ["MASTER", "JOURNAL", "HOLDS", "PENDING", "REJECTS", "HTLC", "MERKLE",
+                  "PQKEYS", "REPLAY", "SUMMARY", "RATES", "FEES", "STANDING"][:len(keys)]
+        digs = [sha(rd(os.path.join(mpath, f"{k}.g{n}"))) for k in keys]
+        seal = sha("|".join([f"MF-V{ver}", "LEDGERBOL-SYNTHETIC-V3", n, date, prev] + digs + [ch]).encode())
+        lines = [f"MF-VER|{ver}", "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3", f"MF-GEN|{n}", f"MF-DATE|{date}", f"MF-PARENT|{prev}"]
+        lines += [f"MF-SHA|{lbl}|{dg}" for lbl, dg in zip(labels, digs)]
+        lines += [f"MF-CHAIN|{ch}", f"MF-SEAL|{seal}"]
+        wr(os.path.join(mpath, f"manifest.g{n}"), ("\n".join(lines) + "\n").encode())
+    c = rd(os.path.join(d, "master", "control.dat"))
+    wr(os.path.join(d, "master", "control.dat"), c[:12] + (mh + ch).encode() + c[140:])
+
+# 1. Legitimate night-to-night schedule change + overdraft + HLD fee + HTLC exempt + period close
+bank = os.path.join(work, "bank")
+for sub in ("inbox", "master", "schedules", "reports/advice"):
+    os.makedirs(os.path.join(bank, sub))
+must(bank, "ledgerbol-init", "20261201")
+lock = sha(b"htlc-secret-29")
+send(bank, "RESEARCHER", 1, "20261202", "20000001", [
+    "D|FEE-XFR-01|XFR|20000001|20000002| |20.00|0|STD |STD FEE TRANSFER",
+    "D|FEE-HLD-01|HLD|20000001|20000003| |15.00|20261220|STD |STD FEE ESCROW HOLD",
+    f"D|HTLC-NOFEE|HLD|20000001|20000004| |12.00|20261220|HTLC|{lock}",
+])
+night(bank, "20261202")
+must(bank, "test-sealed-schedules", "BATCH")
+must(bank, "ledgerbol-verify")
+
+# Snapshot Night 1 before modifying schedules for Night 2
+night1 = os.path.join(work, "night1")
+shutil.copytree(bank, night1)
+
+# Intentionally change rates, fees, and standing orders before Night 2
+wr(os.path.join(bank, "schedules", "rates.dat"), (
+    "OPERC004500050000000OPERATING DEPOSIT INTEREST 4.50% APY        \n"
+    "OPERD015000041000000OPERATING OVERDRAFT INTEREST 15.00% APR     \n"
+    "RSRVC006000050000000RESERVE SAVINGS INTEREST 6.00% APY          \n"
+).encode())
+wr(os.path.join(bank, "schedules", "fees.dat"), (
+    "XFR00000000000001500200000000000000150000000000005002400000000060420000000040000000000000       \n"
+    "HLD00000000000002000000000000000000200000000000000202400000000050420000000050000000000000       \n"
+).encode())
+wr(os.path.join(bank, "schedules", "standing.dat"), (
+    "STND-000001 DAILY   5100000020000001000000000001500DAILY COMPUTE STIPEND - RESEARCHER (RAISED)\n"
+    "STND-000002 DAILY   5100000020000002000000000001200DAILY COMPUTE STIPEND - CODER (RAISED)\n"
+).encode())
+send(bank, "RESEARCHER", 2, "20261203", "20000001", [
+    "D|FEE-XFR-02|XFR|20000001|20000002| |40.00|0|STD |SECOND NIGHT NEW FEE SCHEDULE",
+])
+night(bank, "20261203")
+must(bank, "test-sealed-schedules", "BATCH")
+must(bank, "ledgerbol-verify")
+
+# Period close on Night 3 must emit MF-VER|2 with empty schedules and verify cleanly
+must(bank, "ledgerbol-close", "20261204")
+must(bank, "test-sealed-schedules", "CLOSE")
+must(bank, "ledgerbol-verify")
+print("PASS: MF-VER|2 with night-to-night schedule changes, HLD/HTLC fees, and period close verified")
+
+# 2. SNAP-CHECK catches missing/tampered sealed schedule artifacts
+for name, fn, want in [
+    ("missing-rates", lambda d: os.remove(os.path.join(d, "master", "rates.g0001")), "INCOMPLETE/MISSING_RATES"),
+    ("tamper-rates", lambda d: wr(os.path.join(d, "master", "rates.g0001"), rd(os.path.join(d, "master", "rates.g0001")) + b"X"), "INVALID/DIGEST_MISMATCH_RATES"),
+    ("tamper-fees", lambda d: wr(os.path.join(d, "master", "fees.g0001"), rd(os.path.join(d, "master", "fees.g0001")) + b"X"), "INVALID/DIGEST_MISMATCH_FEES"),
+    ("tamper-stnd", lambda d: wr(os.path.join(d, "master", "standing.g0001"), rd(os.path.join(d, "master", "standing.g0001")) + b"X"), "INVALID/DIGEST_MISMATCH_STANDING"),
+]:
+    d = os.path.join(work, name)
+    shutil.copytree(night1, d)
+    fn(d)
+    rc, out = run(work, "test-snap-check", d)
+    got = out.strip()
+    if got != want:
+        sys.exit(f"FAIL: snap-check {name}: want {want} got {got}")
+print("PASS: SNAP-CHECK refuses missing and tampered sealed schedules")
+
+# 3. Resealed forgeries refused WITHOUT any checkpoint
+def expect_fail(name, d, needle):
+    rc, out = run(d, "ledgerbol-verify")
+    if rc != 1 or needle not in out or "VERIFY RESULT: PASS" in out:
+        sys.exit(f"FAIL: {name}: expected rc=1 and '{needle}', got rc={rc}\n{out}")
+
+# 3a. Wrong interest (+1 cent on both sides, fully resealed)
+d = os.path.join(work, "bad-int")
+shutil.copytree(night1, d)
+rows = [l for l in rd(os.path.join(d, "master", "journal.g0001")).split(b"\n") if l]
+cr = [r for r in rows if r[18:30].rstrip() == b"INT-ACCRUAL" and r[45:53] == b"20000006" and r[61:62] == b"-"][0]
+dr = [r for r in rows if r[18:30].rstrip() == b"INT-ACCRUAL" and r[45:53] == cr[53:61] and r[53:61] == cr[45:53]][0]
+j = rd(os.path.join(d, "master", "journal.g0001"))
+for r in (cr, dr):
+    j = j.replace(r, r[:62] + b"%015d" % (int(r[62:77]) + 1) + r[77:], 1)
+    add_bal(d, 1, r[45:53], 1 if r[61:62] == b"+" else -1)
+wr(os.path.join(d, "master", "journal.g0001"), j)
+reseal(d, 1, 1)
+expect_fail("wrong-interest", d, "Interest mismatch against sealed rate schedule")
+
+# 3b. Wrong fee total (+1 cent on both sides, fully resealed)
+d = os.path.join(work, "bad-fee")
+shutil.copytree(night1, d)
+j = rd(os.path.join(d, "master", "journal.g0001"))
+rows = [l for l in j.split(b"\n") if l]
+fdr = [r for r in rows if r[18:30].rstrip() == b"FEE-XFR-01" and r[30:33] == b"FEE" and r[61:62] == b"+"][0]
+fcr = [r for r in rows if r[18:30].rstrip() == b"FEE-XFR-01" and r[30:33] == b"FEE" and r[61:62] == b"-"][0]
+for r in (fdr, fcr):
+    j = j.replace(r, r[:62] + b"%015d" % (int(r[62:77]) + 1) + r[77:], 1)
+    add_bal(d, 1, r[45:53], 1 if r[61:62] == b"+" else -1)
+wr(os.path.join(d, "master", "journal.g0001"), j)
+reseal(d, 1, 1)
+expect_fail("wrong-fee", d, "Fee mismatch against sealed fee schedule")
+
+# 3c. Wrong fee split (same total 0.07, split 0.04/0.03 instead of 0.05/0.02, fully resealed)
+d = os.path.join(work, "bad-split")
+shutil.copytree(night1, d)
+j = rd(os.path.join(d, "master", "journal.g0001"))
+rows = [l for l in j.split(b"\n") if l]
+fcrs = [r for r in rows if r[18:30].rstrip() == b"FEE-XFR-01" and r[30:33] == b"FEE" and r[61:62] == b"-"]
+j = j.replace(fcrs[0], fcrs[0][:62] + b"%015d" % (int(fcrs[0][62:77]) - 1) + fcrs[0][77:], 1)
+j = j.replace(fcrs[1], fcrs[1][:62] + b"%015d" % (int(fcrs[1][62:77]) + 1) + fcrs[1][77:], 1)
+add_bal(d, 1, fcrs[0][45:53], 1)
+add_bal(d, 1, fcrs[1][45:53], -1)
+wr(os.path.join(d, "master", "journal.g0001"), j)
+reseal(d, 1, 1)
+expect_fail("wrong-fee-split", d, "Fee mismatch against sealed fee schedule")
+
+# 3d. Omitted standing order (STND-000001 removed from both sides, fully resealed)
+d = os.path.join(work, "omit-stnd")
+shutil.copytree(night1, d)
+j = rd(os.path.join(d, "master", "journal.g0001"))
+rows = [l for l in j.split(b"\n") if l]
+drop = [r for r in rows if r[18:30].rstrip() == b"STND-000001"]
+keep = [r for r in rows if r not in drop]
+for r in drop:
+    amt = int(r[62:77])
+    add_bal(d, 1, r[45:53], -amt if r[61:62] == b"+" else amt)
+wr(os.path.join(d, "master", "journal.g0001"), b"\n".join(keep) + b"\n")
+reseal(d, 1, 1)
+expect_fail("omitted-standing", d, "Standing order mismatch against sealed standing schedule")
+
+# 3e. Manifest version downgrade (g0001 is v2, g0002 rewritten as valid v1)
+d = os.path.join(work, "downgrade")
+shutil.copytree(bank, d)
+reseal(d, 2, 3, ver_override={2: 1, 3: 2})
+for k in ("rates", "fees", "standing"):
+    os.remove(os.path.join(d, "master", f"{k}.g0002"))
+expect_fail("manifest-downgrade", d, "Manifest version downgrade from 2 to 1")
+
+# 3f. Forward upgrade path: g0001 is v1, g0002 and g0003 are v2 -> MUST PASS
+d = os.path.join(work, "upgrade")
+shutil.copytree(bank, d)
+reseal(d, 1, 3, ver_override={1: 1, 2: 2, 3: 2})
+for k in ("rates", "fees", "standing"):
+    os.remove(os.path.join(d, "master", f"{k}.g0001"))
+must(d, "ledgerbol-verify")
+
+print("PASS: All sealed-schedule tamper, omission, downgrade, and v1->v2 upgrade tests passed")
+PYEOF
+    rm -rf "$work"
+}
+
 # Usage: ./build.sh bench [micro|scaling|hot|growth|pair ...]   (default: all four)
 # Suites run one after another: running them together would distort the timings.
 run_benchmarks() {
@@ -4003,7 +4255,7 @@ run_tests() {
     run_phosphor_test
     beside "Standard LMS" run_lms_tests run_lms_vectors
     beside "Witnesses and the Night Shift" run_witness_tests run_night_shift
-    beside "Ledgers and tools" run_ledger_corpus run_cli_hardening_tests run_evidence_review_tests run_file_block_tests
+    beside "Ledgers and tools" run_ledger_corpus run_sealed_schedule_tests run_cli_hardening_tests run_evidence_review_tests run_file_block_tests
     beside "Batch rules" run_reference_tests run_batch_hardening_tests run_approval_tests
     for bin_test in bin/test-math bin/test-rounding-drift bin/test-sha256 bin/test-sha512 bin/test-sha3-512 bin/test-negzero bin/test-merkle bin/test-conformance bin/test-pq; do
         if [ -x "$bin_test" ]; then
