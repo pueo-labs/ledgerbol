@@ -3465,6 +3465,7 @@ run_wave22_tests() {
     fi
     echo "=== Running Waves 22 & 23 (#10, #12): hot account, interrupted close, growing ledger, checkpoint (tiny, no timing gate) ==="
     bash tools/check-pair-report.sh
+    python3 -B tools/check-pair-trial.py
     bash tools/bench.sh smoke
 }
 

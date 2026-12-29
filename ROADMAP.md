@@ -28,8 +28,11 @@ ledgerbol is a deterministic, replayable gate between untrusted agent proposals 
   need their own dependency rules before expanding the scope.
 - [Compare two builds](docs/benchmarks.md#compare-two-local-builds-on-identical-work)
   on the same synthetic input ([#45](https://github.com/pueo-labs/ledgerbol/issues/45)).
-  Next measure false alarms with identical builds before using the ranked
-  differences for performance decisions.
+  Frozen 20-comparison trial (`ORDER_SEED=20261229`, 20 pairs per case,
+  zero new product code) measured 0/10 false alarms on identical builds,
+  10/10 exact single-phase localizations with 0 unaffected phases flagged
+  and 0 order conflicts, and 0/10 phase localizations for the wall-only
+  control. Blinded human reviewer timing (Step 4) remains open.
 
 ## Wave 34: The Night Shift (complete in v5.5.0)
 
