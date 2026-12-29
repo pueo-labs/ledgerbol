@@ -246,7 +246,11 @@ COPY "sched-rec.cpy".
 01  WS-MF-H-STND              PIC X(64) VALUE SPACES.
 01  WS-MF-H-RPT               PIC X(64) VALUE SPACES.
 01  WS-MF-H-GRP               PIC X(64) VALUE SPACES.
+01  WS-MF-H-INBOX             PIC X(64) VALUE SPACES.
 01  WS-MF-PARENT              PIC X(64) VALUE SPACES.
+01  WS-DECISIONS-OPT          PIC 9 VALUE 0.
+01  WS-DEC-OK                 PIC 9 VALUE 0.
+01  WS-DEC-REASON             PIC X(96) VALUE SPACES.
 01  WS-MF-CHAIN               PIC X(64) VALUE SPACES.
 01  WS-MF-SEAL-FILE           PIC X(64) VALUE SPACES.
 01  WS-MF-SEAL-CALC           PIC X(64) VALUE SPACES.
@@ -548,6 +552,7 @@ MAIN-PARA.
     MOVE 0 TO WS-VRD-RESUMED
     IF WS-VRD-PRESENT = 1 AND WS-VRD-OK = 1 AND WS-VRD-VER-MISMATCH = 0
         AND WS-FAILED = 0 AND WS-HIST-OUT = SPACES AND WS-WPOL-PATH = SPACES
+        AND WS-DECISIONS-OPT = 0
         AND (WS-CHK-IN = SPACES OR WS-CHK-GEN >= WS-VRD-GEN)
         MOVE 1 TO WS-VRD-RESUMED
     END-IF
@@ -782,6 +787,13 @@ PARSE-VERIFY-ARGS.
                 MOVE "D" TO WS-EXPECT-CHK
             WHEN WS-ARG-UP = "--VERDICT"
                 MOVE "V" TO WS-EXPECT-CHK
+            WHEN WS-ARG-UP = "--DECISIONS"
+                IF WS-DECISIONS-OPT = 1
+                    DISPLAY "VERIFY USAGE ERROR: Duplicate --decisions option" UPON SYSERR
+                    MOVE 2 TO RETURN-CODE
+                    STOP RUN
+                END-IF
+                MOVE 1 TO WS-DECISIONS-OPT
             WHEN OTHER
                 DISPLAY "VERIFY USAGE ERROR: Unknown argument: " FUNCTION TRIM(WS-ARG-VAL)
                     UPON SYSERR
@@ -1628,7 +1640,13 @@ VERIFY-GEN-MANIFEST.
             MOVE 0 TO WS-GEN-OK
             PERFORM COUNT-FAILURE
         ELSE
-            MOVE WS-GEN TO WS-NO-MANIF-GEN
+            IF WS-DECISIONS-OPT = 1
+                DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: --decisions requires MF-VER|4 sealed inputs (manifest missing)"
+                MOVE 0 TO WS-GEN-OK
+                PERFORM COUNT-FAILURE
+            ELSE
+                MOVE WS-GEN TO WS-NO-MANIF-GEN
+            END-IF
         END-IF
         EXIT PARAGRAPH
     END-IF
@@ -1637,7 +1655,8 @@ VERIFY-GEN-MANIFEST.
     MOVE SPACES TO WS-MF-H-MAST WS-MF-H-JRN WS-MF-H-HOLD WS-MF-H-PEND
                    WS-MF-H-REJ WS-MF-H-HTLC WS-MF-H-MERK WS-MF-H-PQ
                    WS-MF-H-RPL WS-MF-H-SUM WS-MF-H-RATES WS-MF-H-FEES
-                   WS-MF-H-STND WS-MF-H-RPT WS-MF-H-GRP WS-MF-PARENT WS-MF-CHAIN
+                   WS-MF-H-STND WS-MF-H-RPT WS-MF-H-GRP WS-MF-H-INBOX
+                   WS-MF-PARENT WS-MF-CHAIN
                    WS-MF-SEAL-FILE WS-MF-GEN-FILE WS-MF-DATE-FILE
     MOVE 0 TO WS-EOF WS-MF-LINES WS-MF-BYTES WS-MF-VER-OK WS-MF-VER WS-MF-LEDGER-OK
     PERFORM UNTIL WS-EOF = 1
@@ -1645,7 +1664,7 @@ VERIFY-GEN-MANIFEST.
             AT END MOVE 1 TO WS-EOF
             NOT AT END
                 ADD 1 TO WS-MF-LINES
-                IF WS-MF-LINES > 22 EXIT PERFORM END-IF
+                IF WS-MF-LINES > 23 EXIT PERFORM END-IF
                 ADD FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-MF-BYTES
                 EVALUATE TRUE
                     WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-VER|1"
@@ -1656,6 +1675,9 @@ VERIFY-GEN-MANIFEST.
                     WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-VER|3"
                         MOVE 1 TO WS-MF-VER-OK
                         MOVE 3 TO WS-MF-VER
+                    WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-VER|4"
+                        MOVE 1 TO WS-MF-VER-OK
+                        MOVE 4 TO WS-MF-VER
                     WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3"
                         MOVE 1 TO WS-MF-LEDGER-OK
                     WHEN FD-MANIF-REC(1:7) = "MF-GEN|"
@@ -1694,6 +1716,8 @@ VERIFY-GEN-MANIFEST.
                         MOVE FD-MANIF-REC(15:64) TO WS-MF-H-RPT
                     WHEN FD-MANIF-REC(1:14) = "MF-SHA|GROUPS|"
                         MOVE FD-MANIF-REC(15:64) TO WS-MF-H-GRP
+                    WHEN FD-MANIF-REC(1:13) = "MF-SHA|INBOX|"
+                        MOVE FD-MANIF-REC(14:64) TO WS-MF-H-INBOX
                     WHEN FD-MANIF-REC(1:9) = "MF-CHAIN|"
                         MOVE FD-MANIF-REC(10:64) TO WS-MF-CHAIN
                     WHEN FD-MANIF-REC(1:8) = "MF-SEAL|"
@@ -1709,15 +1733,21 @@ VERIFY-GEN-MANIFEST.
     END-PERFORM
     CLOSE MANIF-FILE
 
-    *> Once a generation uses manifest version 2 or 3, a later generation may not step back
+    *> Once a generation uses manifest version 2, 3, or 4, a later generation may not step back
     IF WS-MF-VER = 1 AND WS-MF-V2-SEEN = 1
         DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest version downgrade from 2 to 1"
         MOVE 0 TO WS-GEN-OK
         PERFORM COUNT-FAILURE
         EXIT PARAGRAPH
     END-IF
-    IF WS-MF-VER < 3 AND WS-MF-V2-SEEN >= 2
+    IF WS-MF-VER < 3 AND WS-MF-V2-SEEN = 2
         DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest version downgrade from 3 to " WS-MF-VER
+        MOVE 0 TO WS-GEN-OK
+        PERFORM COUNT-FAILURE
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-MF-VER < 4 AND WS-MF-V2-SEEN >= 3
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest version downgrade from 4 to " WS-MF-VER
         MOVE 0 TO WS-GEN-OK
         PERFORM COUNT-FAILURE
         EXIT PARAGRAPH
@@ -1725,8 +1755,11 @@ VERIFY-GEN-MANIFEST.
     IF WS-MF-VER = 2 AND WS-MF-V2-SEEN < 1
         MOVE 1 TO WS-MF-V2-SEEN
     END-IF
-    IF WS-MF-VER = 3
+    IF WS-MF-VER = 3 AND WS-MF-V2-SEEN < 2
         MOVE 2 TO WS-MF-V2-SEEN
+    END-IF
+    IF WS-MF-VER = 4
+        MOVE 3 TO WS-MF-V2-SEEN
     END-IF
 
     *> Every value has a fixed width, so one stray byte anywhere changes the total
@@ -1734,6 +1767,7 @@ VERIFY-GEN-MANIFEST.
         OR (WS-MF-VER = 1 AND (WS-MF-LINES NOT = 17 OR WS-MF-BYTES NOT = 1067))
         OR (WS-MF-VER = 2 AND (WS-MF-LINES NOT = 20 OR WS-MF-BYTES NOT = 1300))
         OR (WS-MF-VER = 3 AND (WS-MF-LINES NOT = 22 OR WS-MF-BYTES NOT = 1456))
+        OR (WS-MF-VER = 4 AND (WS-MF-LINES NOT = 23 OR WS-MF-BYTES NOT = 1533))
         OR WS-MF-LEDGER-OK = 0
         OR WS-MF-GEN-FILE NOT = WS-GEN-STR
         OR WS-MF-DATE-FILE NOT = WS-BUS-DATE
@@ -1849,7 +1883,7 @@ VERIFY-GEN-MANIFEST.
         END-IF
     END-IF
 
-    IF WS-MF-VER = 3
+    IF WS-MF-VER >= 3
         MOVE SPACES TO WS-MF-PATH
         STRING "master/repeat.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MF-PATH
         PERFORM CHECK-MF-FILE-HASH
@@ -1864,6 +1898,17 @@ VERIFY-GEN-MANIFEST.
         PERFORM CHECK-MF-FILE-HASH
         IF WS-MF-ACT-HASH NOT = WS-MF-H-GRP
             DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest GROUPS digest mismatch"
+            MOVE 0 TO WS-GEN-OK
+            PERFORM COUNT-FAILURE
+        END-IF
+    END-IF
+
+    IF WS-MF-VER = 4
+        MOVE SPACES TO WS-MF-PATH
+        STRING "master/inbox.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MF-PATH
+        PERFORM CHECK-MF-FILE-HASH
+        IF WS-MF-ACT-HASH NOT = WS-MF-H-INBOX
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Manifest INBOX digest mismatch"
             MOVE 0 TO WS-GEN-OK
             PERFORM COUNT-FAILURE
         END-IF
@@ -1893,16 +1938,29 @@ VERIFY-GEN-MANIFEST.
             END-STRING
             MOVE 1017 TO WS-SHA-LEN
         ELSE
-            STRING "MF-V3|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-STR "|" WS-BUS-DATE "|"
-                   WS-MF-PARENT "|" WS-MF-H-MAST "|" WS-MF-H-JRN "|"
-                   WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
-                   WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
-                   WS-MF-H-RATES "|" WS-MF-H-FEES "|" WS-MF-H-STND "|"
-                   WS-MF-H-RPT "|" WS-MF-H-GRP "|"
-                   WS-MF-CHAIN
-                DELIMITED BY SIZE INTO WS-SHA-DATA
-            END-STRING
-            MOVE 1147 TO WS-SHA-LEN
+            IF WS-MF-VER = 3
+                STRING "MF-V3|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-STR "|" WS-BUS-DATE "|"
+                       WS-MF-PARENT "|" WS-MF-H-MAST "|" WS-MF-H-JRN "|"
+                       WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
+                       WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
+                       WS-MF-H-RATES "|" WS-MF-H-FEES "|" WS-MF-H-STND "|"
+                       WS-MF-H-RPT "|" WS-MF-H-GRP "|"
+                       WS-MF-CHAIN
+                    DELIMITED BY SIZE INTO WS-SHA-DATA
+                END-STRING
+                MOVE 1147 TO WS-SHA-LEN
+            ELSE
+                STRING "MF-V4|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-STR "|" WS-BUS-DATE "|"
+                       WS-MF-PARENT "|" WS-MF-H-MAST "|" WS-MF-H-JRN "|"
+                       WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
+                       WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
+                       WS-MF-H-RATES "|" WS-MF-H-FEES "|" WS-MF-H-STND "|"
+                       WS-MF-H-RPT "|" WS-MF-H-GRP "|" WS-MF-H-INBOX "|"
+                       WS-MF-CHAIN
+                    DELIMITED BY SIZE INTO WS-SHA-DATA
+                END-STRING
+                MOVE 1212 TO WS-SHA-LEN
+            END-IF
         END-IF
     END-IF
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-SEAL-CALC WS-SHA-ERR
@@ -1939,18 +1997,34 @@ VERIFY-GEN-MANIFEST.
                    "MF-CHAIN|" WS-MF-CHAIN X"0A" "MF-SEAL|" WS-MF-SEAL-FILE X"0A"
                 DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
         ELSE
-            STRING "MF-VER|3" X"0A" "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3" X"0A"
-                   "MF-GEN|" WS-GEN-STR X"0A" "MF-DATE|" WS-BUS-DATE X"0A" "MF-PARENT|" WS-MF-PARENT X"0A"
-                   "MF-SHA|MASTER|"   WS-MF-H-MAST  X"0A" "MF-SHA|JOURNAL|"  WS-MF-H-JRN   X"0A"
-                   "MF-SHA|HOLDS|"    WS-MF-H-HOLD  X"0A" "MF-SHA|PENDING|"  WS-MF-H-PEND  X"0A"
-                   "MF-SHA|REJECTS|"  WS-MF-H-REJ   X"0A" "MF-SHA|HTLC|"     WS-MF-H-HTLC  X"0A"
-                   "MF-SHA|MERKLE|"   WS-MF-H-MERK  X"0A" "MF-SHA|PQKEYS|"   WS-MF-H-PQ    X"0A"
-                   "MF-SHA|REPLAY|"   WS-MF-H-RPL   X"0A" "MF-SHA|SUMMARY|"  WS-MF-H-SUM   X"0A"
-                   "MF-SHA|RATES|"    WS-MF-H-RATES X"0A" "MF-SHA|FEES|"     WS-MF-H-FEES  X"0A"
-                   "MF-SHA|STANDING|" WS-MF-H-STND  X"0A"
-                   "MF-SHA|REPEAT|"   WS-MF-H-RPT   X"0A" "MF-SHA|GROUPS|"   WS-MF-H-GRP   X"0A"
-                   "MF-CHAIN|" WS-MF-CHAIN X"0A" "MF-SEAL|" WS-MF-SEAL-FILE X"0A"
-                DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
+            IF WS-MF-VER = 3
+                STRING "MF-VER|3" X"0A" "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3" X"0A"
+                       "MF-GEN|" WS-GEN-STR X"0A" "MF-DATE|" WS-BUS-DATE X"0A" "MF-PARENT|" WS-MF-PARENT X"0A"
+                       "MF-SHA|MASTER|"   WS-MF-H-MAST  X"0A" "MF-SHA|JOURNAL|"  WS-MF-H-JRN   X"0A"
+                       "MF-SHA|HOLDS|"    WS-MF-H-HOLD  X"0A" "MF-SHA|PENDING|"  WS-MF-H-PEND  X"0A"
+                       "MF-SHA|REJECTS|"  WS-MF-H-REJ   X"0A" "MF-SHA|HTLC|"     WS-MF-H-HTLC  X"0A"
+                       "MF-SHA|MERKLE|"   WS-MF-H-MERK  X"0A" "MF-SHA|PQKEYS|"   WS-MF-H-PQ    X"0A"
+                       "MF-SHA|REPLAY|"   WS-MF-H-RPL   X"0A" "MF-SHA|SUMMARY|"  WS-MF-H-SUM   X"0A"
+                       "MF-SHA|RATES|"    WS-MF-H-RATES X"0A" "MF-SHA|FEES|"     WS-MF-H-FEES  X"0A"
+                       "MF-SHA|STANDING|" WS-MF-H-STND  X"0A"
+                       "MF-SHA|REPEAT|"   WS-MF-H-RPT   X"0A" "MF-SHA|GROUPS|"   WS-MF-H-GRP   X"0A"
+                       "MF-CHAIN|" WS-MF-CHAIN X"0A" "MF-SEAL|" WS-MF-SEAL-FILE X"0A"
+                    DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
+            ELSE
+                STRING "MF-VER|4" X"0A" "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3" X"0A"
+                       "MF-GEN|" WS-GEN-STR X"0A" "MF-DATE|" WS-BUS-DATE X"0A" "MF-PARENT|" WS-MF-PARENT X"0A"
+                       "MF-SHA|MASTER|"   WS-MF-H-MAST  X"0A" "MF-SHA|JOURNAL|"  WS-MF-H-JRN   X"0A"
+                       "MF-SHA|HOLDS|"    WS-MF-H-HOLD  X"0A" "MF-SHA|PENDING|"  WS-MF-H-PEND  X"0A"
+                       "MF-SHA|REJECTS|"  WS-MF-H-REJ   X"0A" "MF-SHA|HTLC|"     WS-MF-H-HTLC  X"0A"
+                       "MF-SHA|MERKLE|"   WS-MF-H-MERK  X"0A" "MF-SHA|PQKEYS|"   WS-MF-H-PQ    X"0A"
+                       "MF-SHA|REPLAY|"   WS-MF-H-RPL   X"0A" "MF-SHA|SUMMARY|"  WS-MF-H-SUM   X"0A"
+                       "MF-SHA|RATES|"    WS-MF-H-RATES X"0A" "MF-SHA|FEES|"     WS-MF-H-FEES  X"0A"
+                       "MF-SHA|STANDING|" WS-MF-H-STND  X"0A"
+                       "MF-SHA|REPEAT|"   WS-MF-H-RPT   X"0A" "MF-SHA|GROUPS|"   WS-MF-H-GRP   X"0A"
+                       "MF-SHA|INBOX|"    WS-MF-H-INBOX X"0A"
+                       "MF-CHAIN|" WS-MF-CHAIN X"0A" "MF-SEAL|" WS-MF-SEAL-FILE X"0A"
+                    DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
+            END-IF
         END-IF
     END-IF
     MOVE WS-MANIF-PATH TO WS-MF-PATH
@@ -1963,6 +2037,23 @@ VERIFY-GEN-MANIFEST.
 
     IF WS-MF-VER >= 2 AND WS-GEN-OK = 1
         PERFORM VERIFY-GEN-SCHEDULES
+    END-IF
+
+    IF WS-DECISIONS-OPT = 1 AND WS-GEN-OK = 1
+        IF WS-MF-VER < 4
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: --decisions requires MF-VER|4 sealed inputs (found MF-VER|"
+                    WS-MF-VER ")"
+            MOVE 0 TO WS-GEN-OK
+            PERFORM COUNT-FAILURE
+        ELSE
+            CALL "DECIDE-GEN" USING WS-GEN WS-BUS-DATE WS-DEC-OK WS-DEC-REASON
+            IF WS-DEC-OK = 0
+                DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Decision replay disagreed ("
+                        FUNCTION TRIM(WS-DEC-REASON) ")"
+                MOVE 0 TO WS-GEN-OK
+                PERFORM COUNT-FAILURE
+            END-IF
+        END-IF
     END-IF
     .
 
@@ -2706,7 +2797,7 @@ LOAD-VERDICT.
             OR (WS-VRD-LINE1(287:1) NOT = "0" AND WS-VRD-LINE1(287:1) NOT = "1")
             OR (WS-VRD-LINE1(288:1) NOT = "0" AND WS-VRD-LINE1(288:1) NOT = "1")
             OR (WS-VRD-LINE1(289:1) NOT = "0" AND WS-VRD-LINE1(289:1) NOT = "1"
-                AND WS-VRD-LINE1(289:1) NOT = "2")
+                AND WS-VRD-LINE1(289:1) NOT = "2" AND WS-VRD-LINE1(289:1) NOT = "3")
             OR WS-VRD-LINE1(290:1) NOT = "|"
             OR WS-VRD-LINE1(291:4) IS NOT NUMERIC
             OR WS-VRD-LINE1(295:1) NOT = "|"
@@ -2975,7 +3066,8 @@ VERIFY-VERDICT-MANIFEST.
     MOVE SPACES TO WS-MF-H-MAST WS-MF-H-JRN WS-MF-H-HOLD WS-MF-H-PEND
                    WS-MF-H-REJ WS-MF-H-HTLC WS-MF-H-MERK WS-MF-H-PQ
                    WS-MF-H-RPL WS-MF-H-SUM WS-MF-H-RATES WS-MF-H-FEES
-                   WS-MF-H-STND WS-MF-H-RPT WS-MF-H-GRP WS-MF-PARENT WS-MF-CHAIN
+                   WS-MF-H-STND WS-MF-H-RPT WS-MF-H-GRP WS-MF-H-INBOX
+                   WS-MF-PARENT WS-MF-CHAIN
                    WS-MF-SEAL-FILE WS-MF-GEN-FILE WS-MF-DATE-FILE
     MOVE 0 TO WS-EOF WS-MF-LINES WS-MF-BYTES WS-MF-VER-OK WS-MF-VER WS-MF-LEDGER-OK
     PERFORM UNTIL WS-EOF = 1
@@ -2983,7 +3075,7 @@ VERIFY-VERDICT-MANIFEST.
             AT END MOVE 1 TO WS-EOF
             NOT AT END
                 ADD 1 TO WS-MF-LINES
-                IF WS-MF-LINES > 22 EXIT PERFORM END-IF
+                IF WS-MF-LINES > 23 EXIT PERFORM END-IF
                 ADD FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-MF-BYTES
                 EVALUATE TRUE
                     WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-VER|1"
@@ -2994,6 +3086,9 @@ VERIFY-VERDICT-MANIFEST.
                     WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-VER|3"
                         MOVE 1 TO WS-MF-VER-OK
                         MOVE 3 TO WS-MF-VER
+                    WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-VER|4"
+                        MOVE 1 TO WS-MF-VER-OK
+                        MOVE 4 TO WS-MF-VER
                     WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3"
                         MOVE 1 TO WS-MF-LEDGER-OK
                     WHEN FD-MANIF-REC(1:7) = "MF-GEN|"
@@ -3032,6 +3127,8 @@ VERIFY-VERDICT-MANIFEST.
                         MOVE FD-MANIF-REC(15:64) TO WS-MF-H-RPT
                     WHEN FD-MANIF-REC(1:14) = "MF-SHA|GROUPS|"
                         MOVE FD-MANIF-REC(15:64) TO WS-MF-H-GRP
+                    WHEN FD-MANIF-REC(1:13) = "MF-SHA|INBOX|"
+                        MOVE FD-MANIF-REC(14:64) TO WS-MF-H-INBOX
                     WHEN FD-MANIF-REC(1:9) = "MF-CHAIN|"
                         MOVE FD-MANIF-REC(10:64) TO WS-MF-CHAIN
                     WHEN FD-MANIF-REC(1:8) = "MF-SEAL|"
@@ -3049,10 +3146,12 @@ VERIFY-VERDICT-MANIFEST.
     IF WS-MF-VER-OK = 1
         AND ((WS-MF-VER = 1 AND WS-MF-LINES = 17 AND WS-MF-BYTES = 1067)
              OR (WS-MF-VER = 2 AND WS-MF-LINES = 20 AND WS-MF-BYTES = 1300)
-             OR (WS-MF-VER = 3 AND WS-MF-LINES = 22 AND WS-MF-BYTES = 1456))
+             OR (WS-MF-VER = 3 AND WS-MF-LINES = 22 AND WS-MF-BYTES = 1456)
+             OR (WS-MF-VER = 4 AND WS-MF-LINES = 23 AND WS-MF-BYTES = 1533))
         AND (WS-VRD-FLAGS(4:1) = "0"
              OR (WS-VRD-FLAGS(4:1) = "1" AND WS-MF-VER >= 2)
-             OR (WS-VRD-FLAGS(4:1) = "2" AND WS-MF-VER = 3))
+             OR (WS-VRD-FLAGS(4:1) = "2" AND WS-MF-VER >= 3)
+             OR (WS-VRD-FLAGS(4:1) = "3" AND WS-MF-VER = 4))
         AND WS-MF-LEDGER-OK = 1
         AND WS-MF-GEN-FILE = WS-GEN-STR
         AND WS-MF-DATE-FILE = WS-VRD-DATE
@@ -3082,16 +3181,29 @@ VERIFY-VERDICT-MANIFEST.
                 END-STRING
                 MOVE 1017 TO WS-SHA-LEN
             ELSE
-                STRING "MF-V3|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-STR "|" WS-VRD-DATE "|"
-                       WS-MF-PARENT "|" WS-MF-H-MAST "|" WS-MF-H-JRN "|"
-                       WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
-                       WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
-                       WS-MF-H-RATES "|" WS-MF-H-FEES "|" WS-MF-H-STND "|"
-                       WS-MF-H-RPT "|" WS-MF-H-GRP "|"
-                       WS-MF-CHAIN
-                    DELIMITED BY SIZE INTO WS-SHA-DATA
-                END-STRING
-                MOVE 1147 TO WS-SHA-LEN
+                IF WS-MF-VER = 3
+                    STRING "MF-V3|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-STR "|" WS-VRD-DATE "|"
+                           WS-MF-PARENT "|" WS-MF-H-MAST "|" WS-MF-H-JRN "|"
+                           WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
+                           WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
+                           WS-MF-H-RATES "|" WS-MF-H-FEES "|" WS-MF-H-STND "|"
+                           WS-MF-H-RPT "|" WS-MF-H-GRP "|"
+                           WS-MF-CHAIN
+                        DELIMITED BY SIZE INTO WS-SHA-DATA
+                    END-STRING
+                    MOVE 1147 TO WS-SHA-LEN
+                ELSE
+                    STRING "MF-V4|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-STR "|" WS-VRD-DATE "|"
+                           WS-MF-PARENT "|" WS-MF-H-MAST "|" WS-MF-H-JRN "|"
+                           WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
+                           WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
+                           WS-MF-H-RATES "|" WS-MF-H-FEES "|" WS-MF-H-STND "|"
+                           WS-MF-H-RPT "|" WS-MF-H-GRP "|" WS-MF-H-INBOX "|"
+                           WS-MF-CHAIN
+                        DELIMITED BY SIZE INTO WS-SHA-DATA
+                    END-STRING
+                    MOVE 1212 TO WS-SHA-LEN
+                END-IF
             END-IF
         END-IF
         CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-SEAL-CALC WS-SHA-ERR
@@ -3122,18 +3234,34 @@ VERIFY-VERDICT-MANIFEST.
                            "MF-CHAIN|" WS-MF-CHAIN X"0A" "MF-SEAL|" WS-MF-SEAL-FILE X"0A"
                         DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
                 ELSE
-                    STRING "MF-VER|3" X"0A" "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3" X"0A"
-                           "MF-GEN|" WS-GEN-STR X"0A" "MF-DATE|" WS-VRD-DATE X"0A" "MF-PARENT|" WS-MF-PARENT X"0A"
-                           "MF-SHA|MASTER|"   WS-MF-H-MAST  X"0A" "MF-SHA|JOURNAL|"  WS-MF-H-JRN   X"0A"
-                           "MF-SHA|HOLDS|"    WS-MF-H-HOLD  X"0A" "MF-SHA|PENDING|"  WS-MF-H-PEND  X"0A"
-                           "MF-SHA|REJECTS|"  WS-MF-H-REJ   X"0A" "MF-SHA|HTLC|"     WS-MF-H-HTLC  X"0A"
-                           "MF-SHA|MERKLE|"   WS-MF-H-MERK  X"0A" "MF-SHA|PQKEYS|"   WS-MF-H-PQ    X"0A"
-                           "MF-SHA|REPLAY|"   WS-MF-H-RPL   X"0A" "MF-SHA|SUMMARY|"  WS-MF-H-SUM   X"0A"
-                           "MF-SHA|RATES|"    WS-MF-H-RATES X"0A" "MF-SHA|FEES|"     WS-MF-H-FEES  X"0A"
-                           "MF-SHA|STANDING|" WS-MF-H-STND  X"0A"
-                           "MF-SHA|REPEAT|"   WS-MF-H-RPT   X"0A" "MF-SHA|GROUPS|"   WS-MF-H-GRP   X"0A"
-                           "MF-CHAIN|" WS-MF-CHAIN X"0A" "MF-SEAL|" WS-MF-SEAL-FILE X"0A"
-                        DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
+                    IF WS-MF-VER = 3
+                        STRING "MF-VER|3" X"0A" "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3" X"0A"
+                               "MF-GEN|" WS-GEN-STR X"0A" "MF-DATE|" WS-VRD-DATE X"0A" "MF-PARENT|" WS-MF-PARENT X"0A"
+                               "MF-SHA|MASTER|"   WS-MF-H-MAST  X"0A" "MF-SHA|JOURNAL|"  WS-MF-H-JRN   X"0A"
+                               "MF-SHA|HOLDS|"    WS-MF-H-HOLD  X"0A" "MF-SHA|PENDING|"  WS-MF-H-PEND  X"0A"
+                               "MF-SHA|REJECTS|"  WS-MF-H-REJ   X"0A" "MF-SHA|HTLC|"     WS-MF-H-HTLC  X"0A"
+                               "MF-SHA|MERKLE|"   WS-MF-H-MERK  X"0A" "MF-SHA|PQKEYS|"   WS-MF-H-PQ    X"0A"
+                               "MF-SHA|REPLAY|"   WS-MF-H-RPL   X"0A" "MF-SHA|SUMMARY|"  WS-MF-H-SUM   X"0A"
+                               "MF-SHA|RATES|"    WS-MF-H-RATES X"0A" "MF-SHA|FEES|"     WS-MF-H-FEES  X"0A"
+                               "MF-SHA|STANDING|" WS-MF-H-STND  X"0A"
+                               "MF-SHA|REPEAT|"   WS-MF-H-RPT   X"0A" "MF-SHA|GROUPS|"   WS-MF-H-GRP   X"0A"
+                               "MF-CHAIN|" WS-MF-CHAIN X"0A" "MF-SEAL|" WS-MF-SEAL-FILE X"0A"
+                            DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
+                    ELSE
+                        STRING "MF-VER|4" X"0A" "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3" X"0A"
+                               "MF-GEN|" WS-GEN-STR X"0A" "MF-DATE|" WS-VRD-DATE X"0A" "MF-PARENT|" WS-MF-PARENT X"0A"
+                               "MF-SHA|MASTER|"   WS-MF-H-MAST  X"0A" "MF-SHA|JOURNAL|"  WS-MF-H-JRN   X"0A"
+                               "MF-SHA|HOLDS|"    WS-MF-H-HOLD  X"0A" "MF-SHA|PENDING|"  WS-MF-H-PEND  X"0A"
+                               "MF-SHA|REJECTS|"  WS-MF-H-REJ   X"0A" "MF-SHA|HTLC|"     WS-MF-H-HTLC  X"0A"
+                               "MF-SHA|MERKLE|"   WS-MF-H-MERK  X"0A" "MF-SHA|PQKEYS|"   WS-MF-H-PQ    X"0A"
+                               "MF-SHA|REPLAY|"   WS-MF-H-RPL   X"0A" "MF-SHA|SUMMARY|"  WS-MF-H-SUM   X"0A"
+                               "MF-SHA|RATES|"    WS-MF-H-RATES X"0A" "MF-SHA|FEES|"     WS-MF-H-FEES  X"0A"
+                               "MF-SHA|STANDING|" WS-MF-H-STND  X"0A"
+                               "MF-SHA|REPEAT|"   WS-MF-H-RPT   X"0A" "MF-SHA|GROUPS|"   WS-MF-H-GRP   X"0A"
+                               "MF-SHA|INBOX|"    WS-MF-H-INBOX X"0A"
+                               "MF-CHAIN|" WS-MF-CHAIN X"0A" "MF-SEAL|" WS-MF-SEAL-FILE X"0A"
+                            DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
+                    END-IF
                 END-IF
             END-IF
             MOVE WS-MANIF-PATH TO WS-MF-PATH
