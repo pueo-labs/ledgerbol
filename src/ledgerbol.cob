@@ -643,6 +643,10 @@ SHOW-ONE-PENDING.
     MOVE PEND-MEMO TO WS-SAFE-TEXT
     PERFORM MAKE-SAFE
     DISPLAY "  Memo      : " FUNCTION TRIM(WS-SAFE-TEXT)
+    IF PEND-MEMO(1:7) = "RPTGRP|"
+        DISPLAY "  Group     : " PEND-MEMO(12:4) " payments held as one decision (rule K="
+                PEND-MEMO(19:3) ")"
+    END-IF
     IF WS-UNSAFE = 1
         DISPLAY "  WARNING   : a character that cannot be shown safely appears as ?"
     END-IF
@@ -891,6 +895,8 @@ DO-EXPLAIN.
             DISPLAY "E047: POLICY|STRICT violation (unsigned principal, v1 downgrade, or SHA-512 dual-hash mismatch)."
         WHEN "H001"
             DISPLAY "H001: Held in HITL approval suspense queue. Awaiting operator APR or REJ in next batch."
+        WHEN "H002"
+            DISPLAY "H002: Repeating payment group held for approval (same payee/amount count > K). Decide once (ledgerbol pending)."
         WHEN "L001"
             DISPLAY "L001: Money-lab transfer refused: the loan is above the cap of 5 times the bank's capital."
         WHEN "L002"

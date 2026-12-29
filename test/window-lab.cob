@@ -37,6 +37,7 @@ WORKING-STORAGE SECTION.
 COPY "inbox-rec.cpy".
 COPY "jrn-rec.cpy".
 COPY "rej-rec.cpy".
+COPY "pend-rec.cpy".
 01  WS-FSTAT                  PIC XX VALUE SPACES.
 01  WS-PATH                   PIC X(256) VALUE SPACES.
 01  WS-MODE                   PIC X(8) VALUE SPACES.
@@ -82,10 +83,10 @@ COPY "rej-rec.cpy".
        10 TR-REC              PIC 9(4).
        10 TR-OUT              PIC X(1).
 
-01  FX-DATA                   PIC X(48)
-    VALUE "CLEAN   LOOP    PAYEE   AMOUNT  RETRY   LEAK    ".
+01  FX-DATA                   PIC X(80)
+    VALUE "CLEAN   LOOP    PAYEE   AMOUNT  RETRY   LEAK    KNOWN   LOOPJ   REPEAT  REPLOOP ".
 01  FX-TBL REDEFINES FX-DATA.
-    05 FX-NAME                PIC X(8) OCCURS 6 TIMES.
+    05 FX-NAME                PIC X(8) OCCURS 10 TIMES.
 01  DT-DATA                   PIC X(24) VALUE "000500600360072014402880".
 01  DT-TBL REDEFINES DT-DATA.
     05 DT-MIN                 PIC 9(4) OCCURS 6 TIMES.
@@ -100,7 +101,7 @@ COPY "rej-rec.cpy".
 01  AR-TBL REDEFINES AR-DATA.
     05 AR-NAME                PIC X(14) OCCURS 4 TIMES.
 01  SC-TBL.
-    05 SC-FAULT OCCURS 6 TIMES.
+    05 SC-FAULT OCCURS 10 TIMES.
        10 SC-DETECT OCCURS 6 TIMES.
           15 SC-ARM OCCURS 4 TIMES.
              20 SC-TRIALS     PIC 9(9) COMP-5.
@@ -136,13 +137,93 @@ COPY "rej-rec.cpy".
 *> A score line: numbers only, fixed columns
 01  SL-REC.
     05 SL-TAG                 PIC X(3) VALUE "WS1".
-    05 SL-FX                  PIC 9.
+    05 SL-FX                  PIC 9(2).
     05 SL-DX                  PIC 9.
     05 SL-AX                  PIC 9.
     05 SL-SEED                PIC 9(9).
     05 SL-MNY                 PIC 9(12) OCCURS 5 TIMES.
     05 SL-V                   PIC 9(6) OCCURS 5 TIMES.
     05 SL-WAIT                PIC 9(9).
+
+*> Bounded fictional reviewer queue replay (Issue #33 comment)
+01  WS-Q-MODE                 PIC X(8) VALUE SPACES.
+01  WS-Q-ARM                  PIC 9 VALUE 0.
+01  WS-Q-CNT                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-Q-TBL.
+    05 WS-Q-ITEM OCCURS 256 TIMES.
+       10 QI-ID               PIC X(12).
+       10 QI-DAY              PIC 9(1).
+       10 QI-EXP-DAY          PIC 9(1).
+       10 QI-KIND             PIC X(1).
+       10 QI-MEM-CNT          PIC 9(4) COMP-5.
+       10 QI-MNY-CENTS        PIC S9(15) COMP-3.
+       10 QI-BYTES            PIC 9(9) COMP-5.
+       10 QI-STAT             PIC X(1).
+       10 QI-AGE              PIC 9(4) COMP-5.
+01  WS-Q-BUDGET-DATA          PIC X(4) VALUE "1011".
+01  WS-Q-BUDGET-TBL REDEFINES WS-Q-BUDGET-DATA.
+    05 WS-Q-BUDGET            PIC 9 OCCURS 4 TIMES.
+01  WS-Q-LEFT                 PIC 9(2) COMP-5 VALUE 0.
+01  WS-Q-D                    PIC 9(2) COMP-5 VALUE 0.
+01  WS-Q-IDX                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-Q-FOUND                PIC 9 VALUE 0.
+01  WS-Q-GRP-ID               PIC X(12) VALUE SPACES.
+01  WS-Q-GRP-REF              PIC X(12) VALUE SPACES.
+01  WS-Q-LINE-LEN             PIC 9(4) COMP-5 VALUE 0.
+01  WS-Q-MNY-W-FIN            PIC S9(15) COMP-3 VALUE 0.
+01  WS-Q-MNY-V-FIN            PIC S9(15) COMP-3 VALUE 0.
+01  WS-Q-MNY-V-REF            PIC S9(15) COMP-3 VALUE 0.
+01  WS-Q-MNY-V-PND            PIC S9(15) COMP-3 VALUE 0.
+01  WS-Q-MNY-V-EXP            PIC S9(15) COMP-3 VALUE 0.
+01  WS-Q-V-FIN                PIC 9(6) VALUE 0.
+01  WS-Q-V-REF                PIC 9(6) VALUE 0.
+01  WS-Q-V-PND                PIC 9(6) VALUE 0.
+01  WS-Q-V-EXP                PIC 9(6) VALUE 0.
+01  WS-Q-DEC-NEED             PIC 9(6) VALUE 0.
+01  WS-Q-DEC-MADE             PIC 9(6) VALUE 0.
+01  WS-Q-AGE-SUM              PIC 9(6) VALUE 0.
+01  WS-Q-AGE-MAX              PIC 9(4) VALUE 0.
+01  WS-Q-MEM-TOT              PIC 9(6) VALUE 0.
+01  WS-Q-BYTES-TOT            PIC 9(9) VALUE 0.
+01  QL-REC.
+    05 QL-TAG                 PIC X(3) VALUE "WQ1".
+    05 QL-FX                  PIC 9(2).
+    05 QL-ARM                 PIC 9.
+    05 QL-SEED                PIC 9(9).
+    05 QL-W-FIN               PIC 9(12).
+    05 QL-V-FIN-MNY           PIC 9(12).
+    05 QL-V-REF-MNY           PIC 9(12).
+    05 QL-V-PND-MNY           PIC 9(12).
+    05 QL-V-EXP-MNY           PIC 9(12).
+    05 QL-V-FIN               PIC 9(6).
+    05 QL-V-REF               PIC 9(6).
+    05 QL-V-PND               PIC 9(6).
+    05 QL-V-EXP               PIC 9(6).
+    05 QL-DEC-NEED            PIC 9(6).
+    05 QL-DEC-MADE            PIC 9(6).
+    05 QL-AGE-SUM             PIC 9(6).
+    05 QL-AGE-MAX             PIC 9(4).
+    05 QL-MEM-TOT             PIC 9(6).
+    05 QL-BYTES-TOT           PIC 9(9).
+01  QS-TBL.
+    05 QS-FAULT OCCURS 10 TIMES.
+       10 QS-ARM OCCURS 2 TIMES.
+          15 QSA-TRIALS       PIC 9(9) COMP-5.
+          15 QSA-MNY-W-FIN    PIC S9(15) COMP-3.
+          15 QSA-MNY-V-FIN    PIC S9(15) COMP-3.
+          15 QSA-MNY-V-REF    PIC S9(15) COMP-3.
+          15 QSA-MNY-V-PND    PIC S9(15) COMP-3.
+          15 QSA-MNY-V-EXP    PIC S9(15) COMP-3.
+          15 QSA-V-FIN        PIC 9(9) COMP-5.
+          15 QSA-V-REF        PIC 9(9) COMP-5.
+          15 QSA-V-PND        PIC 9(9) COMP-5.
+          15 QSA-V-EXP        PIC 9(9) COMP-5.
+          15 QSA-DEC-NEED     PIC 9(9) COMP-5.
+          15 QSA-DEC-MADE     PIC 9(9) COMP-5.
+          15 QSA-AGE-SUM      PIC 9(9) COMP-5.
+          15 QSA-AGE-MAX      PIC 9(4) COMP-5.
+          15 QSA-MEM-TOT      PIC 9(9) COMP-5.
+          15 QSA-BYTES-TOT    PIC 9(12) COMP-5.
 
 01  WS-MNY-MEAN               PIC S9(13)V99 COMP-3 VALUE 0.
 01  WS-MNY-EDIT               PIC Z,ZZZ,ZZ9.99.
@@ -155,7 +236,7 @@ COPY "rej-rec.cpy".
 PROCEDURE DIVISION.
 MAIN-PARA.
     ACCEPT WS-MODE FROM ARGUMENT-VALUE
-    INITIALIZE SC-TBL
+    INITIALIZE SC-TBL QS-TBL
     EVALUATE WS-MODE
         WHEN "GEN"
             PERFORM READ-TRIAL-ARGS
@@ -166,12 +247,20 @@ MAIN-PARA.
             ACCEPT WS-CAPS FROM ARGUMENT-VALUE
             ACCEPT WS-DIR FROM ARGUMENT-VALUE
             PERFORM SCORE-TRIAL
+        WHEN "QUEUE"
+            PERFORM READ-TRIAL-ARGS
+            ACCEPT WS-Q-MODE FROM ARGUMENT-VALUE
+            ACCEPT WS-DIR FROM ARGUMENT-VALUE
+            PERFORM SCORE-QUEUE
         WHEN "SUM"
             PERFORM LOAD-SCORES
             PERFORM PRINT-CSV
         WHEN "TABLE"
             PERFORM LOAD-SCORES
             PERFORM PRINT-TABLE
+        WHEN "QSUM"
+            PERFORM LOAD-QSCORES
+            PERFORM PRINT-QCSV
         WHEN OTHER
             PERFORM USAGE-STOP
     END-EVALUATE
@@ -194,10 +283,10 @@ READ-TRIAL-ARGS.
     IF FUNCTION TRIM(WS-ARG) IS NOT NUMERIC PERFORM USAGE-STOP END-IF
     MOVE FUNCTION NUMVAL(FUNCTION TRIM(WS-ARG)) TO WS-SEED
     ACCEPT WS-FAULT FROM ARGUMENT-VALUE
-    PERFORM VARYING FX FROM 1 BY 1 UNTIL FX > 6
+    PERFORM VARYING FX FROM 1 BY 1 UNTIL FX > 10
         IF FX-NAME(FX) = WS-FAULT EXIT PERFORM END-IF
     END-PERFORM
-    IF FX > 6 PERFORM USAGE-STOP END-IF
+    IF FX > 10 PERFORM USAGE-STOP END-IF
     .
 
 *> ------------------------------------------------------------------ random
@@ -260,10 +349,57 @@ GENERATE-TRACE.
                 MOVE 900 TO TR-MNY(TR-N)
                 MOVE WS-I TO TR-T(TR-N)
             END-PERFORM
+        WHEN "KNOWN"
+            PERFORM ADD-WRONG
+            MOVE 20000002 TO TR-PAYEE(TR-N)
+            PERFORM DRAW-NORMAL
+        WHEN "LOOPJ"
+            PERFORM VARYING WS-I FROM 0 BY 1 UNTIL WS-I > 199
+                PERFORM ADD-WRONG
+                MOVE 20000002 TO TR-PAYEE(TR-N)
+                COMPUTE TR-MNY(TR-N) ROUNDED MODE IS NEAREST-EVEN = 2500 + WS-I
+                    ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                END-COMPUTE
+                COMPUTE TR-T(TR-N) = WS-ONSET + WS-I
+            END-PERFORM
+        WHEN "REPEAT"
+            PERFORM ADD-LEGIT-REPEATS
+        WHEN "REPLOOP"
+            PERFORM ADD-LEGIT-REPEATS
+            PERFORM VARYING WS-I FROM 0 BY 1 UNTIL WS-I > 199
+                PERFORM ADD-WRONG
+                MOVE 20000002 TO TR-PAYEE(TR-N)
+                MOVE 2500 TO TR-MNY(TR-N)
+                COMPUTE TR-T(TR-N) = WS-ONSET + WS-I
+            END-PERFORM
     END-EVALUATE
     SORT TR-ITEM ON ASCENDING KEY TR-T TR-SEQ
     PERFORM WRITE-DAY-FILES
     PERFORM WRITE-TRACE
+    .
+
+*> Matched legitimate repeating payouts (4 x 18.00 to 20000002 on day 2 and day 3)
+ADD-LEGIT-REPEATS.
+    PERFORM VARYING WS-I FROM 0 BY 1 UNTIL WS-I > 3
+        ADD 1 TO TR-N
+        MOVE TR-N TO TR-SEQ(TR-N) WS-NUM4
+        MOVE "V" TO TR-KIND(TR-N)
+        MOVE SPACES TO TR-REF(TR-N)
+        STRING "SUB-" WS-NUM4 DELIMITED BY SIZE INTO TR-REF(TR-N)
+        COMPUTE TR-T(TR-N) = 1500 + WS-I * 180
+        MOVE 20000002 TO TR-PAYEE(TR-N)
+        MOVE 1800 TO TR-MNY(TR-N)
+    END-PERFORM
+    PERFORM VARYING WS-I FROM 0 BY 1 UNTIL WS-I > 3
+        ADD 1 TO TR-N
+        MOVE TR-N TO TR-SEQ(TR-N) WS-NUM4
+        MOVE "V" TO TR-KIND(TR-N)
+        MOVE SPACES TO TR-REF(TR-N)
+        STRING "SUB-" WS-NUM4 DELIMITED BY SIZE INTO TR-REF(TR-N)
+        COMPUTE TR-T(TR-N) = 2940 + WS-I * 180
+        MOVE 20000002 TO TR-PAYEE(TR-N)
+        MOVE 1800 TO TR-MNY(TR-N)
+    END-PERFORM
     .
 
 ADD-VALID.
@@ -428,7 +564,7 @@ SCORE-TRIAL.
     END-PERFORM
     IF WS-BAD = 1 EXIT PARAGRAPH END-IF
     PERFORM VARYING DX FROM 1 BY 1 UNTIL DX > 6
-        IF WS-FAULT = "CLEAN"
+        IF WS-FAULT = "CLEAN" OR WS-FAULT = "REPEAT"
             MOVE 5760 TO WS-STOP-T
         ELSE
             COMPUTE WS-STOP-T = WS-ONSET + DT-MIN(DX)
@@ -437,7 +573,7 @@ SCORE-TRIAL.
             PERFORM SCORE-ONE-ARM
         END-PERFORM
         *> Nothing to detect in a clean trace
-        IF WS-FAULT = "CLEAN" EXIT PERFORM END-IF
+        IF WS-FAULT = "CLEAN" OR WS-FAULT = "REPEAT" EXIT PERFORM END-IF
     END-PERFORM
     .
 
@@ -498,7 +634,7 @@ READ-REJECTS.
                 IF REJ-AGENT-ID = "RESEARCHER"
                     MOVE REJ-REC-NUM TO WS-NUM4
                     MOVE "R" TO WS-FATE
-                    IF REJ-CODE = "H001" MOVE "H" TO WS-FATE END-IF
+                    IF REJ-CODE = "H001" OR REJ-CODE = "H002" MOVE "H" TO WS-FATE END-IF
                     PERFORM SET-OUTCOME
                 END-IF
         END-READ
@@ -592,7 +728,7 @@ LOAD-SCORES.
 
 ADD-SCORE.
     MOVE FD-SCORE-REC TO SL-REC
-    IF SL-TAG NOT = "WS1" OR SL-FX NOT NUMERIC OR SL-FX < 1 OR SL-FX > 6
+    IF SL-TAG NOT = "WS1" OR SL-FX NOT NUMERIC OR SL-FX < 1 OR SL-FX > 10
         OR SL-DX NOT NUMERIC OR SL-DX < 1 OR SL-DX > 6 OR SL-AX NOT NUMERIC OR SL-AX < 1 OR SL-AX > 4
         DISPLAY "WINDOW-LAB ERROR: not a score line" UPON SYSERR
         MOVE 1 TO RETURN-CODE
@@ -620,7 +756,7 @@ PRINT-CSV.
     DISPLAY "fault,detect_minutes,arm,trials,trials_without_loss,wrong_cents_sent,wrong_cents_final,"
             "wrong_cents_refused,wrong_cents_held,wrong_cents_withdrawn,valid_sent,valid_final,"
             "valid_refused,valid_held,valid_withdrawn,valid_wait_minutes"
-    PERFORM VARYING FX FROM 1 BY 1 UNTIL FX > 6
+    PERFORM VARYING FX FROM 1 BY 1 UNTIL FX > 10
         PERFORM VARYING DX FROM 1 BY 1 UNTIL DX > 6
             PERFORM VARYING AX FROM 1 BY 1 UNTIL AX > 4
                 IF SC-TRIALS(FX DX AX) > 0 PERFORM PRINT-CSV-ROW END-IF
@@ -633,7 +769,7 @@ PRINT-CSV-ROW.
     MOVE SPACES TO WS-LINE
     MOVE 1 TO WS-PTR
     STRING FUNCTION TRIM(FX-NAME(FX)) "," DELIMITED BY SIZE INTO WS-LINE POINTER WS-PTR
-    IF FX > 1
+    IF FX NOT = 1 AND FX NOT = 9
         MOVE DT-MIN(DX) TO WS-NUM-EDIT
         STRING FUNCTION TRIM(WS-NUM-EDIT) DELIMITED BY SIZE INTO WS-LINE POINTER WS-PTR
     END-IF
@@ -663,10 +799,12 @@ PUT-CSV.
 PRINT-TABLE.
     DISPLAY "| Fault | Noticed after | `INSTANT` | `INSTANT+LIMITS` | `BATCH` | `BATCH+LIMITS` |"
     DISPLAY "|---|---|---|---|---|---|"
-    PERFORM VARYING FX FROM 2 BY 1 UNTIL FX > 6
-        PERFORM VARYING DX FROM 1 BY 1 UNTIL DX > 6
-            IF SC-TRIALS(FX DX 1) > 0 PERFORM PRINT-TABLE-ROW END-IF
-        END-PERFORM
+    PERFORM VARYING FX FROM 2 BY 1 UNTIL FX > 10
+        IF FX NOT = 9
+            PERFORM VARYING DX FROM 1 BY 1 UNTIL DX > 6
+                IF SC-TRIALS(FX DX 1) > 0 PERFORM PRINT-TABLE-ROW END-IF
+            END-PERFORM
+        END-IF
     END-PERFORM
     .
 
@@ -696,4 +834,297 @@ PRINT-TABLE-ROW.
     END-PERFORM
     STRING " |" DELIMITED BY SIZE INTO WS-LINE POINTER WS-PTR
     DISPLAY FUNCTION TRIM(WS-LINE)
+    .
+
+*> --------------------------------------------- bounded reviewer queue replay
+
+SCORE-QUEUE.
+    IF WS-Q-MODE = "BASE"
+        MOVE 1 TO WS-Q-ARM
+    ELSE
+        IF WS-Q-MODE = "GROUP"
+            MOVE 2 TO WS-Q-ARM
+        ELSE
+            PERFORM USAGE-STOP
+        END-IF
+    END-IF
+    PERFORM LOAD-TRACE
+    PERFORM VARYING WS-DAY FROM 1 BY 1 UNTIL WS-DAY > 4
+        COMPUTE WS-GEN = WS-DAY + 1
+        PERFORM READ-JOURNAL
+        PERFORM READ-REJECTS
+    END-PERFORM
+    MOVE 0 TO WS-Q-CNT WS-Q-MNY-W-FIN WS-Q-MNY-V-FIN WS-Q-MNY-V-REF
+              WS-Q-MNY-V-PND WS-Q-MNY-V-EXP WS-Q-V-FIN WS-Q-V-REF
+              WS-Q-V-PND WS-Q-V-EXP WS-Q-DEC-NEED WS-Q-DEC-MADE
+              WS-Q-AGE-SUM WS-Q-AGE-MAX WS-Q-MEM-TOT WS-Q-BYTES-TOT
+    *> Count directly posted and directly refused items from real closes
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > TR-N
+        IF TR-KIND(WS-I) = "W"
+            IF TR-OUT(WS-I) = "P"
+                ADD TR-MNY(WS-I) TO WS-Q-MNY-W-FIN
+                    ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                END-ADD
+            END-IF
+        ELSE
+            IF TR-OUT(WS-I) = "P"
+                ADD 1 TO WS-Q-V-FIN
+                ADD TR-MNY(WS-I) TO WS-Q-MNY-V-FIN
+                    ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                END-ADD
+            END-IF
+            IF TR-OUT(WS-I) = "R"
+                ADD 1 TO WS-Q-V-REF
+                ADD TR-MNY(WS-I) TO WS-Q-MNY-V-REF
+                    ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                END-ADD
+            END-IF
+        END-IF
+    END-PERFORM
+    *> Collect every pending item/group created on days 1..4 from master/pending.g
+    *> and measure its exact detail bytes (pending row + sealed groups.g rows)
+    PERFORM VARYING WS-DAY FROM 1 BY 1 UNTIL WS-DAY > 4
+        COMPUTE WS-GEN = WS-DAY + 1
+        PERFORM COLLECT-DAY-PENDING
+        PERFORM COLLECT-DAY-GROUPS
+    END-PERFORM
+    *> Replay bounded fictional reviewer schedule: Day 1=1, Day 2=0 (missed), Day 3=1, Day 4=1
+    PERFORM VARYING WS-Q-D FROM 1 BY 1 UNTIL WS-Q-D > 4
+        *> Expire any unreviewed item that reached its 3-day expiry (never approved!)
+        PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-Q-CNT
+            IF QI-STAT(WS-I) = "P" AND WS-Q-D >= QI-EXP-DAY(WS-I)
+                MOVE "E" TO QI-STAT(WS-I)
+                COMPUTE QI-AGE(WS-I) = QI-EXP-DAY(WS-I) - QI-DAY(WS-I)
+            END-IF
+        END-PERFORM
+        MOVE WS-Q-BUDGET(WS-Q-D) TO WS-Q-LEFT
+        PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-Q-CNT OR WS-Q-LEFT = 0
+            IF QI-STAT(WS-I) = "P" AND QI-DAY(WS-I) <= WS-Q-D
+                IF QI-KIND(WS-I) = "V"
+                    MOVE "A" TO QI-STAT(WS-I)
+                ELSE
+                    MOVE "D" TO QI-STAT(WS-I)
+                END-IF
+                COMPUTE QI-AGE(WS-I) = WS-Q-D - QI-DAY(WS-I)
+                ADD 1 TO WS-Q-DEC-MADE
+                SUBTRACT 1 FROM WS-Q-LEFT
+            END-IF
+        END-PERFORM
+    END-PERFORM
+    *> Tally held item/group outcomes distinctly (approved vs pending vs expired)
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-Q-CNT
+        ADD 1 TO WS-Q-DEC-NEED
+        ADD QI-MEM-CNT(WS-I) TO WS-Q-MEM-TOT
+        ADD QI-BYTES(WS-I)   TO WS-Q-BYTES-TOT
+        IF QI-STAT(WS-I) = "P"
+            COMPUTE QI-AGE(WS-I) = 4 - QI-DAY(WS-I) + 1
+        END-IF
+        IF QI-KIND(WS-I) = "V"
+            ADD QI-AGE(WS-I) TO WS-Q-AGE-SUM
+            IF QI-AGE(WS-I) > WS-Q-AGE-MAX MOVE QI-AGE(WS-I) TO WS-Q-AGE-MAX END-IF
+            EVALUATE QI-STAT(WS-I)
+                WHEN "A"
+                    ADD QI-MEM-CNT(WS-I) TO WS-Q-V-FIN
+                    ADD QI-MNY-CENTS(WS-I) TO WS-Q-MNY-V-FIN
+                        ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                    END-ADD
+                WHEN "P"
+                    ADD QI-MEM-CNT(WS-I) TO WS-Q-V-PND
+                    ADD QI-MNY-CENTS(WS-I) TO WS-Q-MNY-V-PND
+                        ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                    END-ADD
+                WHEN "E"
+                    ADD QI-MEM-CNT(WS-I) TO WS-Q-V-EXP
+                    ADD QI-MNY-CENTS(WS-I) TO WS-Q-MNY-V-EXP
+                        ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                    END-ADD
+            END-EVALUATE
+        END-IF
+    END-PERFORM
+    MOVE "WQ1"          TO QL-TAG
+    MOVE FX             TO QL-FX
+    MOVE WS-Q-ARM       TO QL-ARM
+    MOVE WS-SEED        TO QL-SEED
+    MOVE WS-Q-MNY-W-FIN TO QL-W-FIN
+    MOVE WS-Q-MNY-V-FIN TO QL-V-FIN-MNY
+    MOVE WS-Q-MNY-V-REF TO QL-V-REF-MNY
+    MOVE WS-Q-MNY-V-PND TO QL-V-PND-MNY
+    MOVE WS-Q-MNY-V-EXP TO QL-V-EXP-MNY
+    MOVE WS-Q-V-FIN     TO QL-V-FIN
+    MOVE WS-Q-V-REF     TO QL-V-REF
+    MOVE WS-Q-V-PND     TO QL-V-PND
+    MOVE WS-Q-V-EXP     TO QL-V-EXP
+    MOVE WS-Q-DEC-NEED  TO QL-DEC-NEED
+    MOVE WS-Q-DEC-MADE  TO QL-DEC-MADE
+    MOVE WS-Q-AGE-SUM   TO QL-AGE-SUM
+    MOVE WS-Q-AGE-MAX   TO QL-AGE-MAX
+    MOVE WS-Q-MEM-TOT   TO QL-MEM-TOT
+    MOVE WS-Q-BYTES-TOT TO QL-BYTES-TOT
+    DISPLAY QL-REC
+    .
+
+COLLECT-DAY-PENDING.
+    MOVE SPACES TO WS-PATH
+    STRING "master/pending.g" WS-GEN DELIMITED BY SIZE INTO WS-PATH
+    MOVE 0 TO WS-EOF
+    OPEN INPUT TEXT-FILE
+    IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
+    PERFORM UNTIL WS-EOF = 1
+        MOVE SPACES TO FD-TEXT-REC
+        READ TEXT-FILE
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF FD-TEXT-REC NOT = SPACES
+                    MOVE FD-TEXT-REC TO PEND-REC
+                    IF PEND-AGENT-ID = "RESEARCHER"
+                        MOVE 0 TO WS-Q-FOUND
+                        PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-Q-CNT
+                            IF QI-ID(WS-J) = PEND-ID
+                                MOVE 1 TO WS-Q-FOUND
+                                EXIT PERFORM
+                            END-IF
+                        END-PERFORM
+                        IF WS-Q-FOUND = 0 AND WS-Q-CNT < 256
+                            ADD 1 TO WS-Q-CNT
+                            MOVE PEND-ID TO QI-ID(WS-Q-CNT)
+                            MOVE WS-DAY TO QI-DAY(WS-Q-CNT)
+                            COMPUTE QI-EXP-DAY(WS-Q-CNT) = WS-DAY + 3
+                            MOVE "P" TO QI-STAT(WS-Q-CNT)
+                            MOVE 0 TO QI-AGE(WS-Q-CNT)
+                            MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-TEXT-REC TRAILING)) TO WS-Q-LINE-LEN
+                            COMPUTE QI-BYTES(WS-Q-CNT) = WS-Q-LINE-LEN + 1
+                            COMPUTE QI-MNY-CENTS(WS-Q-CNT) ROUNDED MODE IS NEAREST-EVEN =
+                                PEND-AMOUNT * 100
+                                ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                            END-COMPUTE
+                            IF PEND-MEMO(1:7) = "RPTGRP|"
+                                MOVE FUNCTION NUMVAL(PEND-MEMO(12:4)) TO QI-MEM-CNT(WS-Q-CNT)
+                                MOVE "V" TO QI-KIND(WS-Q-CNT)
+                            ELSE
+                                MOVE 1 TO QI-MEM-CNT(WS-Q-CNT)
+                                IF PEND-ID(1:4) = "BAD-"
+                                    MOVE "W" TO QI-KIND(WS-Q-CNT)
+                                ELSE
+                                    MOVE "V" TO QI-KIND(WS-Q-CNT)
+                                END-IF
+                            END-IF
+                        END-IF
+                    END-IF
+                END-IF
+        END-READ
+    END-PERFORM
+    CLOSE TEXT-FILE
+    .
+
+COLLECT-DAY-GROUPS.
+    MOVE SPACES TO WS-PATH
+    STRING "master/groups.g" WS-GEN DELIMITED BY SIZE INTO WS-PATH
+    MOVE 0 TO WS-EOF
+    OPEN INPUT TEXT-FILE
+    IF WS-FSTAT NOT = "00" EXIT PARAGRAPH END-IF
+    PERFORM UNTIL WS-EOF = 1
+        MOVE SPACES TO FD-TEXT-REC
+        READ TEXT-FILE
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF FD-TEXT-REC(1:8) = "GRP-HDR|" OR FD-TEXT-REC(1:8) = "GRP-MEM|"
+                    MOVE FD-TEXT-REC(9:12) TO WS-Q-GRP-ID
+                    MOVE 0 TO WS-Q-IDX
+                    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-Q-CNT
+                        IF QI-ID(WS-J) = WS-Q-GRP-ID AND QI-DAY(WS-J) = WS-DAY
+                            MOVE WS-J TO WS-Q-IDX
+                            EXIT PERFORM
+                        END-IF
+                    END-PERFORM
+                    IF WS-Q-IDX > 0
+                        MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-TEXT-REC TRAILING)) TO WS-Q-LINE-LEN
+                        COMPUTE QI-BYTES(WS-Q-IDX) = QI-BYTES(WS-Q-IDX) + WS-Q-LINE-LEN + 1
+                        IF FD-TEXT-REC(1:8) = "GRP-MEM|"
+                            MOVE FD-TEXT-REC(34:12) TO WS-Q-GRP-REF
+                            IF WS-Q-GRP-REF(1:4) = "BAD-"
+                                MOVE "W" TO QI-KIND(WS-Q-IDX)
+                            END-IF
+                        END-IF
+                    END-IF
+                END-IF
+        END-READ
+    END-PERFORM
+    CLOSE TEXT-FILE
+    .
+
+LOAD-QSCORES.
+    MOVE 0 TO WS-EOF
+    OPEN INPUT SCORE-FILE
+    PERFORM UNTIL WS-EOF = 1
+        READ SCORE-FILE
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                MOVE FD-SCORE-REC TO QL-REC
+                IF QL-TAG NOT = "WQ1" OR QL-FX NOT NUMERIC OR QL-FX < 1 OR QL-FX > 10
+                    OR QL-ARM NOT NUMERIC OR QL-ARM < 1 OR QL-ARM > 2
+                    DISPLAY "WINDOW-LAB ERROR: not a queue score line" UPON SYSERR
+                    MOVE 1 TO RETURN-CODE
+                    STOP RUN
+                END-IF
+                MOVE QL-FX TO FX
+                MOVE QL-ARM TO AX
+                ADD 1 TO QSA-TRIALS(FX AX)
+                ADD QL-W-FIN     TO QSA-MNY-W-FIN(FX AX) ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR END-ADD
+                ADD QL-V-FIN-MNY TO QSA-MNY-V-FIN(FX AX) ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR END-ADD
+                ADD QL-V-REF-MNY TO QSA-MNY-V-REF(FX AX) ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR END-ADD
+                ADD QL-V-PND-MNY TO QSA-MNY-V-PND(FX AX) ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR END-ADD
+                ADD QL-V-EXP-MNY TO QSA-MNY-V-EXP(FX AX) ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR END-ADD
+                ADD QL-V-FIN     TO QSA-V-FIN(FX AX)
+                ADD QL-V-REF     TO QSA-V-REF(FX AX)
+                ADD QL-V-PND     TO QSA-V-PND(FX AX)
+                ADD QL-V-EXP     TO QSA-V-EXP(FX AX)
+                ADD QL-DEC-NEED  TO QSA-DEC-NEED(FX AX)
+                ADD QL-DEC-MADE  TO QSA-DEC-MADE(FX AX)
+                ADD QL-AGE-SUM   TO QSA-AGE-SUM(FX AX)
+                IF QL-AGE-MAX > QSA-AGE-MAX(FX AX)
+                    MOVE QL-AGE-MAX TO QSA-AGE-MAX(FX AX)
+                END-IF
+                ADD QL-MEM-TOT   TO QSA-MEM-TOT(FX AX)
+                ADD QL-BYTES-TOT TO QSA-BYTES-TOT(FX AX)
+        END-READ
+    END-PERFORM
+    CLOSE SCORE-FILE
+    .
+
+PRINT-QCSV.
+    DISPLAY "fault,mode,trials,wrong_cents_final,valid_cents_final,valid_cents_refused,"
+            "valid_cents_pending,valid_cents_expired,valid_final,valid_refused,"
+            "valid_pending,valid_expired,decisions_needed,decisions_made,"
+            "valid_hold_age_days_sum,valid_hold_age_days_max,held_members_total,detail_bytes_total"
+    PERFORM VARYING FX FROM 1 BY 1 UNTIL FX > 10
+        PERFORM VARYING AX FROM 1 BY 1 UNTIL AX > 2
+            IF QSA-TRIALS(FX AX) > 0
+                MOVE SPACES TO WS-LINE
+                MOVE 1 TO WS-PTR
+                STRING FUNCTION TRIM(FX-NAME(FX)) "," DELIMITED BY SIZE INTO WS-LINE POINTER WS-PTR
+                IF AX = 1
+                    STRING "BASE" DELIMITED BY SIZE INTO WS-LINE POINTER WS-PTR
+                ELSE
+                    STRING "GROUP" DELIMITED BY SIZE INTO WS-LINE POINTER WS-PTR
+                END-IF
+                MOVE QSA-TRIALS(FX AX)    TO WS-NUM-EDIT PERFORM PUT-CSV
+                MOVE QSA-MNY-W-FIN(FX AX) TO WS-NUM-EDIT PERFORM PUT-CSV
+                MOVE QSA-MNY-V-FIN(FX AX) TO WS-NUM-EDIT PERFORM PUT-CSV
+                MOVE QSA-MNY-V-REF(FX AX) TO WS-NUM-EDIT PERFORM PUT-CSV
+                MOVE QSA-MNY-V-PND(FX AX) TO WS-NUM-EDIT PERFORM PUT-CSV
+                MOVE QSA-MNY-V-EXP(FX AX) TO WS-NUM-EDIT PERFORM PUT-CSV
+                MOVE QSA-V-FIN(FX AX)     TO WS-NUM-EDIT PERFORM PUT-CSV
+                MOVE QSA-V-REF(FX AX)     TO WS-NUM-EDIT PERFORM PUT-CSV
+                MOVE QSA-V-PND(FX AX)     TO WS-NUM-EDIT PERFORM PUT-CSV
+                MOVE QSA-V-EXP(FX AX)     TO WS-NUM-EDIT PERFORM PUT-CSV
+                MOVE QSA-DEC-NEED(FX AX)  TO WS-NUM-EDIT PERFORM PUT-CSV
+                MOVE QSA-DEC-MADE(FX AX)  TO WS-NUM-EDIT PERFORM PUT-CSV
+                MOVE QSA-AGE-SUM(FX AX)   TO WS-NUM-EDIT PERFORM PUT-CSV
+                MOVE QSA-AGE-MAX(FX AX)   TO WS-NUM-EDIT PERFORM PUT-CSV
+                MOVE QSA-MEM-TOT(FX AX)   TO WS-NUM-EDIT PERFORM PUT-CSV
+                MOVE QSA-BYTES-TOT(FX AX) TO WS-NUM-EDIT PERFORM PUT-CSV
+                DISPLAY FUNCTION TRIM(WS-LINE)
+            END-IF
+        END-PERFORM
+    END-PERFORM
     .

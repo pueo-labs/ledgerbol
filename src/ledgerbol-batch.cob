@@ -127,6 +127,21 @@ FILE-CONTROL.
     SELECT REVOKED-FILE ASSIGN TO "schedules/revoked.dat"
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
+    SELECT REPEAT-FILE ASSIGN TO "schedules/repeat-hold.dat"
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT OLD-RPT-FILE ASSIGN TO WS-OLD-RPT-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT NEW-RPT-FILE ASSIGN TO WS-NEW-RPT-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT OLD-GRP-FILE ASSIGN TO WS-OLD-GRP-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
+    SELECT NEW-GRP-FILE ASSIGN TO WS-NEW-GRP-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
 
 DATA DIVISION.
 FILE SECTION.
@@ -253,6 +268,21 @@ FD  PQ-POLICY-FILE.
 FD  REVOKED-FILE.
 01  FD-REV-REC                PIC X(128).
 
+FD  REPEAT-FILE.
+01  FD-RPT-REC                PIC X(64).
+
+FD  OLD-RPT-FILE.
+01  FD-OLD-RPT-REC            PIC X(64).
+
+FD  NEW-RPT-FILE.
+01  FD-NEW-RPT-REC            PIC X(64).
+
+FD  OLD-GRP-FILE.
+01  FD-OLD-GRP-REC            PIC X(256).
+
+FD  NEW-GRP-FILE.
+01  FD-NEW-GRP-REC            PIC X(256).
+
 WORKING-STORAGE SECTION.
 COPY "inbox-rec.cpy".
 COPY "jrn-rec.cpy".
@@ -316,6 +346,10 @@ COPY "sched-rec.cpy".
 01  WS-NEW-RATES-PATH         PIC X(256) VALUE SPACES.
 01  WS-NEW-FEES-PATH          PIC X(256) VALUE SPACES.
 01  WS-NEW-STND-PATH          PIC X(256) VALUE SPACES.
+01  WS-OLD-RPT-PATH           PIC X(256) VALUE SPACES.
+01  WS-NEW-RPT-PATH           PIC X(256) VALUE SPACES.
+01  WS-OLD-GRP-PATH           PIC X(256) VALUE SPACES.
+01  WS-NEW-GRP-PATH           PIC X(256) VALUE SPACES.
 01  WS-NEW-MANIF-PATH         PIC X(256) VALUE SPACES.
 01  WS-NEW-METRIC-PATH        PIC X(256) VALUE SPACES.
 01  WS-REPLAY-CNT             PIC 9(4) COMP-5 VALUE 0.
@@ -345,7 +379,97 @@ COPY "sched-rec.cpy".
 01  WS-MF-H-RATES             PIC X(64) VALUE SPACES.
 01  WS-MF-H-FEES              PIC X(64) VALUE SPACES.
 01  WS-MF-H-STND              PIC X(64) VALUE SPACES.
+01  WS-MF-H-RPT               PIC X(64) VALUE SPACES.
+01  WS-MF-H-GRP               PIC X(64) VALUE SPACES.
 01  WS-MF-SEAL                PIC X(64) VALUE SPACES.
+01  WS-USE-MF-V3              PIC 9 VALUE 0.
+01  WS-RPT-FILE-PRESENT       PIC 9 VALUE 0.
+01  WS-RPT-K                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-RPT-K-DISP             PIC 9(4) VALUE 0.
+01  WS-RPT-K-3                PIC 9(3) VALUE 0.
+01  WS-RPT-CNT-4              PIC 9(4) VALUE 0.
+01  WS-RPT-TOT-4              PIC 9(4) VALUE 0.
+01  WS-RPT-SEQ-4              PIC 9(4) VALUE 0.
+01  WS-RPT-K-STR              PIC X(16) VALUE SPACES.
+01  WS-RPT-K-LEN              PIC 9(4) COMP-5 VALUE 0.
+01  WS-RPT-K-SEEN             PIC 9 VALUE 0.
+01  WS-GEN-GRP-SEQ            PIC 9(3) VALUE 0.
+01  WS-GRP-ID-W               PIC X(12) VALUE SPACES.
+01  WS-GRP-HASH               PIC X(64) VALUE SPACES.
+01  WS-GRP-MNY-EA             PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-GRP-MNY-TOT            PIC S9(13)V99 COMP-3 VALUE 0.
+01  WS-GRP-CENTS-15           PIC 9(15) VALUE 0.
+01  WS-GRP-OVER               PIC 9 VALUE 0.
+01  WS-GRP-IDX                PIC 9(4) COMP-5 VALUE 0.
+01  WS-GRP-FOUND              PIC 9 VALUE 0.
+01  WS-GRP-G                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-GRP-M                  PIC 9(5) COMP-5 VALUE 0.
+01  WS-GRP-PRIOR              PIC 9(4) COMP-5 VALUE 0.
+01  WS-GRP-TOTAL-CNT          PIC 9(4) COMP-5 VALUE 0.
+01  WS-GRP-CAND-OK            PIC 9 VALUE 0.
+01  WS-GRP-DUP-REF            PIC 9 VALUE 0.
+01  WS-GRP-MEM-CNT            PIC 9(4) COMP-5 VALUE 0.
+01  WS-GRP-KEEP               PIC 9 VALUE 0.
+01  WS-GRP-PARSE-ID           PIC X(12) VALUE SPACES.
+01  WS-GRP-PARSE-CENTS        PIC 9(15) VALUE 0.
+01  WS-GRP-PARSE-SEQ          PIC 9(4) VALUE 0.
+01  WS-GRP-PARSE-REC          PIC 9(6) VALUE 0.
+01  WS-GRP-DISP-EA            PIC Z,ZZZ,ZZZ,ZZ9.99.
+01  WS-GRP-DISP-TOT           PIC Z,ZZZ,ZZZ,ZZ9.99.
+*> Same-day posted XFR repeat counts (per agent, DR, CR, amount)
+01  WS-DAY-RPT-CNT            PIC 9(4) COMP-5 VALUE 0.
+01  WS-DAY-RPT-TBL.
+    05 WS-DAY-RPT-ITEM OCCURS 512 TIMES.
+       10 WDR-AGENT           PIC X(12).
+       10 WDR-DR              PIC 9(8).
+       10 WDR-CR              PIC 9(8).
+       10 WDR-MNY-AMT         PIC S9(13)V99 COMP-3.
+       10 WDR-CNT             PIC 9(4) COMP-5.
+*> Per-file candidate repeat groups
+01  WS-STG-CAND-TBL.
+    05 WS-STG-CAND            PIC 9 OCCURS 256 TIMES.
+01  WS-FG-CNT                 PIC 9(4) COMP-5 VALUE 0.
+01  WS-FG-TBL.
+    05 WS-FG-ITEM OCCURS 256 TIMES.
+       10 WFG-DR              PIC 9(8).
+       10 WFG-CR              PIC 9(8).
+       10 WFG-MNY-AMT         PIC S9(13)V99 COMP-3.
+       10 WFG-CNT             PIC 9(4) COMP-5.
+*> Pending repeating-group headers and member rows (sealed in master/groups.gNNNN)
+01  WS-GRP-CNT                PIC 9(4) COMP-5 VALUE 0.
+01  WS-GRP-TBL.
+    05 WS-GRP-ITEM OCCURS 64 TIMES.
+       10 WGH-ID              PIC X(12).
+       10 WGH-AGENT           PIC X(12).
+       10 WGH-DR              PIC 9(8).
+       10 WGH-CR              PIC 9(8).
+       10 WGH-MNY-EA          PIC S9(13)V99 COMP-3.
+       10 WGH-CNT             PIC 9(4) COMP-5.
+       10 WGH-K               PIC 9(4) COMP-5.
+       10 WGH-DIGEST          PIC X(64).
+01  WS-GM-CNT                 PIC 9(5) COMP-5 VALUE 0.
+01  WS-GM-TBL.
+    05 WS-GM-ITEM OCCURS 2048 TIMES.
+       10 WGM-GRP-ID          PIC X(12).
+       10 WGM-SEQ             PIC 9(4) COMP-5.
+       10 WGM-REC-NO          PIC 9(6).
+       10 WGM-TXN-REF         PIC X(12).
+       10 WGM-MNY-AMT         PIC S9(13)V99 COMP-3.
+       10 WGM-FEE-CODE        PIC X(4).
+       10 WGM-MEMO            PIC X(68).
+*> Per-group single-line advice notices emitted this generation
+01  WS-ADV-GRP-CNT            PIC 9(4) COMP-5 VALUE 0.
+01  WS-ADV-GRP-TBL.
+    05 WS-ADV-GRP-ITEM OCCURS 64 TIMES.
+       10 WAG-AGENT           PIC X(12).
+       10 WAG-ID              PIC X(12).
+       10 WAG-CR              PIC 9(8).
+       10 WAG-CNT             PIC 9(4).
+       10 WAG-TOT-CNT         PIC 9(4).
+       10 WAG-K               PIC 9(4).
+       10 WAG-MNY-EA          PIC S9(13)V99 COMP-3.
+       10 WAG-MNY-TOT         PIC S9(13)V99 COMP-3.
+       10 WAG-DIGEST          PIC X(16).
 01  WS-T-START                PIC X(21) VALUE SPACES.
 01  WS-T-LOAD                 PIC X(21) VALUE SPACES.
 01  WS-T-INGEST               PIC X(21) VALUE SPACES.
@@ -661,7 +785,7 @@ COPY "sched-rec.cpy".
 01  WS-OUT-ERR                PIC 9 VALUE 0.
 01  WS-OUT-NAME               PIC X(256) VALUE SPACES.
 01  WS-OUT-TBL.
-    05 WS-OUT OCCURS 20 TIMES.
+    05 WS-OUT OCCURS 24 TIMES.
        10 WO-PATH             PIC X(256).
        10 WO-RECS             PIC 9(9) COMP-5.
        10 WO-BYTES            PIC 9(9) COMP-5.
@@ -1233,12 +1357,15 @@ LOAD-CONTROL-AND-VERIFY-OPENING.
     MOVE WS-PREV-GEN TO WS-PREV-GEN-STR
     MOVE SPACES TO WS-OLD-MAST-PATH WS-OLD-HOLD-PATH WS-OLD-PEND-PATH
                    WS-PREV-JRN-PATH WS-OLD-HTLC-PATH WS-OLD-REPLAY-PATH
+                   WS-OLD-RPT-PATH WS-OLD-GRP-PATH
     STRING "master/master.g"  WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-MAST-PATH
     STRING "master/holds.g"   WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-HOLD-PATH
     STRING "master/pending.g" WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-PEND-PATH
     STRING "master/journal.g" WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-PREV-JRN-PATH
     STRING "master/htlc.g"    WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-HTLC-PATH
     STRING "master/replay.g"  WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-REPLAY-PATH
+    STRING "master/repeat.g"  WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-RPT-PATH
+    STRING "master/groups.g"  WS-PREV-GEN-STR DELIMITED BY SIZE INTO WS-OLD-GRP-PATH
 
     *> Invariant 6: Verify opening master SHA-256 matches control.dat
     MOVE "F" TO WS-SHA-MODE
@@ -1270,7 +1397,8 @@ BUILD-OUTPUT-PATHS.
                    WS-NEW-JRN-PATH WS-NEW-REJ-PATH WS-NEW-SUM-PATH
                    WS-NEW-HTLC-PATH WS-NEW-MERK-PATH WS-NEW-REPLAY-PATH
                    WS-NEW-PQSNAP-PATH WS-NEW-RATES-PATH WS-NEW-FEES-PATH
-                   WS-NEW-STND-PATH WS-NEW-MANIF-PATH WS-NEW-METRIC-PATH
+                   WS-NEW-STND-PATH WS-NEW-RPT-PATH WS-NEW-GRP-PATH
+                   WS-NEW-MANIF-PATH WS-NEW-METRIC-PATH
                    WS-JRN-UNSORT-PATH WS-SORT-WRK-PATH
     IF WS-DRY-RUN = "Y"
         IF WS-OUT-DIR NOT = SPACES
@@ -1287,6 +1415,8 @@ BUILD-OUTPUT-PATHS.
             STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.rates"    DELIMITED BY SIZE INTO WS-NEW-RATES-PATH
             STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.fees"     DELIMITED BY SIZE INTO WS-NEW-FEES-PATH
             STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.standing" DELIMITED BY SIZE INTO WS-NEW-STND-PATH
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.repeat"   DELIMITED BY SIZE INTO WS-NEW-RPT-PATH
+            STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.groups"   DELIMITED BY SIZE INTO WS-NEW-GRP-PATH
             STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.manifest" DELIMITED BY SIZE INTO WS-NEW-MANIF-PATH
             STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.metrics" DELIMITED BY SIZE INTO WS-NEW-METRIC-PATH
             STRING FUNCTION TRIM(WS-OUT-DIR) "/dryrun.unsort"  DELIMITED BY SIZE INTO WS-JRN-UNSORT-PATH
@@ -1305,6 +1435,8 @@ BUILD-OUTPUT-PATHS.
             MOVE "master/dryrun.rates"    TO WS-NEW-RATES-PATH
             MOVE "master/dryrun.fees"     TO WS-NEW-FEES-PATH
             MOVE "master/dryrun.standing" TO WS-NEW-STND-PATH
+            MOVE "master/dryrun.repeat"   TO WS-NEW-RPT-PATH
+            MOVE "master/dryrun.groups"   TO WS-NEW-GRP-PATH
             MOVE "master/dryrun.manifest" TO WS-NEW-MANIF-PATH
             MOVE "master/dryrun.metrics"  TO WS-NEW-METRIC-PATH
             MOVE "master/dryrun.unsort" TO WS-JRN-UNSORT-PATH
@@ -1324,6 +1456,8 @@ BUILD-OUTPUT-PATHS.
         STRING "master/rates.g"    WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-RATES-PATH
         STRING "master/fees.g"     WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-FEES-PATH
         STRING "master/standing.g" WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-STND-PATH
+        STRING "master/repeat.g"   WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-RPT-PATH
+        STRING "master/groups.g"   WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-GRP-PATH
         STRING "master/manifest.g" WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-MANIF-PATH
         STRING "master/metrics.g"  WS-NEXT-GEN-STR DELIMITED BY SIZE INTO WS-NEW-METRIC-PATH
         MOVE "master/jrn-unsorted.tmp" TO WS-JRN-UNSORT-PATH
@@ -1475,6 +1609,58 @@ LOAD-HOLDS-AND-PENDING.
             END-READ
         END-PERFORM
         CLOSE OLD-PEND-FILE
+    END-IF
+
+    *> Load sealed repeating-group members from prior generation if present
+    MOVE 0 TO WS-GRP-CNT WS-GM-CNT WS-USE-MF-V3
+    OPEN INPUT OLD-RPT-FILE
+    IF WS-FSTAT = "00"
+        MOVE 1 TO WS-USE-MF-V3
+        CLOSE OLD-RPT-FILE
+    END-IF
+    OPEN INPUT OLD-GRP-FILE
+    IF WS-FSTAT = "00"
+        MOVE 1 TO WS-USE-MF-V3
+        MOVE 0 TO WS-EOF
+        PERFORM UNTIL WS-EOF = 1
+            MOVE SPACES TO FD-OLD-GRP-REC
+            READ OLD-GRP-FILE
+                AT END MOVE 1 TO WS-EOF
+                NOT AT END
+                    IF FD-OLD-GRP-REC(1:8) = "GRP-HDR|" AND WS-GRP-CNT < 64
+                        ADD 1 TO WS-GRP-CNT
+                        MOVE FD-OLD-GRP-REC(9:12)  TO WGH-ID(WS-GRP-CNT)
+                        MOVE FD-OLD-GRP-REC(22:12) TO WGH-AGENT(WS-GRP-CNT)
+                        MOVE FD-OLD-GRP-REC(35:8)  TO WGH-DR(WS-GRP-CNT)
+                        MOVE FD-OLD-GRP-REC(44:8)  TO WGH-CR(WS-GRP-CNT)
+                        MOVE FD-OLD-GRP-REC(53:15) TO WS-GRP-PARSE-CENTS
+                        COMPUTE WGH-MNY-EA(WS-GRP-CNT) ROUNDED MODE IS NEAREST-EVEN =
+                            WS-GRP-PARSE-CENTS / 100
+                            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                        END-COMPUTE
+                        MOVE FD-OLD-GRP-REC(69:4)  TO WGH-CNT(WS-GRP-CNT)
+                        MOVE FD-OLD-GRP-REC(74:4)  TO WGH-K(WS-GRP-CNT)
+                        MOVE FD-OLD-GRP-REC(79:64) TO WGH-DIGEST(WS-GRP-CNT)
+                    END-IF
+                    IF FD-OLD-GRP-REC(1:8) = "GRP-MEM|" AND WS-GM-CNT < 2048
+                        ADD 1 TO WS-GM-CNT
+                        MOVE FD-OLD-GRP-REC(9:12)  TO WGM-GRP-ID(WS-GM-CNT)
+                        MOVE FD-OLD-GRP-REC(22:4)  TO WS-GRP-PARSE-SEQ
+                        MOVE WS-GRP-PARSE-SEQ      TO WGM-SEQ(WS-GM-CNT)
+                        MOVE FD-OLD-GRP-REC(27:6)  TO WS-GRP-PARSE-REC
+                        MOVE WS-GRP-PARSE-REC      TO WGM-REC-NO(WS-GM-CNT)
+                        MOVE FD-OLD-GRP-REC(34:12) TO WGM-TXN-REF(WS-GM-CNT)
+                        MOVE FD-OLD-GRP-REC(47:15) TO WS-GRP-PARSE-CENTS
+                        COMPUTE WGM-MNY-AMT(WS-GM-CNT) ROUNDED MODE IS NEAREST-EVEN =
+                            WS-GRP-PARSE-CENTS / 100
+                            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                        END-COMPUTE
+                        MOVE FD-OLD-GRP-REC(63:4)  TO WGM-FEE-CODE(WS-GM-CNT)
+                        MOVE FD-OLD-GRP-REC(68:68) TO WGM-MEMO(WS-GM-CNT)
+                    END-IF
+            END-READ
+        END-PERFORM
+        CLOSE OLD-GRP-FILE
     END-IF
     .
 
@@ -1695,6 +1881,58 @@ LOAD-SCHEDULES.
             END-IF
         END-PERFORM
         CLOSE STND-FILE
+    END-IF
+
+    *> Optional repeating-payment-group hold rule: schedules/repeat-hold.dat
+    *> Format: REPEAT-HOLD|<K> (K in 0..255; 0 disables rule)
+    MOVE 0 TO WS-RPT-K WS-RPT-FILE-PRESENT WS-RPT-K-SEEN
+    MOVE 0 TO WS-CFG-LINES
+    MOVE "schedules/repeat-hold.dat" TO WS-OUT-NAME
+    OPEN INPUT REPEAT-FILE
+    PERFORM CHECK-CONFIG-OPEN
+    IF WS-FSTAT = "00"
+        MOVE 1 TO WS-RPT-FILE-PRESENT WS-USE-MF-V3
+        MOVE 0 TO WS-EOF
+        PERFORM UNTIL WS-EOF = 1
+            MOVE SPACES TO FD-RPT-REC
+            READ REPEAT-FILE
+                AT END MOVE 1 TO WS-EOF
+                NOT AT END
+                    MOVE FD-RPT-REC(1:1) TO WS-CFG-CH
+                    PERFORM NEXT-CONFIG-LINE
+                    IF WS-ABORT-FLAG = 1 EXIT PERFORM END-IF
+                    IF WS-CFG-SKIP = 1 EXIT PERFORM CYCLE END-IF
+                    IF FD-RPT-REC NOT = SPACES
+                        IF WS-RPT-K-SEEN = 1
+                            PERFORM REFUSE-LONG-CONFIG
+                            EXIT PERFORM
+                        END-IF
+                        IF FD-RPT-REC(1:12) NOT = "REPEAT-HOLD|"
+                            PERFORM REFUSE-CONFIG-ROW
+                            EXIT PERFORM
+                        END-IF
+                        MOVE FUNCTION TRIM(FD-RPT-REC(13:)) TO WS-RPT-K-STR
+                        MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-RPT-K-STR)) TO WS-RPT-K-LEN
+                        IF WS-RPT-K-LEN < 1 OR WS-RPT-K-LEN > 4
+                            OR WS-RPT-K-STR(1:WS-RPT-K-LEN) IS NOT NUMERIC
+                            PERFORM REFUSE-CONFIG-ROW
+                            EXIT PERFORM
+                        END-IF
+                        MOVE FUNCTION NUMVAL(WS-RPT-K-STR(1:WS-RPT-K-LEN)) TO WS-RPT-K
+                        IF WS-RPT-K > 255
+                            PERFORM REFUSE-CONFIG-ROW
+                            EXIT PERFORM
+                        END-IF
+                        MOVE 1 TO WS-RPT-K-SEEN
+                    END-IF
+            END-READ
+            IF WS-FSTAT(1:1) NOT = "0" AND WS-EOF = 0
+                ADD 1 TO WS-CFG-LINES
+                PERFORM REFUSE-CONFIG-ROW
+                EXIT PERFORM
+            END-IF
+        END-PERFORM
+        CLOSE REPEAT-FILE
     END-IF
     .
 
@@ -2042,6 +2280,9 @@ REFUSE-FILE.
     .
 
 POST-STAGED-DETAILS.
+    IF WS-RPT-K > 0 AND WS-CUR-AGENT NOT = "OPERATOR" AND WS-STG-CNT > 0
+        PERFORM DETECT-REPEAT-GROUPS
+    END-IF
     PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-STG-CNT
         IF WSG-DONE(WS-I) = 0 PERFORM CHECK-REFERENCE END-IF
         IF WSG-DONE(WS-I) = 0
@@ -2107,12 +2348,25 @@ CHECK-REFERENCE.
         END-STRING
     ELSE
         PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-PEND-CNT
-            IF WP-ID(WS-J) = WS-REF-TEXT AND WP-STATUS(WS-J) = "P"
+            IF WP-STATUS(WS-J) = "P"
                 AND WP-EXPIRY-DATE(WS-J) >= WS-BUS-DATE
                 AND WP-AGENT-ID(WS-J) = WS-CUR-AGENT
-                MOVE 1 TO WS-REF-USED
-                MOVE "Reference belongs to a payment that waits for approval" TO WS-REJ-DTL-W
-                EXIT PERFORM
+                IF WP-ID(WS-J) = WS-REF-TEXT
+                    MOVE 1 TO WS-REF-USED
+                    MOVE "Reference belongs to a payment that waits for approval" TO WS-REJ-DTL-W
+                    EXIT PERFORM
+                END-IF
+                IF WP-MEMO(WS-J)(1:7) = "RPTGRP|"
+                    PERFORM VARYING WS-GRP-M FROM 1 BY 1 UNTIL WS-GRP-M > WS-GM-CNT
+                        IF WGM-GRP-ID(WS-GRP-M) = WP-ID(WS-J)
+                            AND WGM-TXN-REF(WS-GRP-M) = WS-REF-TEXT
+                            MOVE 1 TO WS-REF-USED
+                            MOVE "Reference belongs to a repeating group that waits for approval" TO WS-REJ-DTL-W
+                            EXIT PERFORM
+                        END-IF
+                    END-PERFORM
+                    IF WS-REF-USED = 1 EXIT PERFORM END-IF
+                END-IF
             END-IF
         END-PERFORM
     END-IF
@@ -2283,6 +2537,298 @@ TAKE-PAST-ROW.
                 ON SIZE ERROR MOVE WS-MNY-TOP TO WA-MNY-DAILY-DEBIT(WS-FIND-IDX)
             END-ADD
         END-IF
+        IF JRN-TXN-CODE = "XFR" AND JRN-AGENT-ID NOT = "OPERATOR"
+            PERFORM NOTE-DAY-REPEAT-COUNT
+        END-IF
+    END-IF
+    .
+
+NOTE-DAY-REPEAT-COUNT.
+    MOVE 0 TO WS-GRP-FOUND
+    PERFORM VARYING WS-GRP-G FROM 1 BY 1 UNTIL WS-GRP-G > WS-DAY-RPT-CNT
+        IF WDR-AGENT(WS-GRP-G) = JRN-AGENT-ID
+            AND WDR-DR(WS-GRP-G) = JRN-ACCT-ID
+            AND WDR-CR(WS-GRP-G) = JRN-COUNTER-ACCT
+            AND WDR-MNY-AMT(WS-GRP-G) = JRN-AMOUNT
+            ADD 1 TO WDR-CNT(WS-GRP-G)
+            MOVE 1 TO WS-GRP-FOUND
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-GRP-FOUND = 0 AND WS-DAY-RPT-CNT < 512
+        ADD 1 TO WS-DAY-RPT-CNT
+        MOVE JRN-AGENT-ID     TO WDR-AGENT(WS-DAY-RPT-CNT)
+        MOVE JRN-ACCT-ID      TO WDR-DR(WS-DAY-RPT-CNT)
+        MOVE JRN-COUNTER-ACCT TO WDR-CR(WS-DAY-RPT-CNT)
+        MOVE JRN-AMOUNT       TO WDR-MNY-AMT(WS-DAY-RPT-CNT)
+        MOVE 1                TO WDR-CNT(WS-DAY-RPT-CNT)
+    END-IF
+    .
+
+*> Issue #33: Count candidate XFR payments per (DR, CR, AMOUNT) before posting.
+*> When same-day posted + file count > K, hold ALL members of that group in
+*> this file as ONE pending group item (H002) bound by an incremental SHA-256
+*> member digest so one operator APR or REJ decides the whole group.
+DETECT-REPEAT-GROUPS.
+    MOVE 0 TO WS-FG-CNT
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-STG-CNT
+        MOVE 0 TO WS-STG-CAND(WS-I)
+        IF WSG-DONE(WS-I) = 0 AND WSG-TXN-CODE(WS-I) = "XFR"
+            AND WSG-MNY-AMT(WS-I) > 0
+            AND WSG-DR-ACCT(WS-I) NOT = 29000000
+            AND WSG-CR-ACCT(WS-I) NOT = 29000000
+            MOVE 1 TO WS-GRP-CAND-OK
+            *> Do not count references that E035 will refuse
+            MOVE WS-CUR-AGENT-IDX TO WS-REF-AGENT
+            MOVE WSG-TXN-REF(WS-I) TO WS-REF-TEXT
+            PERFORM FIND-REFERENCE
+            IF WS-REF-USED = 1
+                MOVE 0 TO WS-GRP-CAND-OK
+            END-IF
+            IF WS-GRP-CAND-OK = 1
+                PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-PEND-CNT
+                    IF WP-STATUS(WS-J) = "P"
+                        AND WP-EXPIRY-DATE(WS-J) >= WS-BUS-DATE
+                        AND WP-AGENT-ID(WS-J) = WS-CUR-AGENT
+                        IF WP-ID(WS-J) = WS-REF-TEXT
+                            MOVE 0 TO WS-GRP-CAND-OK
+                            EXIT PERFORM
+                        END-IF
+                        IF WP-MEMO(WS-J)(1:7) = "RPTGRP|"
+                            PERFORM VARYING WS-GRP-M FROM 1 BY 1 UNTIL WS-GRP-M > WS-GM-CNT
+                                IF WGM-GRP-ID(WS-GRP-M) = WP-ID(WS-J)
+                                    AND WGM-TXN-REF(WS-GRP-M) = WS-REF-TEXT
+                                    MOVE 0 TO WS-GRP-CAND-OK
+                                    EXIT PERFORM
+                                END-IF
+                            END-PERFORM
+                            IF WS-GRP-CAND-OK = 0 EXIT PERFORM END-IF
+                        END-IF
+                    END-IF
+                END-PERFORM
+            END-IF
+            IF WS-GRP-CAND-OK = 1
+                MOVE 0 TO WS-GRP-DUP-REF
+                PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J >= WS-I
+                    IF WSG-DONE(WS-J) = 0 AND WSG-TXN-REF(WS-J) = WS-REF-TEXT
+                        AND (WSG-TXN-CODE(WS-J) = "XFR" OR WSG-TXN-CODE(WS-J) = "CMP"
+                             OR WSG-TXN-CODE(WS-J) = "SPL" OR WSG-TXN-CODE(WS-J) = "HLD")
+                        MOVE 1 TO WS-GRP-DUP-REF
+                        EXIT PERFORM
+                    END-IF
+                END-PERFORM
+                IF WS-GRP-DUP-REF = 1 MOVE 0 TO WS-GRP-CAND-OK END-IF
+            END-IF
+            IF WS-GRP-CAND-OK = 1
+                MOVE WSG-DR-ACCT(WS-I) TO WS-FIND-ACCT
+                PERFORM FIND-ACCOUNT
+                MOVE WS-FIND-IDX TO WS-DR-IDX
+                MOVE WSG-CR-ACCT(WS-I) TO WS-FIND-ACCT
+                PERFORM FIND-ACCOUNT
+                MOVE WS-FIND-IDX TO WS-CR-IDX
+                IF WS-DR-IDX = 0 OR WS-CR-IDX = 0
+                    OR WA-STATUS(WS-DR-IDX) NOT = "A"
+                    OR (WA-STATUS(WS-CR-IDX) NOT = "A" AND WA-STATUS(WS-CR-IDX) NOT = "F")
+                    OR WA-AGENT-ID(WS-DR-IDX) NOT = WS-CUR-AGENT
+                    MOVE 0 TO WS-GRP-CAND-OK
+                ELSE
+                    IF WA-MNY-TXN-LIMIT(WS-DR-IDX) > 0
+                        AND WSG-MNY-AMT(WS-I) > WA-MNY-TXN-LIMIT(WS-DR-IDX)
+                        MOVE 0 TO WS-GRP-CAND-OK
+                    END-IF
+                END-IF
+            END-IF
+            IF WS-GRP-CAND-OK = 1
+                MOVE 1 TO WS-STG-CAND(WS-I)
+                MOVE 0 TO WS-GRP-FOUND
+                PERFORM VARYING WS-GRP-G FROM 1 BY 1 UNTIL WS-GRP-G > WS-FG-CNT
+                    IF WFG-DR(WS-GRP-G) = WSG-DR-ACCT(WS-I)
+                        AND WFG-CR(WS-GRP-G) = WSG-CR-ACCT(WS-I)
+                        AND WFG-MNY-AMT(WS-GRP-G) = WSG-MNY-AMT(WS-I)
+                        ADD 1 TO WFG-CNT(WS-GRP-G)
+                        MOVE 1 TO WS-GRP-FOUND
+                        EXIT PERFORM
+                    END-IF
+                END-PERFORM
+                IF WS-GRP-FOUND = 0 AND WS-FG-CNT < 256
+                    ADD 1 TO WS-FG-CNT
+                    MOVE WSG-DR-ACCT(WS-I) TO WFG-DR(WS-FG-CNT)
+                    MOVE WSG-CR-ACCT(WS-I) TO WFG-CR(WS-FG-CNT)
+                    MOVE WSG-MNY-AMT(WS-I) TO WFG-MNY-AMT(WS-FG-CNT)
+                    MOVE 1                 TO WFG-CNT(WS-FG-CNT)
+                END-IF
+            END-IF
+        END-IF
+    END-PERFORM
+
+    PERFORM VARYING WS-GRP-G FROM 1 BY 1 UNTIL WS-GRP-G > WS-FG-CNT
+        MOVE 0 TO WS-GRP-PRIOR
+        PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-DAY-RPT-CNT
+            IF WDR-AGENT(WS-J) = WS-CUR-AGENT
+                AND WDR-DR(WS-J) = WFG-DR(WS-GRP-G)
+                AND WDR-CR(WS-J) = WFG-CR(WS-GRP-G)
+                AND WDR-MNY-AMT(WS-J) = WFG-MNY-AMT(WS-GRP-G)
+                MOVE WDR-CNT(WS-J) TO WS-GRP-PRIOR
+                EXIT PERFORM
+            END-IF
+        END-PERFORM
+        COMPUTE WS-GRP-TOTAL-CNT = WS-GRP-PRIOR + WFG-CNT(WS-GRP-G)
+        IF WS-GRP-TOTAL-CNT > WS-RPT-K
+            PERFORM HOLD-ONE-REPEAT-GROUP
+        END-IF
+    END-PERFORM
+    .
+
+HOLD-ONE-REPEAT-GROUP.
+    *> Enforce per-agent pending share and global table bounds
+    MOVE 0 TO WS-OWN-OPEN
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-PEND-CNT
+        IF WP-STATUS(WS-J) = "P" AND WP-AGENT-ID(WS-J) = WS-CUR-AGENT
+            ADD 1 TO WS-OWN-OPEN
+        END-IF
+    END-PERFORM
+    IF WS-PEND-CNT >= 256
+        PERFORM DROP-OLDEST-CLOSED-PENDING
+    END-IF
+    IF WS-OWN-OPEN >= WS-SHARE OR WS-PEND-CNT >= 256 OR WS-GRP-CNT >= 64
+        OR (WS-GM-CNT + WFG-CNT(WS-GRP-G)) > 2048
+        PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-STG-CNT
+            IF WS-STG-CAND(WS-I) = 1 AND WSG-DONE(WS-I) = 0
+                AND WSG-DR-ACCT(WS-I) = WFG-DR(WS-GRP-G)
+                AND WSG-CR-ACCT(WS-I) = WFG-CR(WS-GRP-G)
+                AND WSG-MNY-AMT(WS-I) = WFG-MNY-AMT(WS-GRP-G)
+                MOVE 1 TO WSG-DONE(WS-I)
+                ADD 1 TO WS-RECS-REJECTED
+                MOVE "E021" TO WS-REJ-CODE-W
+                MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+                MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+                MOVE "Pending approval or group capacity full" TO WS-REJ-DTL-W
+                PERFORM RECORD-REJECT
+            END-IF
+        END-PERFORM
+        EXIT PARAGRAPH
+    END-IF
+
+    *> Sum group total with ON SIZE ERROR
+    MOVE 0 TO WS-GRP-MNY-TOT WS-GRP-OVER
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-STG-CNT
+        IF WS-STG-CAND(WS-I) = 1 AND WSG-DONE(WS-I) = 0
+            AND WSG-DR-ACCT(WS-I) = WFG-DR(WS-GRP-G)
+            AND WSG-CR-ACCT(WS-I) = WFG-CR(WS-GRP-G)
+            AND WSG-MNY-AMT(WS-I) = WFG-MNY-AMT(WS-GRP-G)
+            ADD WSG-MNY-AMT(WS-I) TO WS-GRP-MNY-TOT
+                ON SIZE ERROR MOVE 1 TO WS-GRP-OVER
+            END-ADD
+        END-IF
+    END-PERFORM
+    IF WS-GRP-OVER = 1
+        MOVE 1 TO WS-ABORT-FLAG
+        EXIT PARAGRAPH
+    END-IF
+
+    ADD 1 TO WS-GEN-GRP-SEQ
+    MOVE SPACES TO WS-GRP-ID-W
+    STRING "GRP-" WS-NEXT-GEN-STR "-" WS-GEN-GRP-SEQ
+        DELIMITED BY SIZE INTO WS-GRP-ID-W
+    END-STRING
+
+    MOVE WFG-MNY-AMT(WS-GRP-G) TO WS-GRP-MNY-EA
+    COMPUTE WS-GRP-CENTS-15 ROUNDED MODE IS NEAREST-EVEN = WS-GRP-MNY-EA * 100
+        ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+    END-COMPUTE
+    MOVE WFG-CNT(WS-GRP-G) TO WS-RPT-CNT-4
+    MOVE WS-GRP-TOTAL-CNT  TO WS-RPT-TOT-4
+    MOVE WS-RPT-K          TO WS-RPT-K-DISP WS-RPT-K-3
+
+    *> Domain-separated incremental SHA-256 over group header and every member
+    MOVE "M" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "RPTGRP-V1|" WS-GRP-ID-W "|" WS-CUR-AGENT "|"
+           WFG-DR(WS-GRP-G) "|" WFG-CR(WS-GRP-G) "|"
+           WS-GRP-CENTS-15 "|" WS-RPT-CNT-4 "|" WS-RPT-K-DISP
+        DELIMITED BY SIZE INTO WS-SHA-DATA
+    END-STRING
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-SHA-DATA TRAILING)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-GRP-HASH WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0 MOVE 1 TO WS-ABORT-FLAG EXIT PARAGRAPH END-IF
+
+    MOVE 0 TO WS-GRP-MEM-CNT
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-STG-CNT
+        IF WS-STG-CAND(WS-I) = 1 AND WSG-DONE(WS-I) = 0
+            AND WSG-DR-ACCT(WS-I) = WFG-DR(WS-GRP-G)
+            AND WSG-CR-ACCT(WS-I) = WFG-CR(WS-GRP-G)
+            AND WSG-MNY-AMT(WS-I) = WFG-MNY-AMT(WS-GRP-G)
+            ADD 1 TO WS-GRP-MEM-CNT WS-GM-CNT
+            MOVE WS-GRP-ID-W       TO WGM-GRP-ID(WS-GM-CNT)
+            MOVE WS-GRP-MEM-CNT    TO WGM-SEQ(WS-GM-CNT) WS-RPT-SEQ-4
+            MOVE WSG-REC-NO(WS-I)  TO WGM-REC-NO(WS-GM-CNT)
+            MOVE WSG-TXN-REF(WS-I) TO WGM-TXN-REF(WS-GM-CNT)
+            MOVE WSG-MNY-AMT(WS-I) TO WGM-MNY-AMT(WS-GM-CNT)
+            MOVE WSG-FEE-CODE(WS-I) TO WGM-FEE-CODE(WS-GM-CNT)
+            MOVE WSG-MEMO(WS-I)    TO WGM-MEMO(WS-GM-CNT)
+
+            MOVE SPACES TO WS-SHA-DATA
+            STRING "RPTGRP-MEM|" WS-GRP-HASH "|" WS-RPT-SEQ-4 "|"
+                   WSG-TXN-REF(WS-I) "|" WS-GRP-CENTS-15 "|"
+                   WSG-FEE-CODE(WS-I) "|" FUNCTION TRIM(WSG-MEMO(WS-I) TRAILING)
+                DELIMITED BY SIZE INTO WS-SHA-DATA
+            END-STRING
+            MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-SHA-DATA TRAILING)) TO WS-SHA-LEN
+            CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-GRP-HASH WS-SHA-ERR
+            IF WS-SHA-ERR NOT = 0 MOVE 1 TO WS-ABORT-FLAG EXIT PERFORM END-IF
+
+            MOVE 1 TO WSG-DONE(WS-I)
+            ADD 1 TO WS-RECS-HELD
+            MOVE "H002" TO WS-REJ-CODE-W
+            MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+            MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+            MOVE SPACES TO WS-REJ-DTL-W
+            STRING "Held in repeating group " WS-GRP-ID-W
+                   " (count " WS-RPT-TOT-4 " > K=" WS-RPT-K-3 ")"
+                DELIMITED BY SIZE INTO WS-REJ-DTL-W
+            END-STRING
+            PERFORM RECORD-REJECT
+        END-IF
+    END-PERFORM
+    IF WS-ABORT-FLAG = 1 EXIT PARAGRAPH END-IF
+
+    ADD 1 TO WS-GRP-CNT
+    MOVE WS-GRP-ID-W        TO WGH-ID(WS-GRP-CNT)
+    MOVE WS-CUR-AGENT       TO WGH-AGENT(WS-GRP-CNT)
+    MOVE WFG-DR(WS-GRP-G)   TO WGH-DR(WS-GRP-CNT)
+    MOVE WFG-CR(WS-GRP-G)   TO WGH-CR(WS-GRP-CNT)
+    MOVE WS-GRP-MNY-EA      TO WGH-MNY-EA(WS-GRP-CNT)
+    MOVE WS-GRP-MEM-CNT     TO WGH-CNT(WS-GRP-CNT)
+    MOVE WS-RPT-K           TO WGH-K(WS-GRP-CNT)
+    MOVE WS-GRP-HASH        TO WGH-DIGEST(WS-GRP-CNT)
+
+    ADD 1 TO WS-PEND-CNT
+    MOVE WS-GRP-ID-W        TO WP-ID(WS-PEND-CNT)
+    MOVE WS-CUR-AGENT       TO WP-AGENT-ID(WS-PEND-CNT)
+    MOVE WFG-DR(WS-GRP-G)   TO WP-DR-ACCT(WS-PEND-CNT)
+    MOVE WFG-CR(WS-GRP-G)   TO WP-CR-ACCT(WS-PEND-CNT)
+    MOVE WS-GRP-MNY-TOT     TO WP-MNY-AMT(WS-PEND-CNT)
+    MOVE WS-BUS-DATE        TO WP-CREATE-DATE(WS-PEND-CNT)
+    COMPUTE WS-DATE-INT = FUNCTION INTEGER-OF-DATE(WS-BUS-DATE) + 3
+    COMPUTE WS-EXP-DATE-CALC = FUNCTION DATE-OF-INTEGER(WS-DATE-INT)
+    MOVE WS-EXP-DATE-CALC   TO WP-EXPIRY-DATE(WS-PEND-CNT)
+    MOVE "P"                TO WP-STATUS(WS-PEND-CNT)
+    MOVE SPACES             TO WP-MEMO(WS-PEND-CNT)
+    STRING "RPTGRP|CNT=" WS-RPT-CNT-4 "|K=" WS-RPT-K-3 "|DIG=" WS-GRP-HASH(1:30)
+        DELIMITED BY SIZE INTO WP-MEMO(WS-PEND-CNT)
+    END-STRING
+
+    IF WS-ADV-GRP-CNT < 64
+        ADD 1 TO WS-ADV-GRP-CNT
+        MOVE WS-CUR-AGENT       TO WAG-AGENT(WS-ADV-GRP-CNT)
+        MOVE WS-GRP-ID-W        TO WAG-ID(WS-ADV-GRP-CNT)
+        MOVE WFG-CR(WS-GRP-G)   TO WAG-CR(WS-ADV-GRP-CNT)
+        MOVE WS-GRP-MEM-CNT     TO WAG-CNT(WS-ADV-GRP-CNT)
+        MOVE WS-GRP-TOTAL-CNT   TO WAG-TOT-CNT(WS-ADV-GRP-CNT)
+        MOVE WS-RPT-K           TO WAG-K(WS-ADV-GRP-CNT)
+        MOVE WS-GRP-MNY-EA      TO WAG-MNY-EA(WS-ADV-GRP-CNT)
+        MOVE WS-GRP-MNY-TOT     TO WAG-MNY-TOT(WS-ADV-GRP-CNT)
+        MOVE WS-GRP-HASH(1:16)  TO WAG-DIGEST(WS-ADV-GRP-CNT)
     END-IF
     .
 
@@ -3195,6 +3741,11 @@ HANDLE-APR.
         END-IF
     END-IF
 
+    IF WP-MEMO(WS-PEND-IDX)(1:7) = "RPTGRP|"
+        PERFORM APPROVE-REPEAT-GROUP
+        EXIT PARAGRAPH
+    END-IF
+
     MOVE "A" TO WP-STATUS(WS-PEND-IDX)
     MOVE WP-ID(WS-PEND-IDX)       TO WS-P-REF
     MOVE "APR"                    TO WS-P-CODE
@@ -3212,6 +3763,104 @@ HANDLE-APR.
     MOVE WP-DR-ACCT(WS-PEND-IDX)  TO WS-P-COUNTER
     MOVE "-"                      TO WS-P-SIGN
     PERFORM EMIT-JOURNAL-LEG
+    ADD 1 TO WS-RECS-POSTED
+    .
+
+APPROVE-REPEAT-GROUP.
+    *> Verify sealed member list matches group header digest, pending memo digest, and total
+    MOVE 0 TO WS-GRP-IDX
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-GRP-CNT
+        IF WGH-ID(WS-J) = WP-ID(WS-PEND-IDX)
+            MOVE WS-J TO WS-GRP-IDX
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-GRP-IDX = 0
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E034" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Repeating group member list missing" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+    MOVE WGH-MNY-EA(WS-GRP-IDX) TO WS-GRP-MNY-EA
+    COMPUTE WS-GRP-CENTS-15 ROUNDED MODE IS NEAREST-EVEN = WS-GRP-MNY-EA * 100
+        ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+    END-COMPUTE
+    MOVE WGH-CNT(WS-GRP-IDX) TO WS-RPT-CNT-4
+    MOVE WGH-K(WS-GRP-IDX)   TO WS-RPT-K-DISP
+    MOVE "M" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "RPTGRP-V1|" WGH-ID(WS-GRP-IDX) "|" WGH-AGENT(WS-GRP-IDX) "|"
+           WGH-DR(WS-GRP-IDX) "|" WGH-CR(WS-GRP-IDX) "|"
+           WS-GRP-CENTS-15 "|" WS-RPT-CNT-4 "|" WS-RPT-K-DISP
+        DELIMITED BY SIZE INTO WS-SHA-DATA
+    END-STRING
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-SHA-DATA TRAILING)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-GRP-HASH WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0 MOVE 1 TO WS-ABORT-FLAG EXIT PARAGRAPH END-IF
+
+    MOVE 0 TO WS-GRP-MEM-CNT WS-GRP-MNY-TOT WS-GRP-OVER
+    PERFORM VARYING WS-GRP-M FROM 1 BY 1 UNTIL WS-GRP-M > WS-GM-CNT
+        IF WGM-GRP-ID(WS-GRP-M) = WP-ID(WS-PEND-IDX)
+            ADD 1 TO WS-GRP-MEM-CNT
+            MOVE WGM-SEQ(WS-GRP-M) TO WS-RPT-SEQ-4
+            COMPUTE WS-GRP-CENTS-15 ROUNDED MODE IS NEAREST-EVEN =
+                WGM-MNY-AMT(WS-GRP-M) * 100
+                ON SIZE ERROR MOVE 1 TO WS-GRP-OVER
+            END-COMPUTE
+            ADD WGM-MNY-AMT(WS-GRP-M) TO WS-GRP-MNY-TOT
+                ON SIZE ERROR MOVE 1 TO WS-GRP-OVER
+            END-ADD
+            MOVE SPACES TO WS-SHA-DATA
+            STRING "RPTGRP-MEM|" WS-GRP-HASH "|" WS-RPT-SEQ-4 "|"
+                   WGM-TXN-REF(WS-GRP-M) "|" WS-GRP-CENTS-15 "|"
+                   WGM-FEE-CODE(WS-GRP-M) "|" FUNCTION TRIM(WGM-MEMO(WS-GRP-M) TRAILING)
+                DELIMITED BY SIZE INTO WS-SHA-DATA
+            END-STRING
+            MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-SHA-DATA TRAILING)) TO WS-SHA-LEN
+            CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-GRP-HASH WS-SHA-ERR
+            IF WS-SHA-ERR NOT = 0 MOVE 1 TO WS-ABORT-FLAG EXIT PERFORM END-IF
+        END-IF
+    END-PERFORM
+    IF WS-ABORT-FLAG = 1 EXIT PARAGRAPH END-IF
+
+    IF WS-GRP-OVER = 1
+        OR WS-GRP-MEM-CNT NOT = WGH-CNT(WS-GRP-IDX)
+        OR WS-GRP-MNY-TOT NOT = WP-MNY-AMT(WS-PEND-IDX)
+        OR WS-GRP-HASH NOT = WGH-DIGEST(WS-GRP-IDX)
+        OR WS-GRP-HASH(1:30) NOT = WP-MEMO(WS-PEND-IDX)(27:30)
+        ADD 1 TO WS-RECS-REJECTED
+        MOVE "E034" TO WS-REJ-CODE-W
+        MOVE WSG-TXN-REF(WS-I) TO WS-REJ-REF-W
+        MOVE WSG-REC-NO(WS-I)  TO WS-REJ-REC-W
+        MOVE "Repeating group member digest or total mismatch" TO WS-REJ-DTL-W
+        PERFORM RECORD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE "A" TO WP-STATUS(WS-PEND-IDX)
+    PERFORM VARYING WS-GRP-M FROM 1 BY 1 UNTIL WS-GRP-M > WS-GM-CNT
+        IF WGM-GRP-ID(WS-GRP-M) = WP-ID(WS-PEND-IDX)
+            MOVE WGM-TXN-REF(WS-GRP-M)    TO WS-P-REF
+            MOVE "APR"                    TO WS-P-CODE
+            MOVE WP-AGENT-ID(WS-PEND-IDX) TO WS-P-AGENT
+            MOVE "HITL"                   TO WS-P-SRC
+            MOVE WGM-MEMO(WS-GRP-M)       TO WS-P-MEMO
+            MOVE WGM-MNY-AMT(WS-GRP-M)    TO WS-P-MNY-AMT
+
+            MOVE WP-DR-ACCT(WS-PEND-IDX)  TO WS-P-ACCT
+            MOVE WP-CR-ACCT(WS-PEND-IDX)  TO WS-P-COUNTER
+            MOVE "+"                      TO WS-P-SIGN
+            PERFORM EMIT-JOURNAL-LEG
+
+            MOVE WP-CR-ACCT(WS-PEND-IDX)  TO WS-P-ACCT
+            MOVE WP-DR-ACCT(WS-PEND-IDX)  TO WS-P-COUNTER
+            MOVE "-"                      TO WS-P-SIGN
+            PERFORM EMIT-JOURNAL-LEG
+        END-IF
+    END-PERFORM
     ADD 1 TO WS-RECS-POSTED
     .
 
@@ -4669,11 +5318,28 @@ WRITE-AGENT-ADVICE-FILES.
                 END-PERFORM
 
                 PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-REJ-CNT
-                    IF WRJ-AGENT-ID(WS-J) = WAGT-ID(WS-I)
+                    IF WRJ-AGENT-ID(WS-J) = WAGT-ID(WS-I) AND WRJ-CODE(WS-J) NOT = "H002"
                         MOVE SPACES TO FD-ADV-REC
                         STRING "NOTICE [" WRJ-CODE(WS-J) "] REF="
                                FUNCTION TRIM(WRJ-TXN-REF(WS-J)) " "
                                FUNCTION TRIM(WRJ-DETAIL(WS-J)(1:104))
+                            DELIMITED BY SIZE INTO FD-ADV-REC
+                        END-STRING
+                        WRITE FD-ADV-REC
+                    END-IF
+                END-PERFORM
+                PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-ADV-GRP-CNT
+                    IF WAG-AGENT(WS-J) = WAGT-ID(WS-I)
+                        MOVE WAG-MNY-EA(WS-J)  TO WS-GRP-DISP-EA
+                        MOVE WAG-MNY-TOT(WS-J) TO WS-GRP-DISP-TOT
+                        MOVE WAG-K(WS-J)       TO WS-RPT-K-3
+                        MOVE SPACES TO FD-ADV-REC
+                        STRING "NOTICE [H002] REF=" WAG-ID(WS-J)
+                               " Repeat-group hold: " WAG-CNT(WS-J) " x "
+                               FUNCTION TRIM(WS-GRP-DISP-EA) " to " WAG-CR(WS-J)
+                               " (day count " WAG-TOT-CNT(WS-J) " > K=" WS-RPT-K-3
+                               "), total " FUNCTION TRIM(WS-GRP-DISP-TOT)
+                               " dig=" WAG-DIGEST(WS-J)
                             DELIMITED BY SIZE INTO FD-ADV-REC
                         END-STRING
                         WRITE FD-ADV-REC
@@ -5778,6 +6444,84 @@ WRITE-SCHEDULE-SNAPSHOTS.
         IF WS-FSTAT NOT = "00" MOVE 1 TO WS-ABORT-FLAG END-IF
     END-PERFORM
     CLOSE NEW-STND-FILE
+    IF WS-ABORT-FLAG = 1 EXIT PARAGRAPH END-IF
+
+    IF WS-USE-MF-V3 = 1
+        MOVE WS-NEW-RPT-PATH TO WS-OUT-NAME
+        PERFORM BEGIN-OUTPUT
+        OPEN OUTPUT NEW-RPT-FILE
+        IF WS-FSTAT NOT = "00"
+            MOVE 1 TO WS-ABORT-FLAG
+            EXIT PARAGRAPH
+        END-IF
+        IF WS-RPT-FILE-PRESENT = 1
+            MOVE WS-RPT-K TO WS-RPT-K-DISP
+            MOVE SPACES TO FD-NEW-RPT-REC
+            STRING "REPEAT-HOLD|" WS-RPT-K-DISP DELIMITED BY SIZE INTO FD-NEW-RPT-REC
+            MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-NEW-RPT-REC TRAILING)) TO WS-OUT-LEN
+            PERFORM NOTE-RECORD
+            WRITE FD-NEW-RPT-REC
+            IF WS-FSTAT NOT = "00" MOVE 1 TO WS-ABORT-FLAG END-IF
+        END-IF
+        CLOSE NEW-RPT-FILE
+        IF WS-ABORT-FLAG = 1 EXIT PARAGRAPH END-IF
+
+        MOVE WS-NEW-GRP-PATH TO WS-OUT-NAME
+        PERFORM BEGIN-OUTPUT
+        OPEN OUTPUT NEW-GRP-FILE
+        IF WS-FSTAT NOT = "00"
+            MOVE 1 TO WS-ABORT-FLAG
+            EXIT PARAGRAPH
+        END-IF
+        PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-GRP-CNT
+            MOVE 0 TO WS-GRP-KEEP
+            PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-PEND-CNT
+                IF WP-ID(WS-J) = WGH-ID(WS-I)
+                    MOVE 1 TO WS-GRP-KEEP
+                    EXIT PERFORM
+                END-IF
+            END-PERFORM
+            IF WS-GRP-KEEP = 1
+                COMPUTE WS-GRP-CENTS-15 ROUNDED MODE IS NEAREST-EVEN =
+                    WGH-MNY-EA(WS-I) * 100
+                    ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                END-COMPUTE
+                MOVE WGH-CNT(WS-I) TO WS-RPT-CNT-4
+                MOVE WGH-K(WS-I)   TO WS-RPT-K-DISP
+                MOVE SPACES TO FD-NEW-GRP-REC
+                STRING "GRP-HDR|" WGH-ID(WS-I) "|" WGH-AGENT(WS-I) "|"
+                       WGH-DR(WS-I) "|" WGH-CR(WS-I) "|" WS-GRP-CENTS-15 "|"
+                       WS-RPT-CNT-4 "|" WS-RPT-K-DISP "|" WGH-DIGEST(WS-I)
+                    DELIMITED BY SIZE INTO FD-NEW-GRP-REC
+                END-STRING
+                MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-NEW-GRP-REC TRAILING)) TO WS-OUT-LEN
+                PERFORM NOTE-RECORD
+                WRITE FD-NEW-GRP-REC
+                IF WS-FSTAT NOT = "00" MOVE 1 TO WS-ABORT-FLAG END-IF
+                PERFORM VARYING WS-GRP-M FROM 1 BY 1 UNTIL WS-GRP-M > WS-GM-CNT
+                    IF WGM-GRP-ID(WS-GRP-M) = WGH-ID(WS-I)
+                        MOVE WGM-SEQ(WS-GRP-M) TO WS-RPT-SEQ-4
+                        COMPUTE WS-GRP-CENTS-15 ROUNDED MODE IS NEAREST-EVEN =
+                            WGM-MNY-AMT(WS-GRP-M) * 100
+                            ON SIZE ERROR MOVE 1 TO WS-ABORT-FLAG
+                        END-COMPUTE
+                        MOVE SPACES TO FD-NEW-GRP-REC
+                        STRING "GRP-MEM|" WGM-GRP-ID(WS-GRP-M) "|" WS-RPT-SEQ-4 "|"
+                               WGM-REC-NO(WS-GRP-M) "|" WGM-TXN-REF(WS-GRP-M) "|"
+                               WS-GRP-CENTS-15 "|" WGM-FEE-CODE(WS-GRP-M) "|"
+                               FUNCTION TRIM(WGM-MEMO(WS-GRP-M) TRAILING)
+                            DELIMITED BY SIZE INTO FD-NEW-GRP-REC
+                        END-STRING
+                        MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-NEW-GRP-REC TRAILING)) TO WS-OUT-LEN
+                        PERFORM NOTE-RECORD
+                        WRITE FD-NEW-GRP-REC
+                        IF WS-FSTAT NOT = "00" MOVE 1 TO WS-ABORT-FLAG END-IF
+                    END-IF
+                END-PERFORM
+            END-IF
+        END-PERFORM
+        CLOSE NEW-GRP-FILE
+    END-IF
     .
 
 WRITE-GENERATION-MANIFEST.
@@ -5849,18 +6593,45 @@ WRITE-GENERATION-MANIFEST.
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-H-STND WS-SHA-ERR
     IF WS-SHA-ERR NOT = 0 MOVE 1 TO WS-ABORT-FLAG EXIT PARAGRAPH END-IF
 
-    *> Compute canonical manifest v2 seal over all 13 bound artifacts (1017 bytes)
+    IF WS-USE-MF-V3 = 1
+        MOVE SPACES TO WS-SHA-DATA
+        MOVE WS-NEW-RPT-PATH TO WS-SHA-DATA
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-NEW-RPT-PATH)) TO WS-SHA-LEN
+        CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-H-RPT WS-SHA-ERR
+        IF WS-SHA-ERR NOT = 0 MOVE 1 TO WS-ABORT-FLAG EXIT PARAGRAPH END-IF
+
+        MOVE SPACES TO WS-SHA-DATA
+        MOVE WS-NEW-GRP-PATH TO WS-SHA-DATA
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-NEW-GRP-PATH)) TO WS-SHA-LEN
+        CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-H-GRP WS-SHA-ERR
+        IF WS-SHA-ERR NOT = 0 MOVE 1 TO WS-ABORT-FLAG EXIT PARAGRAPH END-IF
+    END-IF
+
+    *> Compute canonical manifest seal (v2: 13 artifacts / 1017 B; v3: 15 artifacts / 1147 B)
     MOVE "M" TO WS-SHA-MODE
     MOVE SPACES TO WS-SHA-DATA
-    STRING "MF-V2|LEDGERBOL-SYNTHETIC-V3|" WS-NEXT-GEN-STR "|" WS-BUS-DATE "|"
-           WS-PREV-CHAIN-HASH "|" WS-NEW-MAST-HASH "|" WS-NEW-JRN-HASH "|"
-           WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
-           WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
-           WS-MF-H-RATES "|" WS-MF-H-FEES "|" WS-MF-H-STND "|"
-           WS-NEW-CHAIN-HASH
-        DELIMITED BY SIZE INTO WS-SHA-DATA
-    END-STRING
-    MOVE 1017 TO WS-SHA-LEN
+    IF WS-USE-MF-V3 = 1
+        STRING "MF-V3|LEDGERBOL-SYNTHETIC-V3|" WS-NEXT-GEN-STR "|" WS-BUS-DATE "|"
+               WS-PREV-CHAIN-HASH "|" WS-NEW-MAST-HASH "|" WS-NEW-JRN-HASH "|"
+               WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
+               WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
+               WS-MF-H-RATES "|" WS-MF-H-FEES "|" WS-MF-H-STND "|"
+               WS-MF-H-RPT "|" WS-MF-H-GRP "|"
+               WS-NEW-CHAIN-HASH
+            DELIMITED BY SIZE INTO WS-SHA-DATA
+        END-STRING
+        MOVE 1147 TO WS-SHA-LEN
+    ELSE
+        STRING "MF-V2|LEDGERBOL-SYNTHETIC-V3|" WS-NEXT-GEN-STR "|" WS-BUS-DATE "|"
+               WS-PREV-CHAIN-HASH "|" WS-NEW-MAST-HASH "|" WS-NEW-JRN-HASH "|"
+               WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
+               WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
+               WS-MF-H-RATES "|" WS-MF-H-FEES "|" WS-MF-H-STND "|"
+               WS-NEW-CHAIN-HASH
+            DELIMITED BY SIZE INTO WS-SHA-DATA
+        END-STRING
+        MOVE 1017 TO WS-SHA-LEN
+    END-IF
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-SEAL WS-SHA-ERR
     IF WS-SHA-ERR NOT = 0 MOVE 1 TO WS-ABORT-FLAG EXIT PARAGRAPH END-IF
 
@@ -5871,7 +6642,11 @@ WRITE-GENERATION-MANIFEST.
         MOVE 1 TO WS-ABORT-FLAG
         EXIT PARAGRAPH
     END-IF
-    MOVE "MF-VER|2" TO FD-MANIF-REC
+    IF WS-USE-MF-V3 = 1
+        MOVE "MF-VER|3" TO FD-MANIF-REC
+    ELSE
+        MOVE "MF-VER|2" TO FD-MANIF-REC
+    END-IF
     MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
     PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
@@ -5959,6 +6734,18 @@ WRITE-GENERATION-MANIFEST.
     MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
     PERFORM NOTE-RECORD
     WRITE FD-MANIF-REC
+    IF WS-USE-MF-V3 = 1
+        MOVE SPACES TO FD-MANIF-REC
+        STRING "MF-SHA|REPEAT|" WS-MF-H-RPT DELIMITED BY SIZE INTO FD-MANIF-REC
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+        PERFORM NOTE-RECORD
+        WRITE FD-MANIF-REC
+        MOVE SPACES TO FD-MANIF-REC
+        STRING "MF-SHA|GROUPS|" WS-MF-H-GRP DELIMITED BY SIZE INTO FD-MANIF-REC
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN
+        PERFORM NOTE-RECORD
+        WRITE FD-MANIF-REC
+    END-IF
     MOVE SPACES TO FD-MANIF-REC
     STRING "MF-CHAIN|" WS-NEW-CHAIN-HASH DELIMITED BY SIZE INTO FD-MANIF-REC
     MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-OUT-LEN

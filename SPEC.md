@@ -21,7 +21,7 @@ Where:
   - `merkle.gNNNN`: Merkle Sum Root (`MST-RTV2`, depth, leaf count, and `+0.00` global trial-balance proof).
 - `Envelopes_{g+1}` are fixed-width inbox files `inbox/<agent-id>.txn` plus optional post-quantum signature envelopes `inbox/<agent-id>.sig`.
 - `J_{g+1}` is `journal.gNNNN`, sorted ascending by `(JRN-ACCT-ID, JRN-ENTRY-SEQ)`.
-- `R_{g+1}` is `rejects.gNNNN` (structured reason codes `E001`-`E049`, `H001`, `F099`).
+- `R_{g+1}` is `rejects.gNNNN` (structured reason codes `E001`-`E049`, `H001`, `H002`, `F099`).
 - `P_{g+1}` are per-agent settlement advice files (`reports/advice/<agent>.gNNNN.txt`) carrying `CHAIN-SEAL` and `MERKLE-SUM-ROOT`, paired with on-demand `O(log N)` Merkle Sum Inclusion Proofs from `ledgerbol-prove`.
 
 **Fail-closed finality:** `F` must prove all batch invariants before committing `control.dat`. Any violation aborts the transition and leaves `S_g` authoritative.
@@ -137,11 +137,13 @@ An escrow hold (`HLD`) may optionally carry a 64-hex `HOLD-HASHLOCK` (`SHA256(pr
 
 An `APR` record MUST carry in `DTL-MEMO` the 64-digit hexadecimal SHA-256 of the open row in the previous generation's `pending.gNNNN` with the same `PEND-ID`, taken as raw bytes without trailing spaces and without the line end. A record that names an open item with any other memo is refused with `E034` and changes nothing.
 
+When optional `schedules/repeat-hold.dat` specifies `REPEAT-HOLD|<K>` (`1 <= K <= 255`), the close counts candidate non-operator `XFR` payments per `(agent, DR, CR, amount)` across earlier closes of the same business date plus the current inbox file before posting. Any group whose count exceeds `K` has all of its members in the current file held together under code `H002` as a single pending row `GRP-GGGG-NNN` in `pending.gNNNN` (total group amount, `PEND-MEMO = "RPTGRP|CNT=NNNN|K=KKK|DIG=<30-hex>"`) paired with its full member list and 64-hex incremental SHA-256 digest in `master/groups.gNNNN`. One `REJ` record denies the whole group; one `APR` record with the matching `PEND-DIGEST` verifies the sealed member list and digest in `master/groups.gNNNN`, checks funds atomically for the full group total, and posts every member's legs under its original reference.
+
 ### 6.2 One payment per reference
 
 An agent's `XFR`, `CMP`, `SPL` or `HLD` with reference `R` in generation `g` MUST be refused with `E035`, before any other check of the record, if one of these holds:
 - a journal of the generations `g-30` to `g-1` has a row of this agent with reference `R` and one of the codes `XFR`, `CMP`, `SPL`, `HLD` or `APR`, or generation `g` has already posted one;
-- an item of this agent with reference `R` waits for approval.
+- an item or repeating group member of this agent with reference `R` waits for approval.
 
 All legs of a `CMP` or `SPL` group in one file are one payment. References of other agents do not count, and neither do payments that were refused, denied or expired: they were never made.
 
@@ -159,6 +161,7 @@ A close that finds one of these journals missing, not balanced or with another n
 | `E041` | File | Insufficient valid distinct signatures for M-of-N operator quorum |
 | `E042` | Record | HTLC preimage does not match `HOLD-HASHLOCK` (`SHA256(preimage) != lock`) |
 | `E043` | Record | PQ key leaf index exhausted or invalid key rotation (`ROT`) |
+| `H002` | Record | Repeating payment group held for approval (same payee/amount count exceeded `K`); one pending group row `GRP-GGGG-NNN` |
 
 ## 8. History, Checkpoints and Witnesses
 
@@ -218,10 +221,11 @@ The first nine counts in the summary must be digits (rule 3), but no rule compar
 7. **Chain seal.** `CHAIN(g)` is `SHA256(CHAIN(g-1) || "|" || g || "|" || DATE || "|" || MASTER-DIGEST || "|" || JOURNAL-DIGEST)`. The summary has this seal, `CHAIN(g-1)` and both digests.
 8. **Merkle root and manifest.**
    - `merkle.g` has its fixed form with the root, depth and number of accounts that section 4 gives for `master.g`. Format 1 (`MST-ROOT`) differs only in its inner nodes and is allowed only if no earlier generation had format 2.
-   - `manifest.g` has version 1 or version 2:
+   - `manifest.g` has version 1, version 2, or version 3:
      - **Version 1 (17 lines):** `MF-VER|1`, `MF-LEDGER|LEDGERBOL-SYNTHETIC-V3`, `MF-GEN|g`, `MF-DATE|DATE`, `MF-PARENT|CHAIN(g-1)`, ten lines `MF-SHA|NAME|DIGEST`, `MF-CHAIN|CHAIN(g)` and `MF-SEAL|SEAL`. The names are, in this order, `MASTER`, `JOURNAL`, `HOLDS`, `PENDING`, `REJECTS`, `HTLC`, `MERKLE`, `PQKEYS`, `REPLAY`, `SUMMARY`, for the files `master`, `journal`, `holds`, `pending`, `rejects`, `htlc`, `merkle`, `pq-keys`, `replay` and `summary` of `g`. Each file exists and has this digest. The seal is `SHA256("MF-V1|LEDGERBOL-SYNTHETIC-V3|" || g || "|" || DATE || "|" || CHAIN(g-1) || "|" || DIGEST-1 || "|" || ... || DIGEST-10 || "|" || CHAIN(g))`.
      - **Version 2 (20 lines):** `MF-VER|2`, the same header lines, the same ten `MF-SHA` lines followed by three more in this order: `RATES`, `FEES`, `STANDING` for `rates.g`, `fees.g` and `standing.g`, then `MF-CHAIN|CHAIN(g)` and `MF-SEAL|SEAL`. Each of the thirteen files exists and has its digest. The seal is `SHA256("MF-V2|LEDGERBOL-SYNTHETIC-V3|" || g || "|" || DATE || "|" || CHAIN(g-1) || "|" || DIGEST-1 || "|" || ... || DIGEST-13 || "|" || CHAIN(g))`.
-   - A generation without `merkle.g` or without `manifest.g` is allowed only if no earlier generation had that file. A version 1 manifest is allowed only if no earlier generation had version 2; stepping back from version 2 to version 1 is a verification failure. The verifier SHOULD name the generations without a manifest. A generation with a manifest has a `merkle.g`, because the manifest lists it.
+     - **Version 3 (22 lines, emitted when `schedules/repeat-hold.dat` is active or a prior generation used version 3):** `MF-VER|3`, the same header and thirteen `MF-SHA` lines followed by `REPEAT` and `GROUPS` for `repeat.g` and `groups.g`, then `MF-CHAIN|CHAIN(g)` and `MF-SEAL|SEAL`. Each of the fifteen files exists and has its digest. The seal is `SHA256("MF-V3|LEDGERBOL-SYNTHETIC-V3|" || g || "|" || DATE || "|" || CHAIN(g-1) || "|" || DIGEST-1 || "|" || ... || DIGEST-15 || "|" || CHAIN(g))`.
+   - A generation without `merkle.g` or without `manifest.g` is allowed only if no earlier generation had that file. Manifest versions are monotonic (`1 <= 2 <= 3`); stepping back to a lower version is a verification failure. The verifier SHOULD name the generations without a manifest. A generation with a manifest has a `merkle.g`, because the manifest lists it.
 9. **Tip.** The master digest, the chain seal and the business date of `G` are those in `control.dat`. If `G` is greater than 0, so are the numbers of accounts and open holds, and if `G` has a manifest, the number of waiting approvals (`P`).
 10. **Checkpoint.** With a checkpoint from outside (section 8) for generation `c`: it is exactly one well-formed line, with or without the line feed at its end, `c` is not greater than `G`, and the chain seal of `c`, for version 2 also the date and the history hash, are the same.
 11. **Sealed schedules.** For every generation `g` whose manifest is version 2, the journal MUST match the sealed snapshots `rates.g`, `fees.g` and `standing.g` of that same generation (so legitimate schedule edits between nights pass because each night is checked against its own snapshot; a period-end close writes empty schedule snapshots):
@@ -248,7 +252,7 @@ Only a checkpoint or a witness from before the change finds these. The measured 
 A verifier that checks the same ledger night after night MAY keep a local verdict file of its own (`ledgerbol-verify --verdict <file>`) so that verifying one additional night replays only the new generations instead of re-hashing history from `g0000`.
 
 - **Format.** Exactly two lines ending with line feeds (378 bytes total), fixed width:
-  - Line 1 (303 characters): `VERDICT-V1|GEN(4)|DATE(8)|CHAIN(64)|HIST(64)|MASTER(64)|SEAL(64)|FLAGS(4)|NOMANIF(4)|VER(8)`. `SEAL` is the manifest self-seal at `GEN` (64 zeros if `GEN` had no manifest). `FLAGS` holds four `0`/`1` one-way bits in order: `MANIF-SEEN`, `MERK-SEEN`, `MST-V2-SEEN`, `MF-V2-SEEN`. `NOMANIF` is the highest generation without a manifest (`0000` if none). `VER` is the 8-character verifier version (for example `05.06.00`).
+  - Line 1 (303 characters): `VERDICT-V1|GEN(4)|DATE(8)|CHAIN(64)|HIST(64)|MASTER(64)|SEAL(64)|FLAGS(4)|NOMANIF(4)|VER(8)`. `SEAL` is the manifest self-seal at `GEN` (64 zeros if `GEN` had no manifest). `FLAGS` holds four one-way digits in order: `MANIF-SEEN` (`0`/`1`), `MERK-SEEN` (`0`/`1`), `MST-V2-SEEN` (`0`/`1`), and `MF-VER-SEEN` (`0` = pre-v2, `1` = `MF-VER|2`, `2` = `MF-VER|3`). `NOMANIF` is the highest generation without a manifest (`0000` if none). `VER` is the 8-character verifier version (for example `05.06.00`).
   - Line 2 (73 characters): `VRD-SEAL|<64-hex>`, where the seal is `SHA256("VRD-SEAL|" || Line1)`.
 - **Trust boundary and refusal rules.** A verdict file belongs strictly to the verifier that wrote it; a local edit by another party is a local trust failure, not a ledger property. On startup, the verifier authenticates the exact 378-byte file against `VRD-SEAL` and refuses any malformed or hand-edited file without overwriting it. When `VER` differs from the running verifier version, the old verdict MUST NOT skip any generation; the verifier falls back to a full replay from `g0000` while still checking fork and rollback against the old verdict's anchor.
 - **Resume checks.** When resuming at `k = GEN`:

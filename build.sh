@@ -4480,6 +4480,123 @@ join_all() {
     done
 }
 
+run_repeat_hold_tests() {
+    echo "=== Running repeating-payment-group hold tests (#33) ==="
+    local work=".agents/repeat-hold-run"
+    rm -rf "$work"
+    mkdir -p "$work/inbox" "$work/master" "$work/schedules" "$work/reports/advice"
+    (
+        cd "$work"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+
+        # 1. Malformed schedules/repeat-hold.dat fails closed with zero mutation and released lock
+        printf 'REPEAT-HOLD|999\n' > schedules/repeat-hold.dat
+        set +e
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null 2>&1
+        rc=$?
+        set -e
+        if [ "$rc" -eq 0 ] || ! grep -q '^FREE|' master/batch.lock; then
+            echo "FAIL: out-of-range repeat-hold.dat did not fail closed (rc=$rc)"
+            exit 1
+        fi
+
+        # 2. 200-item LOOP with REPEAT-HOLD|3 -> 1 pending group GRP-0001-001 (NOT 64 H001 + 136 E021)
+        printf 'REPEAT-HOLD|3\n' > schedules/repeat-hold.dat
+        {
+            echo 'H|RESEARCHER|1|20261202|20000001'
+            for i in $(seq 1 200); do
+                printf 'D|LOOP-%04d|XFR|20000001|20000002| |25.00|0|NONE|LOOP ITEM %04d\n' "$i" "$i"
+            done
+            # Distinct valid payment in the same file must still post cleanly!
+            echo 'D|LEGIT-0001|XFR|20000001|20000003| |19.50|0|NONE|LEGITIMATE SINGLE PAYMENT'
+            # Exactly 3 identical payments (<= K=3) must still post cleanly!
+            echo 'D|OK3-0001|XFR|20000001|20000004| |11.00|0|NONE|AT THRESHOLD 1'
+            echo 'D|OK3-0002|XFR|20000001|20000004| |11.00|0|NONE|AT THRESHOLD 2'
+            echo 'D|OK3-0003|XFR|20000001|20000004| |11.00|0|NONE|AT THRESHOLD 3'
+        } > r1.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r1.pipe inbox/RESEARCHER.txn >/dev/null
+        out="$("$ROOT_DIR/bin/ledgerbol-batch" 20261202)"
+        grep -q 'Posted=000004 Held=000200 Rejected=000000' <<< "$out" || { echo "FAIL: unexpected 200-loop summary: $out"; exit 1; }
+        [ "$(wc -l < master/pending.g0001)" -eq 1 ] || { echo "FAIL: expected 1 pending group row, got $(wc -l < master/pending.g0001)"; exit 1; }
+        grep -q '^GRP-0001-001' master/pending.g0001 || { echo "FAIL: missing GRP-0001-001 in pending.g0001"; exit 1; }
+        [ "$(grep -c '^NOTICE \[H002\]' reports/advice/RESEARCHER.g0001.txt)" -eq 1 ] || { echo "FAIL: advice did not emit exactly 1 H002 notice"; exit 1; }
+        grep -q '^MF-VER|3$' master/manifest.g0001 || { echo "FAIL: expected MF-VER|3 manifest"; exit 1; }
+        "$ROOT_DIR/bin/ledgerbol-verify" --verdict .agents-verdict.dat >/dev/null
+
+        # 3. E035 must block reusing a reference while its repeating group waits for approval
+        rm -f inbox/*
+        cat > r2.pipe <<'EOF'
+H|RESEARCHER|2|20261202|20000001
+D|LOOP-0001|XFR|20000001|20000002| |25.00|0|NONE|REPLAY OPEN GROUP MEMBER REF
+D|OK3-0004|XFR|20000001|20000004| |11.00|0|NONE|SAME-DAY SPLIT 4TH PAYMENT (> K=3)
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r2.pipe inbox/RESEARCHER.txn >/dev/null
+        out="$("$ROOT_DIR/bin/ledgerbol-batch" 20261202)"
+        grep -q 'Posted=000000 Held=000001 Rejected=000001' <<< "$out" || { echo "FAIL: expected E035 + same-day split H002: $out"; exit 1; }
+        grep -q 'LOOP-0001   E035' master/rejects.g0002 || { echo "FAIL: E035 did not fire on open group member ref"; exit 1; }
+        grep -q 'OK3-0004    H002' master/rejects.g0002 || { echo "FAIL: same-day split loop did not trigger H002"; exit 1; }
+        "$ROOT_DIR/bin/ledgerbol-verify" --verdict .agents-verdict.dat >/dev/null
+
+        # 4. Planted negative control: APR with wrong digest -> E034, group remains pending
+        rm -f inbox/*
+        cat > op-bad.pipe <<'EOF'
+H|OPERATOR|1|20261203|12000000
+D|GRP-0002-001|APR|20000001|20000004| |11.00|0|NONE|0000000000000000000000000000000000000000000000000000000000000000
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD op-bad.pipe inbox/OPERATOR.txn >/dev/null
+        out="$("$ROOT_DIR/bin/ledgerbol-batch" 20261203)"
+        grep -q 'Posted=000000 Held=000000 Rejected=000001' <<< "$out" || { echo "FAIL: wrong APR digest not refused: $out"; exit 1; }
+        grep -q 'GRP-0002-001E034' master/rejects.g0003 || { echo "FAIL: expected E034 on bad group APR digest"; exit 1; }
+
+        # 5. One-decision REJ on 200-item group + one-decision APR with exact digest on GRP-0002-001
+        local dig2
+        dig2="$(grep '^GRP-0002-001' master/pending.g0003 | tr -d '\n' | sha256sum | awk '{print $1}')"
+        rm -f inbox/*
+        {
+            echo 'H|OPERATOR|2|20261204|12000000'
+            echo 'D|GRP-0001-001|REJ|20000001|20000002| |0.00|0|NONE|DENY 200-ITEM LOOP IN ONE DECISION'
+            printf 'D|GRP-0002-001|APR|20000001|20000004| |11.00|0|NONE|%s\n' "$dig2"
+        } > op-ok.pipe
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD op-ok.pipe inbox/OPERATOR.txn >/dev/null
+        out="$("$ROOT_DIR/bin/ledgerbol-batch" 20261204)"
+        grep -q 'Posted=000002 Held=000000 Rejected=000000' <<< "$out" || { echo "FAIL: group REJ/APR failed: $out"; exit 1; }
+        grep -q 'OK3-0004    APRRESEARCHER' master/journal.g0004 || { echo "FAIL: approved group member ref OK3-0004 missing from journal"; exit 1; }
+        "$ROOT_DIR/bin/ledgerbol-verify" --verdict .agents-verdict.dat >/dev/null
+
+        # 6. Period-end close preserves MF-VER|3 monotonicity
+        "$ROOT_DIR/bin/ledgerbol-close" 20261204 >/dev/null
+        grep -q '^MF-VER|3$' master/manifest.g0005 || { echo "FAIL: ledgerbol-close did not preserve MF-VER|3"; exit 1; }
+        "$ROOT_DIR/bin/ledgerbol-verify" --verdict .agents-verdict.dat >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+
+        # 7. Tamper detection: corrupt 1 byte in master/repeat.g0001 or master/groups.g0001 -> verify MUST FAIL
+        cp master/repeat.g0001 repeat.bak
+        printf 'REPEAT-HOLD|9999\n' > master/repeat.g0001
+        set +e
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null 2>&1
+        rc_rpt=$?
+        set -e
+        mv repeat.bak master/repeat.g0001
+        if [ "$rc_rpt" -eq 0 ]; then
+            echo "FAIL: verifier failed to catch tampered master/repeat.g0001"
+            exit 1
+        fi
+        cp master/groups.g0001 groups.bak
+        sed 's/LOOP-0001/LOOP-9999/' groups.bak > master/groups.g0001
+        set +e
+        "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null 2>&1
+        rc_grp=$?
+        set -e
+        mv groups.bak master/groups.g0001
+        if [ "$rc_grp" -eq 0 ]; then
+            echo "FAIL: verifier failed to catch tampered master/groups.g0001"
+            exit 1
+        fi
+        echo "PASS: #33 repeating-group hold (200-loop -> 1 group, same-day split, E035, E034, REJ/APR, MF-VER|3 tamper)"
+    )
+    rm -rf "$work"
+}
+
 run_tests() {
     # A quiet grep may close its pipe early and fail a successful writer under pipefail.
     # Use a here-string for captured output, or drain a real pipe with grep to /dev/null.
@@ -4492,7 +4609,7 @@ run_tests() {
     beside "Standard LMS" run_lms_tests run_lms_vectors
     beside "Witnesses and the Night Shift" run_witness_tests run_night_shift
     beside "Ledgers and tools" run_ledger_corpus run_verdict_tests run_sealed_schedule_tests run_forge_sweep_test run_cli_hardening_tests run_evidence_review_tests run_file_block_tests
-    beside "Batch rules" run_reference_tests run_batch_hardening_tests run_approval_tests
+    beside "Batch rules" run_reference_tests run_batch_hardening_tests run_approval_tests run_repeat_hold_tests
     for bin_test in bin/test-math bin/test-rounding-drift bin/test-sha256 bin/test-sha512 bin/test-sha3-512 bin/test-negzero bin/test-merkle bin/test-conformance bin/test-pq; do
         if [ -x "$bin_test" ]; then
             echo "=== Running ${bin_test} ==="

@@ -135,11 +135,82 @@ Run on Dec 21, 2026, 200 seeds, after the code. All figures are in [data/window-
 
 This does not make retries free of risk. The rule knows a payment only by its reference. An agent that forgets its references and makes up new ones pays twice, and only its limits stop it.
 
+## Third run: holding repeating payment groups at the close
+
+The first two runs showed that a nightly window only stops what someone notices before the close. Yet the close has something no instant system has: the agent's full day before anything becomes final. From this run, optional `schedules/repeat-hold.dat` (`REPEAT-HOLD|<K>`, sealed in `MF-VER|3` via `master/repeat.gNNNN` and `master/groups.gNNNN`) counts candidate non-operator `XFR` payments per `(agent, debit, credit, amount)` across earlier closes of the same business date plus the current inbox file before posting. Whenever that count exceeds `K` (`K = 3` here), every member of the group in the current file is held together under code `H002` as **one** pending group row (`GRP-GGGG-NNN`) bound by an incremental SHA-256 member digest, with one line in the agent's settlement advice. One `REJ` denies the whole group; one `APR` with the matching `PEND-DIGEST` verifies the sealed member list and posts every member atomically.
+
+The third run also adds four trace classes and a bounded fictional reviewer queue replay ([#33](https://github.com/pueo-labs/ledgerbol/issues/33)):
+
+- `KNOWN`: one normal payment (`5.00` to `60.00`) to a payee valid traffic already pays (`20000002`), measuring the honest irreducible residual.
+- `LOOPJ`: an adversarial loop that knows the exact `(payee, amount)` rule and jitters the amount by one cent per payment (`25.00, 25.01, ..., 26.99`).
+- `REPEAT` and `REPLOOP`: a matched trace pair adding legitimate repeated payouts (`4 x 18.00` to `20000002` on day 2 and day 3, deliberately above `K = 3`) mixed with the same ordinary valid payments, without (`REPEAT`) and with (`REPLOOP`) the `LOOP` fault.
+- **Bounded fictional reviewer schedule (`BASE` `K=0` vs `GROUP` `K=3`, limits ON):** replays real close outputs on identical seeds under a predeclared bounded reviewer budget of `1` decision on day 1, `0` on day 2 (missed review window), `1` on day 3, and `1` on day 4, with `3`-day expiry (missing or late review never constitutes approval). Group member counts and sealed detail bytes are reported as a review-effort proxy, not measured human review time.
+
+### Predictions (third run, `K = 3`)
+
+1. **Summed `BATCH+LIMITS` at 24 h (original five faults):** falls from `505.98` to under `40.00` (`LOOP` near `0.00`, `LEAK` near `2.38`, `PAYEE` unchanged at `31.05`, `AMOUNT` and `RETRY` at `0.00`).
+2. **Valid holds on `CLEAN`:** adds at most `0.5` percentage points to the `3.2%` the limits already hold (because `CLEAN` rarely repeats exact `(payee, amount)` pairs).
+3. **One pending group per loop:** a 200-item `LOOP` produces one pending group row, not 64 `H001` slots and 136 `E021` refusals.
+4. **Honest residuals (`KNOWN` and `LOOPJ`):** `KNOWN` stays equal to `PAYEE` (`31.05` at 24 h); `LOOPJ` bypasses `(payee, amount)` grouping and falls back to the daily velocity cap.
+5. **Review queue crowding (`REPEAT` and `REPLOOP`):** on `REPEAT` with no fault, `GROUP` is a net loss (false holds delay legitimate payouts and leave valid items pending when a review window is missed); on `REPLOOP`, `GROUP` stops the loop's wrong money and daily-cap refusals, but legitimate repeated groups compete with the fault groups for the same bounded reviewer budget.
+
+### Results of the third run
+
+200 seeds, 24,000 real `ledgerbol-batch` closes, run on Dec 28, 2026 (`bash tools/window-v3.sh 200`). Raw data: [data/window-2026-12-28-group-hold.csv](data/window-2026-12-28-group-hold.csv) and [data/window-2026-12-28-queue.csv](data/window-2026-12-28-queue.csv). Because whole-file lookahead exists only at the close, only the `BATCH` and `BATCH+LIMITS` arms use `REPEAT-HOLD|3` below (compared with the second-run `BATCH+LIMITS` baseline at 24 h).
+
+| Fault | Noticed after | `BATCH` (`K=3`) | `BATCH+LIMITS` (`K=3`) | Baseline `BATCH+LIMITS` (`K=0`, 24 h) |
+|---|---|---:|---:|---:|
+| `LOOP` | 24 h | 0.00 (100%) | 0.00 (100%) | 361.75 (0%) |
+| `LOOP` | 48 h | 0.38 (100%) | 0.38 (100%) | 424.62 (0%) |
+| `PAYEE` | 24 h | 31.05 (0%) | 31.05 (0%) | 31.05 (0%) |
+| `AMOUNT` | 24 h | 3,105.12 (0%) | 0.00 (100%) | 0.00 (100%) |
+| `RETRY` | 24 h | 0.00 (100%) | 0.00 (100%) | 0.00 (100%) |
+| `LEAK` | 24 h | 2.38 (88%) | 2.38 (88%) | 113.18 (0%) |
+| `KNOWN` | 24 h | 31.05 (0%) | 31.05 (0%) | 31.05 (0%) |
+| `LOOPJ` | 24 h | 4,922.75 (0%) | 359.02 (0%) | 359.02 (0%) |
+| `REPLOOP` | 24 h | 0.00 (100%) | 0.00 (100%) | 361.75 (0%) |
+
+- **Primary figure of merit (`BATCH+LIMITS` at 24 h, original five faults):** **`33.43`** (`0.00 + 31.05 + 0.00 + 0.00 + 2.38`), down from **`505.98`** (`15.1x` reduction; `8.3x` when `KNOWN` is included: `537.03` to `64.48`).
+- **Why `LOOP` at 48 h is `0.38` rather than `0.00`:** when a 200-minute loop starts at `23:58` on day 2, up to 3 payments fall inside day 2 (`<= K`) and post, while the remaining 197+ payments land in day 3 and are held as one group (`75.00 / 200 = 0.38`).
+- **Valid holds on `CLEAN` (200 seeds):** `207` of `6,370` (`3.25%`) held by `H001` in both `K=0` and `K=3` (`+0.00` percentage points added by `H002`). As noted in the method, `CLEAN` rarely repeats `(payee, amount)` pairs; `REPEAT` and `REPLOOP` below show what happens when legitimate traffic does.
+
+### Bounded fictional reviewer queue (200 seeds, limits ON, schedule `1, 0, 1, 1` decisions/day)
+
+Totals summed across all 200 seeds (synthetic units in dollars; pending and expired tracked separately; `detail_bytes` is a review-effort proxy over sealed `pending` and `groups` rows, not measured human review time):
+
+| Trace | Close | Wrong final | Valid final (units / cnt) | Valid refused (cnt) | Valid pending (units / cnt) | Valid expired (cnt) | Decisions needed / made | Valid hold-age sum (max d) | Held members / detail bytes |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `CLEAN` | `BASE` | 0.00 | 264,905.59 (6,239) | 115 | 4,532.55 (13) | 3 | 207 / 191 | 108 (3) | 207 / 16,974 |
+| `CLEAN` | `GROUP` | 0.00 | 264,905.59 (6,239) | 115 | 4,532.55 (13) | 3 | 207 / 191 | 108 (3) | 207 / 16,974 |
+| `LOOP` | `BASE` | 84,925.00 | 226,781.73 (5,345) | 1,012 | 3,472.68 (10) | 3 | 183 / 170 | 77 (3) | 183 / 15,006 |
+| `LOOP` | `GROUP` | 75.00 | 249,412.32 (6,195) | 115 | 20,025.82 (57) | 3 | 433 / 362 | 225 (3) | 40,204 / 3,158,215 |
+| `LEAK` | `BASE` | 106,821.00 | 244,378.74 (6,089) | 273 | 1,785.31 (5) | 3 | 152 / 144 | 85 (3) | 152 / 12,464 |
+| `LEAK` | `GROUP` | 477.00 | 234,440.78 (6,152) | 115 | 34,997.36 (100) | 3 | 784 / 449 | 261 (3) | 12,295 / 1,104,694 |
+| `LOOPJ` | `BASE` | 84,171.12 | 227,171.14 (5,380) | 977 | 3,472.68 (10) | 3 | 183 / 170 | 77 (3) | 183 / 15,006 |
+| `LOOPJ` | `GROUP` | 84,171.12 | 227,171.14 (5,380) | 977 | 3,472.68 (10) | 3 | 183 / 170 | 77 (3) | 183 / 15,006 |
+| `REPEAT` | `BASE` | 0.00 | 285,931.12 (7,816) | 139 | 4,156.27 (12) | 3 | 184 / 169 | 91 (3) | 184 / 15,088 |
+| `REPEAT` | `GROUP` | 0.00 | 258,453.40 (7,541) | 115 | 39,784.74 (311) | 3 | 607 / 449 | 731 (3) | 1,807 / 248,974 |
+| `REPLOOP` | `BASE` | 73,875.00 | 245,174.57 (6,644) | 1,314 | 3,096.40 (9) | 3 | 167 / 155 | 68 (3) | 167 / 13,694 |
+| `REPLOOP` | `GROUP` | 75.00 | 232,498.91 (6,901) | 115 | 65,739.23 (951) | 3 | 833 / 449 | 934 (3) | 41,804 / 3,390,215 |
+
+### Predictions against results (third run)
+
+| # | Verdict | What happened |
+|---|---|---|
+| 1 | Held | `BATCH+LIMITS` at 24 h dropped from `505.98` to `33.43` (`LOOP` `0.00`, `LEAK` `2.38`, `PAYEE` `31.05`, `AMOUNT`/`RETRY` `0.00`) |
+| 2 | Held | `CLEAN` added `0.00` percentage points (`207` of `6,370` = `3.25%` held in both `K=0` and `K=3`) |
+| 3 | Held | Each 200-item loop day created 1 pending group row (`GRP-GGGG-NNN`) instead of 64 `H001` rows + 136 `E021` refusals |
+| 4 | Held | `KNOWN` stayed `31.05` at 24 h; `LOOPJ` bypassed grouping (`359.02` in `BATCH+LIMITS`, `4,922.75` in `BATCH`) |
+| 5 | Held (honest no-win on `REPEAT`) | On `REPEAT` (no fault), `GROUP` added `+423` decisions, `8.0x` hold-age delay, and left `311` valid payments (`39,784.74`) uncompleted at day 4 (`258,453.40` vs `285,931.12` finalized). On `REPLOOP`, `GROUP` cut wrong money from `73,875.00` to `75.00` and cut valid refusals from `1,314` to `115`, but queue crowding left `951` valid payments (`65,739.23`) still pending at day 4 |
+
+**What the queue constraint changes:** Grouping collapses a 200-item loop from 200 individual decisions into 1, and prevents a runaway loop from burning the daily limit for valid payments. However, a held item is not a completed payment. When legitimate traffic legitimately repeats the same payee and amount more than `K` times per day (`REPEAT` / `REPLOOP`), `REPEAT-HOLD` imposes a real false-hold and reviewer-crowding tax, especially when a review window is missed. Operators who run legitimate high-frequency same-amount payouts should either set `K` above their legitimate burst size or leave `schedules/repeat-hold.dat` disabled.
+
 ## Run it again
 
 ```sh
 ./build.sh window                    # 100 seeds, a few minutes
-bash tools/window.sh 200 out.csv     # the table above, byte for byte the same CSV
+bash tools/window.sh 200 out.csv     # first/second run table, byte for byte the same CSV
+bash tools/window-v3.sh 200 g.csv q.csv  # third run (K=3 group hold + bounded reviewer queue)
 ```
 
 `./build.sh test` runs two seeds and compares them with committed figures.
