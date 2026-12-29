@@ -335,7 +335,14 @@ bench_growth() {
         n=$((n + 1)); date="$(chain_close "$WORK/chain" "$n")"; g="$(printf '%04d' "$n")"
         t1="$(now_ms)"; raw "growth,$depth,,,setup_ms,$((t1 - setup0))"
 
-        local close=() verify=() ph; declare -A P=()
+        local prev_vrd=""
+        if [ "$depth" -gt 1 ]; then
+            prev_vrd="$WORK/prev-$depth.vrd"
+            rm -f "$prev_vrd"
+            (cd "$WORK/chain" && "$BIN/ledgerbol-verify" --verdict "$prev_vrd" >/dev/null)
+        fi
+
+        local close=() verify=() verdict_ms=() ph; declare -A P=()
         ref=""
         for r in $(seq 1 "$REPS"); do
             d="$WORK/night"; rm -rf "$d"; cp -r "$WORK/chain" "$d"
@@ -353,12 +360,23 @@ bench_growth() {
         for r in $(seq 1 "$REPS"); do
             t0="$(now_ms)"; (cd "$WORK/chain" && "$BIN/ledgerbol-verify" > "$WORK/verify.plain"); t1="$(now_ms)"
             verify+=("$((t1 - t0))"); raw "growth,$depth,$r,,full_replay_ms,$((t1 - t0))"
+            if [ -n "$prev_vrd" ]; then
+                cp "$prev_vrd" "$WORK/run.vrd"
+                t0="$(now_ms)"; (cd "$WORK/chain" && "$BIN/ledgerbol-verify" --verdict "$WORK/run.vrd" > "$WORK/verify.vrd"); t1="$(now_ms)"
+                verdict_ms+=("$((t1 - t0))"); raw "growth,$depth,$r,,verdict_replay_ms,$((t1 - t0))"
+                grep -q '^VERIFY RESULT: PASS' "$WORK/verify.vrd" || { echo "FAIL: verdict replay did not PASS at depth $depth"; exit 1; }
+            else
+                rm -f "$WORK/run.vrd"
+                t0="$(now_ms)"; (cd "$WORK/chain" && "$BIN/ledgerbol-verify" --verdict "$WORK/run.vrd" > "$WORK/verify.vrd"); t1="$(now_ms)"
+                verdict_ms+=("$((t1 - t0))"); raw "growth,$depth,$r,,verdict_replay_ms,$((t1 - t0))"
+                grep -q '^VERIFY RESULT: PASS' "$WORK/verify.vrd" || { echo "FAIL: cold verdict replay did not PASS at depth $depth"; exit 1; }
+            fi
         done
         files="$(find "$WORK/chain/master" -type f | wc -l)"
         bytes="$(find "$WORK/chain/master" -type f -printf '%s\n' | awk '{s+=$1} END {print s}')"
         raw "growth,$depth,,,files,$files"; raw "growth,$depth,,,bytes,$bytes"
         raw "growth,$depth,,,replay_table_bytes,$(wc -c < "$WORK/chain/master/replay.g$g")"
-        echo "[GROWTH depth=$depth] last close: $(stats "${close[@]}") ms | full replay: $(stats "${verify[@]}") ms | master/: $files files $bytes bytes"
+        echo "[GROWTH depth=$depth] last close: $(stats "${close[@]}") ms | full replay: $(stats "${verify[@]}") ms | verdict replay: $(stats "${verdict_ms[@]}") ms | master/: $files files $bytes bytes"
         printf '    phase medians (ms, 10 ms steps):'
         for ph in LOAD INGEST POST SORT INV COMMIT; do
             # shellcheck disable=SC2086
