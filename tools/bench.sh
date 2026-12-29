@@ -8,6 +8,7 @@
 # usage: tools/bench.sh micro|scaling|hot|growth|pair|smoke
 #   BENCH_REPS=5              repetitions per arm (pair defaults to 20, even 2..100)
 #   BENCH_OTHER_BIN=path      second trusted build directory for pair
+#   BENCH_PAIR_PER_AGENT=200  pair details per agent (5 agents, 1..256)
 #   BENCH_DEPTHS="1 30 90 365" growth tip depths, ascending
 #   BENCH_PER_AGENT=20        growth details per agent per night (5 agents)
 #   BENCH_TMPDIR=/tmp         where scratch goes; this is the filesystem measured
@@ -103,6 +104,10 @@ bench_pair() {
     local -a fields
     if ! [[ $reps =~ ^([2468]|[1-9][02468]|100)$ ]] || [[ ! -f $other/ledgerbol-batch || ! -x $other/ledgerbol-batch ]]; then
         echo "pair requires BENCH_OTHER_BIN with ledgerbol-batch and even BENCH_REPS from 2 to 100" >&2
+        exit 2
+    fi
+    if ! [[ $n =~ ^[1-9][0-9]*$ ]] || (( n < 1 || n > 256 )); then
+        echo "pair requires BENCH_PAIR_PER_AGENT from 1 to 256" >&2
         exit 2
     fi
     other="$(cd -- "$other" && pwd)"
@@ -457,7 +462,7 @@ case "${1:-}" in
     hot)     bench_hot 200 ;;
     growth)  bench_growth ;;
     pair)
-        bench_pair "${BENCH_OTHER_BIN:?set BENCH_OTHER_BIN to the second build directory}" "${BENCH_REPS:-20}" 200
+        bench_pair "${BENCH_OTHER_BIN:?set BENCH_OTHER_BIN to the second build directory}" "${BENCH_REPS:-20}" "${BENCH_PAIR_PER_AGENT:-200}"
         ;;
     smoke)
         # Correctness only: the same code paths, tiny sizes, no timing gate

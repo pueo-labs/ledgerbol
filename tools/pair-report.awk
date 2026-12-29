@@ -54,12 +54,41 @@ END {
         }
         rank[j]=p
     }
+    if (wall_only) {
+        print "PAIR wall-only median B minus A (ms), by run order"
+        p="WALL"
+        label="unresolved"
+        if (ab[p]>=10 && ba[p]>=10) label="slower"
+        if (ab[p]<=-10 && ba[p]<=-10) label="faster"
+        printf "%s all=%g AB=%g BA=%g %s\n",p,med[p],ab[p],ba[p],label
+        printf "DIAGNOSIS unresolved reason=wall-only wall=%s\n",label
+        exit 0
+    }
     print "PAIR median B minus A (ms), by run order"
+    slower_cnt=0
+    slower_phase=""
     for (i=1; i<=8; i++) {
         p=rank[i]
         label="unresolved"
         if (ab[p]>=10 && ba[p]>=10) label="slower"
         if (ab[p]<=-10 && ba[p]<=-10) label="faster"
+        if (i<=6 && label=="slower") {
+            slower_cnt++
+            if (slower_cnt==1) slower_phase=p
+        }
         printf "%s all=%g AB=%g BA=%g %s\n",p,med[p],ab[p],ba[p],label
+    }
+    if (slower_cnt==0) {
+        print "DIAGNOSIS unresolved reason=none"
+    } else if (slower_cnt==1) {
+        if (rank[1]==slower_phase && med[rank[2]]<med[rank[1]]) {
+            printf "DIAGNOSIS phase=%s\n",slower_phase
+        } else {
+            print "DIAGNOSIS unresolved reason=tie"
+        }
+    } else if (med[rank[1]]==med[rank[2]]) {
+        print "DIAGNOSIS unresolved reason=tie"
+    } else {
+        print "DIAGNOSIS unresolved reason=multiple"
     }
 }
