@@ -4212,6 +4212,12 @@ PYEOF
     rm -rf "$work"
 }
 
+# Issue #35: deterministic seeded field-forgery sweep over sealed MF-VER|2 artifacts
+run_forge_sweep_test() {
+    echo "=== Running seeded field-forgery sweep (Issue #35, seed=42) ==="
+    bash tools/forge.sh --sample --seed 42 --jobs 4
+}
+
 # Usage: ./build.sh bench [micro|scaling|hot|growth|pair ...]   (default: all four)
 # Suites run one after another: running them together would distort the timings.
 run_benchmarks() {
@@ -4255,7 +4261,7 @@ run_tests() {
     run_phosphor_test
     beside "Standard LMS" run_lms_tests run_lms_vectors
     beside "Witnesses and the Night Shift" run_witness_tests run_night_shift
-    beside "Ledgers and tools" run_ledger_corpus run_sealed_schedule_tests run_cli_hardening_tests run_evidence_review_tests run_file_block_tests
+    beside "Ledgers and tools" run_ledger_corpus run_sealed_schedule_tests run_forge_sweep_test run_cli_hardening_tests run_evidence_review_tests run_file_block_tests
     beside "Batch rules" run_reference_tests run_batch_hardening_tests run_approval_tests
     for bin_test in bin/test-math bin/test-rounding-drift bin/test-sha256 bin/test-sha512 bin/test-sha3-512 bin/test-negzero bin/test-merkle bin/test-conformance bin/test-pq; do
         if [ -x "$bin_test" ]; then
