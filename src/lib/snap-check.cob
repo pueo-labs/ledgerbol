@@ -8,9 +8,9 @@ PROGRAM-ID. SNAP-CHECK.
 *> LK-STATE is VERIFIED-MANIFEST only when ALL of these hold:
 *>   - control.dat is one well formed, committed record (status OK) and is
 *>     byte for byte the record the caller loaded its own figures from
-*>   - the manifest has exactly its 17 (v1) or 20 (v2) lines, each key once, 64-hex digests
+*>   - the manifest has exactly its 17 (v1), 20 (v2) or 22 (v3) lines, each key once, 64-hex digests
 *>   - generation, date, chain and master digest agree with control.dat
-*>   - all 10 (v1) or 13 (v2) bound artifacts exist and re-hash to their manifest digests
+*>   - all 10 (v1), 13 (v2) or 15 (v3) bound artifacts exist and re-hash to their manifest digests
 *>   - the chain seal and the manifest self-seal recompute
 *>   - the summary is well formed, committed, and reports all 7 invariants
 *>   - the master has 1 to 256 whole records in ascending order of account, each
@@ -88,7 +88,7 @@ COPY "hold-rec.cpy".
 COPY "pend-rec.cpy".
 01  WS-DATE-X                 PIC X(8) VALUE SPACES.
 
-*> Bound artifacts in canonical manifest and seal order (10 in v1, 13 in v2)
+*> Bound artifacts in canonical manifest and seal order (10 in v1, 13 in v2, 15 in v3)
 01  WS-ART-RAW.
     05 FILLER                 PIC X(18) VALUE "MASTER  master.g  ".
     05 FILLER                 PIC X(18) VALUE "JOURNAL journal.g ".
@@ -103,8 +103,10 @@ COPY "pend-rec.cpy".
     05 FILLER                 PIC X(18) VALUE "RATES   rates.g   ".
     05 FILLER                 PIC X(18) VALUE "FEES    fees.g    ".
     05 FILLER                 PIC X(18) VALUE "STANDINGstanding.g".
+    05 FILLER                 PIC X(18) VALUE "REPEAT  repeat.g  ".
+    05 FILLER                 PIC X(18) VALUE "GROUPS  groups.g  ".
 01  WS-ART-TBL REDEFINES WS-ART-RAW.
-    05 WS-ART OCCURS 13 TIMES.
+    05 WS-ART OCCURS 15 TIMES.
        10 ART-KEY             PIC X(8).
        10 ART-FILE            PIC X(10).
 
@@ -113,7 +115,7 @@ COPY "pend-rec.cpy".
 01  WS-MF-VER                 PIC 9 VALUE 0.
 01  WS-MF-EXP-LINES           PIC 9(4) COMP-5 VALUE 17.
 01  WS-ART-CNT                PIC 9(4) COMP-5 VALUE 10.
-01  WS-MF-VAL                 PIC X(64) OCCURS 20 TIMES VALUE SPACES.
+01  WS-MF-VAL                 PIC X(64) OCCURS 22 TIMES VALUE SPACES.
 
 01  WS-SHA-MODE               PIC X(1) VALUE "F".
 01  WS-SHA-DATA               PIC X(4096) VALUE SPACES.
@@ -295,6 +297,10 @@ PARSE-MANIFEST-LINE.
                     MOVE 2  TO WS-MF-VER
                     MOVE 20 TO WS-MF-EXP-LINES
                     MOVE 13 TO WS-ART-CNT
+                WHEN "3"
+                    MOVE 3  TO WS-MF-VER
+                    MOVE 22 TO WS-MF-EXP-LINES
+                    MOVE 15 TO WS-ART-CNT
                 WHEN OTHER
                     MOVE "MALFORMED_MANIFEST" TO LK-REASON
             END-EVALUATE
@@ -443,13 +449,23 @@ CHECK-SEALS.
             DELIMITED BY SIZE INTO WS-SHA-DATA
         MOVE 822 TO WS-SHA-LEN
     ELSE
-        STRING "MF-V2|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-X "|" WS-DATE-X "|" WS-MF-VAL(5)
-               "|" WS-MF-VAL(6)  "|" WS-MF-VAL(7)  "|" WS-MF-VAL(8)  "|" WS-MF-VAL(9)
-               "|" WS-MF-VAL(10) "|" WS-MF-VAL(11) "|" WS-MF-VAL(12) "|" WS-MF-VAL(13)
-               "|" WS-MF-VAL(14) "|" WS-MF-VAL(15) "|" WS-MF-VAL(16) "|" WS-MF-VAL(17)
-               "|" WS-MF-VAL(18) "|" WS-MF-VAL(19)
-            DELIMITED BY SIZE INTO WS-SHA-DATA
-        MOVE 1017 TO WS-SHA-LEN
+        IF WS-MF-VER = 2
+            STRING "MF-V2|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-X "|" WS-DATE-X "|" WS-MF-VAL(5)
+                   "|" WS-MF-VAL(6)  "|" WS-MF-VAL(7)  "|" WS-MF-VAL(8)  "|" WS-MF-VAL(9)
+                   "|" WS-MF-VAL(10) "|" WS-MF-VAL(11) "|" WS-MF-VAL(12) "|" WS-MF-VAL(13)
+                   "|" WS-MF-VAL(14) "|" WS-MF-VAL(15) "|" WS-MF-VAL(16) "|" WS-MF-VAL(17)
+                   "|" WS-MF-VAL(18) "|" WS-MF-VAL(19)
+                DELIMITED BY SIZE INTO WS-SHA-DATA
+            MOVE 1017 TO WS-SHA-LEN
+        ELSE
+            STRING "MF-V3|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-X "|" WS-DATE-X "|" WS-MF-VAL(5)
+                   "|" WS-MF-VAL(6)  "|" WS-MF-VAL(7)  "|" WS-MF-VAL(8)  "|" WS-MF-VAL(9)
+                   "|" WS-MF-VAL(10) "|" WS-MF-VAL(11) "|" WS-MF-VAL(12) "|" WS-MF-VAL(13)
+                   "|" WS-MF-VAL(14) "|" WS-MF-VAL(15) "|" WS-MF-VAL(16) "|" WS-MF-VAL(17)
+                   "|" WS-MF-VAL(18) "|" WS-MF-VAL(19) "|" WS-MF-VAL(20) "|" WS-MF-VAL(21)
+                DELIMITED BY SIZE INTO WS-SHA-DATA
+            MOVE 1147 TO WS-SHA-LEN
+        END-IF
     END-IF
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-SHA-OUT WS-SHA-ERR
     IF WS-SHA-ERR NOT = 0 OR WS-SHA-OUT NOT = WS-MF-VAL(WS-MF-EXP-LINES)

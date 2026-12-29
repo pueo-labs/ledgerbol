@@ -12,6 +12,7 @@ That is also why the show exists. A refusal code is hard to care about. A boat w
 | 2 | [It Went Through, Right?](episode-2-it-went-through-right.md) | Retries, reversals, and why a payment needs one name |
 | 3 | [Nobody Will Ever Know](episode-3-nobody-will-ever-know.md) | Rewritten history, and why a ledger cannot vouch for itself |
 | 4 | [Two Out of Three](episode-4-two-out-of-three.md) | Witnesses, and what is left of one that forgets |
+| 5 | [The Leak](episode-5-the-leak.md) | Holding a repeating payment group at the close, deciding once, and what still gets through |
 
 ```sh
 ./build.sh                       # once
