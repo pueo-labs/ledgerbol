@@ -4218,6 +4218,236 @@ run_forge_sweep_test() {
     bash tools/forge.sh --sample --seed 42 --jobs 4
 }
 
+# Issue #34: incremental verifier verdict (--verdict) equivalence and attack controls
+run_verdict_tests() {
+    echo "=== Running incremental verifier verdict tests (Issue #34) ==="
+    local work out rc vfile name verdict rule text args n=0
+    work="$(mktemp -d /tmp/ledgerbol-verdict.XXXXXX)"
+    trap 'rm -rf "$work"' RETURN
+
+    # 1. All committed corpus ledgers must get the identical verdict in --verdict mode
+    while IFS='|' read -r name verdict rule text; do
+        name="${name%% *}"; verdict="${verdict%% *}"; args=(); rc=0
+        tar xzf "vectors/ledgers/$name.tar.gz" -C "$work"
+        [ ! -f "$work/$name/checkpoint" ] || args=(--checkpoint checkpoint)
+        vfile="$work/$name/verdict.dat"
+        out="$(cd "$work/$name" && timeout 60 "$ROOT_DIR/bin/ledgerbol-verify" --verdict "$vfile" "${args[@]}" 2>&1)" || rc=$?
+        if [ "$verdict" = PASS ]; then
+            [ "$rc" -eq 0 ] && grep -q '^VERIFY RESULT: PASS' <<< "$out" && [ -f "$vfile" ]
+            # Second warm run against the newly written verdict must also PASS
+            out="$(cd "$work/$name" && timeout 60 "$ROOT_DIR/bin/ledgerbol-verify" --verdict "$vfile" "${args[@]}" 2>&1)" || rc=$?
+            [ "$rc" -eq 0 ] && grep -q '^VERIFY RESULT: PASS' <<< "$out"
+        else
+            [ "$rc" -eq 1 ] && ! grep -q 'RESULT: PASS' <<< "$out" && grep -qF -- "$text" <<< "$out" && [ ! -f "$vfile" ]
+        fi || { echo "FAIL: verdict corpus $name: exit $rc, expected $verdict"; echo "$out"; exit 1; }
+        n=$((n + 1))
+    done < vectors/ledgers/expected.txt
+    echo "PASS: all $n corpus ledgers match full replay in --verdict mode (cold + warm)"
+
+    # 2. Multi-night incremental progression (g0000 -> g0001 -> g0002 MF-VER|2 -> g0003 close)
+    local bank="$work/bank"
+    mkdir -p "$bank/inbox" "$bank/master" "$bank/schedules" "$bank/reports/advice"
+    (
+        cd "$bank"
+        "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+        out="$("$ROOT_DIR/bin/ledgerbol-verify" --verdict "$work/bank.vrd" 2>&1)"
+        grep -q '^VERDICT WRITTEN: g0000' <<< "$out" || { echo "FAIL: g0000 verdict not written"; echo "$out"; exit 1; }
+
+        # Night 1 (MF-VER|2 with XFR + fees + standing + interest)
+        cat > d1.pipe <<'EOF'
+H|RESEARCHER|1|20261202|20000001
+D|VRD-XFR-01|XFR|20000001|20000002| |25.00|0|STD |DAY 1 VERDICT TRANSFER
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD d1.pipe inbox/RESEARCHER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+        rm -f inbox/*
+
+        out="$("$ROOT_DIR/bin/ledgerbol-verify" --verdict "$work/bank.vrd" 2>&1)"
+        grep -q 'Resuming from verdict g0000 -> g0001' <<< "$out" || { echo "FAIL: did not resume from g0000"; echo "$out"; exit 1; }
+        grep -q 'earlier artifacts g0000..g0000 were not re-hashed' <<< "$out" || { echo "FAIL: missing honest note"; echo "$out"; exit 1; }
+        grep -q '^VERDICT WRITTEN: g0001' <<< "$out" || { echo "FAIL: g0001 verdict not written"; echo "$out"; exit 1; }
+        cp "$work/bank.vrd" "$work/g1.vrd"
+
+        # Night 2
+        cat > d2.pipe <<'EOF'
+H|CODER|1|20261203|20000002
+D|VRD-XFR-02|XFR|20000002|20000003| |10.00|0|NONE|DAY 2 VERDICT TRANSFER
+EOF
+        "$ROOT_DIR/bin/ledgerbol-inbox" BUILD d2.pipe inbox/CODER.txn >/dev/null
+        "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+        rm -f inbox/*
+
+        out="$("$ROOT_DIR/bin/ledgerbol-verify" --verdict "$work/bank.vrd" 2>&1)"
+        grep -q 'Resuming from verdict g0001 -> g0002' <<< "$out" || { echo "FAIL: did not resume from g0001"; echo "$out"; exit 1; }
+        [ "$(grep -c '^  \[g' <<< "$out")" -eq 1 ] || { echo "FAIL: expected only 1 generation replayed"; echo "$out"; exit 1; }
+        cp "$work/bank.vrd" "$work/g2.vrd"
+
+        # Night 3 (period close) + checkpoint + idempotent re-check at tip
+        "$ROOT_DIR/bin/ledgerbol-close" 20261204 >/dev/null
+        out="$("$ROOT_DIR/bin/ledgerbol-verify" --verdict "$work/bank.vrd" --write-checkpoint "$work/tip.chk" 2>&1)"
+        grep -q 'Resuming from verdict g0002 -> g0003' <<< "$out" || { echo "FAIL: did not resume from g0002"; echo "$out"; exit 1; }
+        out="$("$ROOT_DIR/bin/ledgerbol-verify" --verdict "$work/bank.vrd" --checkpoint "$work/tip.chk" 2>&1)"
+        grep -q 'tip g0003 matches verdict g0003' <<< "$out" || { echo "FAIL: idempotent tip verdict failed"; echo "$out"; exit 1; }
+        "$ROOT_DIR/bin/ledgerbol-verify" --checkpoint "$work/tip.chk" >/dev/null
+
+        # 3. Rollback attack: control.dat set back to g0001 behind g0002 verdict -> MUST FAIL
+        local rb="$work/rollback"
+        cp -r "$bank" "$rb"
+        cp "$work/g2.vrd" "$work/rb.vrd"
+        python3 -I - "$rb" <<'PYEOF'
+import hashlib, os, sys
+m = os.path.join(sys.argv[1], "master")
+sha = lambda b: hashlib.sha256(b).hexdigest()
+s = open(os.path.join(m, "summary.g0001"), "rb").read()
+mast = open(os.path.join(m, "master.g0001"), "rb").read()
+holds = sum(r[59:60] == b"O" for r in open(os.path.join(m, "holds.g0001"), "rb").read().split(b"\n"))
+pend = sum(r[71:72] == b"P" for r in open(os.path.join(m, "pending.g0001"), "rb").read().split(b"\n"))
+ctrl = s[:12] + sha(mast).encode() + s[336:400] + b"%06d%06d%06dOK\n" % (len(mast) // 115, holds, pend)
+open(os.path.join(m, "control.dat"), "wb").write(ctrl)
+PYEOF
+        rc=0; out="$(cd "$rb" && "$ROOT_DIR/bin/ledgerbol-verify" --verdict "$work/rb.vrd" 2>&1)" || rc=$?
+        [ "$rc" -eq 1 ] && grep -q 'Rollback detected' <<< "$out" && cmp -s "$work/g2.vrd" "$work/rb.vrd" \
+            || { echo "FAIL: rollback against verdict not caught"; echo "$out"; exit 1; }
+
+        # 4. Fork attack: different night-1 history sealed cleanly -> plain replay PASS, verdict FAIL
+        local fk="$work/fork"
+        mkdir -p "$fk/inbox" "$fk/master" "$fk/schedules" "$fk/reports/advice"
+        (
+            cd "$fk"
+            "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+            cat > f1.pipe <<'EOF'
+H|RESEARCHER|1|20261202|20000001
+D|VRD-XFR-01|XFR|20000001|20000002| |24.00|0|STD |FORKED DAY 1 TRANSFER
+EOF
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD f1.pipe inbox/RESEARCHER.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+            rm -f inbox/*
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+            cp "$work/g2.vrd" "$work/fk.vrd"
+            rc=0; out="$("$ROOT_DIR/bin/ledgerbol-verify" --verdict "$work/fk.vrd" 2>&1)" || rc=$?
+            [ "$rc" -eq 1 ] && grep -q 'Fork/rewrite detected' <<< "$out" && cmp -s "$work/g2.vrd" "$work/fk.vrd" \
+                || { echo "FAIL: fork not caught by verdict"; echo "$out"; exit 1; }
+        )
+
+        # 5. Sidecar fork at verdict generation: edit rejects.g0002 + reseal manifest.g0002 -> MUST FAIL
+        local sf="$work/sidecar-fork"
+        cp -r "$bank" "$sf"
+        cp "$work/g2.vrd" "$work/sf.vrd"
+        python3 -I - "$sf" <<'PYEOF'
+import hashlib, os, sys
+m = os.path.join(sys.argv[1], "master")
+sha = lambda b: hashlib.sha256(b).hexdigest()
+open(os.path.join(m, "rejects.g0002"), "ab").write(b"FORGED REJECT ROW\n")
+mf_path = os.path.join(m, "manifest.g0002")
+lines = open(mf_path, "r").read().splitlines()
+new_rej = sha(open(os.path.join(m, "rejects.g0002"), "rb").read())
+kv = {}
+out = []
+for ln in lines:
+    if ln.startswith("MF-SHA|REJECTS|"):
+        ln = "MF-SHA|REJECTS|" + new_rej
+    if ln.startswith("MF-SEAL|"):
+        continue
+    out.append(ln)
+    parts = ln.split("|")
+    if parts[0] == "MF-SHA":
+        kv[parts[1]] = parts[2]
+    else:
+        kv[parts[0]] = parts[1]
+keys = "MASTER JOURNAL HOLDS PENDING REJECTS HTLC MERKLE PQKEYS REPLAY SUMMARY RATES FEES STANDING".split()
+pre = "|".join(["MF-V2", "LEDGERBOL-SYNTHETIC-V3", kv["MF-GEN"], kv["MF-DATE"], kv["MF-PARENT"]] + [kv[k] for k in keys] + [kv["MF-CHAIN"]])
+out.append("MF-SEAL|" + sha(pre.encode()))
+open(mf_path, "wb").write(("\n".join(out) + "\n").encode())
+PYEOF
+        rc=0; out="$(cd "$sf" && "$ROOT_DIR/bin/ledgerbol-verify" --verdict "$work/sf.vrd" 2>&1)" || rc=$?
+        [ "$rc" -eq 1 ] && grep -q 'Fork/rewrite detected' <<< "$out" \
+            || { echo "FAIL: sidecar reseal at verdict generation not caught"; echo "$out"; exit 1; }
+
+        # 6. Hand-edited verdict file (byte flip, extra line, CR, non-verdict file) -> ALL REFUSED
+        python3 -I - "$work/g2.vrd" "$work/bad-byte.vrd" <<'PYEOF'
+import sys
+b = bytearray(open(sys.argv[1], "rb").read())
+b[20] ^= 0x01
+open(sys.argv[2], "wb").write(b)
+PYEOF
+        cp "$work/g2.vrd" "$work/bad-extra.vrd"
+        printf 'EXTRA\n' >> "$work/bad-extra.vrd"
+        sed 's/$/\r/' "$work/g2.vrd" > "$work/bad-cr.vrd"
+        printf 'NOT A VERDICT\n' > "$work/bad-other.vrd"
+        for badv in "$work/bad-byte.vrd" "$work/bad-extra.vrd" "$work/bad-cr.vrd" "$work/bad-other.vrd"; do
+            cp "$badv" "$badv.orig"
+            rc=0; out="$("$ROOT_DIR/bin/ledgerbol-verify" --verdict "$badv" 2>&1)" || rc=$?
+            [ "$rc" -eq 1 ] && grep -q 'Malformed or tampered verdict file' <<< "$out" && cmp -s "$badv.orig" "$badv" \
+                || { echo "FAIL: tampered verdict $badv was not refused cleanly"; echo "$out"; exit 1; }
+        done
+
+        # 7. Old verifier version: validly sealed 05.05.00 must fall back to full replay & catch g0001 tamper
+        python3 -I - "$work/g2.vrd" "$work/oldver.vrd" <<'PYEOF'
+import hashlib, sys
+l1, _ = open(sys.argv[1], "r").read().splitlines()
+l1_old = l1[:-8] + "05.05.00"
+seal = hashlib.sha256(("VRD-SEAL|" + l1_old).encode()).hexdigest()
+open(sys.argv[2], "wb").write((l1_old + "\nVRD-SEAL|" + seal + "\n").encode())
+PYEOF
+        local old_tamper="$work/oldver-tamper"
+        cp -r "$bank" "$old_tamper"
+        python3 -I - "$old_tamper/master/journal.g0001" <<'PYEOF'
+import sys
+b = bytearray(open(sys.argv[1], "rb").read())
+b[85] ^= 0x01
+open(sys.argv[1], "wb").write(b)
+PYEOF
+        cp "$work/oldver.vrd" "$work/oldver-t.vrd"
+        rc=0; out="$(cd "$old_tamper" && "$ROOT_DIR/bin/ledgerbol-verify" --verdict "$work/oldver-t.vrd" 2>&1)" || rc=$?
+        [ "$rc" -eq 1 ] && grep -q 'replaying from genesis' <<< "$out" \
+            || { echo "FAIL: old-version verdict skipped night 1 tamper"; echo "$out"; exit 1; }
+        out="$("$ROOT_DIR/bin/ledgerbol-verify" --verdict "$work/oldver.vrd" 2>&1)"
+        grep -q 'replaying from genesis' <<< "$out" && grep -q '05.06.00' "$work/oldver.vrd" \
+            || { echo "FAIL: old-version verdict did not refresh on PASS"; echo "$out"; exit 1; }
+
+        # 8. Unresealed byte flip in night 1 after g0002 verdict: verdict mode discloses honestly, full replay catches
+        cp "$work/g2.vrd" "$work/unresealed.vrd"
+        out="$(cd "$old_tamper" && "$ROOT_DIR/bin/ledgerbol-verify" --verdict "$work/unresealed.vrd" 2>&1)"
+        grep -q 'earlier artifacts g0000..g0002 were not re-hashed' <<< "$out" \
+            || { echo "FAIL: missing unresealed caveat in verdict mode"; echo "$out"; exit 1; }
+        rc=0; (cd "$old_tamper" && "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null 2>&1) || rc=$?
+        [ "$rc" -eq 1 ] || { echo "FAIL: full replay failed to catch unresealed night 1 edit"; exit 1; }
+
+        # 9. Manifest v2 -> v1 downgrade blocked across verdict boundary (g0001 v2 -> g0002 v1)
+        local dg="$work/downgrade"
+        cp -r "$bank" "$dg"
+        cp "$work/g1.vrd" "$work/dg.vrd"
+        python3 -I - "$dg" <<'PYEOF'
+import hashlib, os, sys
+m = os.path.join(sys.argv[1], "master")
+sha = lambda b: hashlib.sha256(b).hexdigest()
+s2 = open(os.path.join(m, "summary.g0002"), "rb").read()
+date2 = s2[4:12].decode()
+parent2 = s2[144:208].decode()
+chain2 = s2[336:400].decode()
+keys = "MASTER JOURNAL HOLDS PENDING REJECTS HTLC MERKLE PQKEYS REPLAY SUMMARY".split()
+digs = [sha(open(os.path.join(m, k.lower().replace("pqkeys", "pq-keys") + ".g0002"), "rb").read()) for k in keys]
+seal = sha("|".join(["MF-V1", "LEDGERBOL-SYNTHETIC-V3", "0002", date2, parent2] + digs + [chain2]).encode())
+lines = ["MF-VER|1", "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3", "MF-GEN|0002", "MF-DATE|" + date2, "MF-PARENT|" + parent2]
+lines += ["MF-SHA|%s|%s" % x for x in zip(keys, digs)] + ["MF-CHAIN|" + chain2, "MF-SEAL|" + seal]
+open(os.path.join(m, "manifest.g0002"), "wb").write(("\n".join(lines) + "\n").encode())
+PYEOF
+        rc=0; out="$(cd "$dg" && "$ROOT_DIR/bin/ledgerbol-verify" --verdict "$work/dg.vrd" 2>&1)" || rc=$?
+        [ "$rc" -eq 1 ] && grep -q 'Manifest version downgrade from 2 to 1' <<< "$out" \
+            || { echo "FAIL: manifest v2->v1 downgrade not blocked across verdict"; echo "$out"; exit 1; }
+
+        # 10. CLI safety: missing value / duplicate --verdict (rc=2) and path collision (rc=1)
+        rc=0; "$ROOT_DIR/bin/ledgerbol-verify" --verdict >/dev/null 2>&1 || rc=$?
+        [ "$rc" -eq 2 ] || { echo "FAIL: expected rc=2 for missing --verdict path, got $rc"; exit 1; }
+        rc=0; "$ROOT_DIR/bin/ledgerbol-verify" --verdict "$work/bank.vrd" --verdict "$work/bank.vrd" >/dev/null 2>&1 || rc=$?
+        [ "$rc" -eq 2 ] || { echo "FAIL: expected rc=2 for duplicate --verdict, got $rc"; exit 1; }
+        rc=0; "$ROOT_DIR/bin/ledgerbol-verify" --verdict "$work/same.dat" --write-checkpoint "$work/same.dat" >/dev/null 2>&1 || rc=$?
+        [ "$rc" -eq 1 ] || { echo "FAIL: expected rc=1 for verdict/checkpoint path collision, got $rc"; exit 1; }
+    )
+    echo "PASS: incremental verifier verdict (--verdict) passed progression, fork, rollback, tamper, version and downgrade controls"
+}
+
 # Usage: ./build.sh bench [micro|scaling|hot|growth|pair ...]   (default: all four)
 # Suites run one after another: running them together would distort the timings.
 run_benchmarks() {
@@ -4261,7 +4491,7 @@ run_tests() {
     run_phosphor_test
     beside "Standard LMS" run_lms_tests run_lms_vectors
     beside "Witnesses and the Night Shift" run_witness_tests run_night_shift
-    beside "Ledgers and tools" run_ledger_corpus run_sealed_schedule_tests run_forge_sweep_test run_cli_hardening_tests run_evidence_review_tests run_file_block_tests
+    beside "Ledgers and tools" run_ledger_corpus run_verdict_tests run_sealed_schedule_tests run_forge_sweep_test run_cli_hardening_tests run_evidence_review_tests run_file_block_tests
     beside "Batch rules" run_reference_tests run_batch_hardening_tests run_approval_tests
     for bin_test in bin/test-math bin/test-rounding-drift bin/test-sha256 bin/test-sha512 bin/test-sha3-512 bin/test-negzero bin/test-merkle bin/test-conformance bin/test-pq; do
         if [ -x "$bin_test" ]; then

@@ -242,3 +242,17 @@ The first nine counts in the summary must be digits (rule 3), but no rule compar
 - **It may be another ledger.** Whoever can write every file can write a whole new one.
 
 Only a checkpoint or a witness from before the change finds these. The measured field-forgery map from `tools/forge.sh` is published in [vectors/ledgers/README.md](vectors/ledgers/README.md).
+
+### 9.4 Incremental verifier verdict (`--verdict`)
+
+A verifier that checks the same ledger night after night MAY keep a local verdict file of its own (`ledgerbol-verify --verdict <file>`) so that verifying one additional night replays only the new generations instead of re-hashing history from `g0000`.
+
+- **Format.** Exactly two lines ending with line feeds (378 bytes total), fixed width:
+  - Line 1 (303 characters): `VERDICT-V1|GEN(4)|DATE(8)|CHAIN(64)|HIST(64)|MASTER(64)|SEAL(64)|FLAGS(4)|NOMANIF(4)|VER(8)`. `SEAL` is the manifest self-seal at `GEN` (64 zeros if `GEN` had no manifest). `FLAGS` holds four `0`/`1` one-way bits in order: `MANIF-SEEN`, `MERK-SEEN`, `MST-V2-SEEN`, `MF-V2-SEEN`. `NOMANIF` is the highest generation without a manifest (`0000` if none). `VER` is the 8-character verifier version (for example `05.06.00`).
+  - Line 2 (73 characters): `VRD-SEAL|<64-hex>`, where the seal is `SHA256("VRD-SEAL|" || Line1)`.
+- **Trust boundary and refusal rules.** A verdict file belongs strictly to the verifier that wrote it; a local edit by another party is a local trust failure, not a ledger property. On startup, the verifier authenticates the exact 378-byte file against `VRD-SEAL` and refuses any malformed or hand-edited file without overwriting it. When `VER` differs from the running verifier version, the old verdict MUST NOT skip any generation; the verifier falls back to a full replay from `g0000` while still checking fork and rollback against the old verdict's anchor.
+- **Resume checks.** When resuming at `k = GEN`:
+  - `control.dat` tip `G < k` MUST fail as a rollback.
+  - `master.g<k>` MUST match `MASTER` by SHA-256 and pass record/size/trial-balance checks; `summary.g<k>` MUST match `GEN`, `DATE`, `MASTER` and `CHAIN`; `manifest.g<k>` MUST match `SEAL`, `MF-VER` monotonicity and canonical form (or be absent when `MANIF-SEEN = 0`). Any disagreement fails as a fork/rewrite.
+  - Generations `k+1..G` are replayed with full rules 3 to 11. The updated verdict is written ONLY on `PASS`.
+- **Honest scope.** Resuming from a verdict detects any rollback and any resealed rewrite of an earlier night (because `CHAIN`, `MASTER`, `SEAL` or `HIST` at `k` no longer match). An unresealed single-byte corruption of an artifact older than `k` is not re-hashed in verdict mode and is caught only by a full replay; the verifier MUST state this in its output whenever it resumes from a verdict.

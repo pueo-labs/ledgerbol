@@ -14,6 +14,7 @@ PROGRAM-ID. LEDGERBOL-VERIFY.
 *>   --write-history <file>     what a witness needs to check a new checkpoint
 *>   --witness-policy <file> --witness-dir <dir>
 *>                              k of n witnesses must have signed this history
+*>   --verdict <file>           keep and resume from this verifier's own verdict
 
 ENVIRONMENT DIVISION.
 CONFIGURATION SECTION.
@@ -63,6 +64,9 @@ FILE-CONTROL.
     SELECT WPOL-FILE ASSIGN TO WS-WPOL-PATH
         ORGANIZATION IS LINE SEQUENTIAL
         FILE STATUS IS WS-FSTAT.
+    SELECT VRD-FILE ASSIGN TO WS-VRD-PATH
+        ORGANIZATION IS LINE SEQUENTIAL
+        FILE STATUS IS WS-FSTAT.
 
 DATA DIVISION.
 FILE SECTION.
@@ -108,6 +112,9 @@ FD  HIST-FILE.
 FD  WPOL-FILE.
 01  FD-WPOL-REC               PIC X(200).
 
+FD  VRD-FILE.
+01  FD-VRD-REC                PIC X(320).
+
 WORKING-STORAGE SECTION.
 COPY "jrn-rec.cpy".
 COPY "hold-rec.cpy".
@@ -150,6 +157,31 @@ COPY "sched-rec.cpy".
 01  WS-CHK-LEN                PIC 9(4) COMP-5 VALUE 151.
 01  WS-CHK-KEEP               PIC X(256) VALUE SPACES.
 01  WS-CHK-OUT                PIC X(256) VALUE SPACES.
+
+*> Issue #34: Incremental verifier verdict file (--verdict <file>)
+01  WS-VERIFIER-VER           PIC X(8) VALUE "05.06.00".
+01  WS-VRD-PATH               PIC X(256) VALUE SPACES.
+01  WS-VRD-PRESENT            PIC 9 VALUE 0.
+01  WS-VRD-OK                 PIC 9 VALUE 0.
+01  WS-VRD-RESUMED            PIC 9 VALUE 0.
+01  WS-VRD-VER-MISMATCH       PIC 9 VALUE 0.
+01  WS-VRD-GEN                PIC 9(4) VALUE 0.
+01  WS-VRD-DATE               PIC 9(8) VALUE 0.
+01  WS-VRD-CHAIN              PIC X(64) VALUE SPACES.
+01  WS-VRD-HIST               PIC X(64) VALUE SPACES.
+01  WS-VRD-MAST               PIC X(64) VALUE SPACES.
+01  WS-VRD-SEAL               PIC X(64) VALUE SPACES.
+01  WS-VRD-FLAGS              PIC X(4) VALUE SPACES.
+01  WS-VRD-NOMANIF            PIC 9(4) VALUE 0.
+01  WS-VRD-VER                PIC X(8) VALUE SPACES.
+01  WS-VRD-LINE1              PIC X(303) VALUE SPACES.
+01  WS-VRD-LINE2              PIC X(73) VALUE SPACES.
+01  WS-VRD-SEAL-FILE          PIC X(64) VALUE SPACES.
+01  WS-VRD-SEAL-CALC          PIC X(64) VALUE SPACES.
+01  WS-VRD-FILE-HASH          PIC X(64) VALUE SPACES.
+01  WS-VRD-TXT-HASH           PIC X(64) VALUE SPACES.
+01  WS-START-GEN              PIC 9(4) VALUE 1.
+01  WS-MF-SEAL-OK             PIC 9 VALUE 0.
 
 *> History hash after each generation, entry g + 1
 01  WS-ZEROS                  PIC X(64) VALUE ALL "0".
@@ -451,6 +483,9 @@ MAIN-PARA.
     IF WS-WPOL-PATH NOT = SPACES
         PERFORM LOAD-WITNESS-POLICY
     END-IF
+    IF WS-VRD-PATH NOT = SPACES
+        PERFORM LOAD-VERDICT
+    END-IF
 
     OPEN INPUT CTRL-FILE
     IF WS-FSTAT NOT = "00"
@@ -502,27 +537,23 @@ MAIN-PARA.
                 " is behind external checkpoint g" WS-CHK-GEN
         PERFORM COUNT-FAILURE
     END-IF
-
-    DISPLAY "LEDGERBOL-VERIFY: Replaying genesis g0000 -> g" WS-TIP-GEN
-    PERFORM VERIFY-GENESIS
-    MOVE 0 TO WS-GEN WS-GEN-STR
-    MOVE WS-GENESIS-DATE TO WS-BUS-DATE
-    PERFORM EXTEND-HISTORY
-    IF WS-CHK-IN NOT = SPACES AND WS-CHK-GEN = 0
-        PERFORM COMPARE-CHECKPOINT
-        IF WS-CHK-SAME = 1
-            MOVE 1 TO WS-CHK-MATCHED
-        ELSE
-            DISPLAY "VERIFY FAIL: Genesis chain seal mismatches external checkpoint"
-            PERFORM COUNT-FAILURE
-        END-IF
+    IF WS-VRD-PRESENT = 1 AND WS-TIP-GEN < WS-VRD-GEN
+        DISPLAY "VERIFY FAIL: Rollback detected! Tip g" WS-TIP-GEN
+                " is behind verdict g" WS-VRD-GEN
+        PERFORM COUNT-FAILURE
     END-IF
 
-    PERFORM VARYING WS-GEN FROM 1 BY 1 UNTIL WS-GEN > WS-TIP-GEN
-        MOVE WS-ZEROS TO WS-HIST-SEAL
-        PERFORM VERIFY-GENERATION
-        PERFORM EXTEND-HISTORY
-        IF WS-CHK-IN NOT = SPACES AND WS-GEN = WS-CHK-GEN
+    MOVE 0 TO WS-VRD-RESUMED
+    IF WS-VRD-PRESENT = 1 AND WS-VRD-OK = 1 AND WS-VRD-VER-MISMATCH = 0
+        AND WS-FAILED = 0 AND WS-HIST-OUT = SPACES AND WS-WPOL-PATH = SPACES
+        AND (WS-CHK-IN = SPACES OR WS-CHK-GEN >= WS-VRD-GEN)
+        MOVE 1 TO WS-VRD-RESUMED
+    END-IF
+
+    IF WS-VRD-RESUMED = 1
+        DISPLAY "LEDGERBOL-VERIFY: Resuming from verdict g" WS-VRD-GEN " -> g" WS-TIP-GEN
+        PERFORM RESUME-FROM-VERDICT
+        IF WS-FAILED = 0 AND WS-CHK-IN NOT = SPACES AND WS-CHK-GEN = WS-VRD-GEN
             PERFORM COMPARE-CHECKPOINT
             IF WS-CHK-SAME = 1
                 MOVE 1 TO WS-CHK-MATCHED
@@ -531,9 +562,69 @@ MAIN-PARA.
                 PERFORM COUNT-FAILURE
             END-IF
         END-IF
-        *> The newest possible one, and the counter has four digits
-        IF WS-GEN = 9999 EXIT PERFORM END-IF
-    END-PERFORM
+        IF WS-FAILED = 0 AND WS-VRD-GEN < WS-TIP-GEN
+            COMPUTE WS-START-GEN = WS-VRD-GEN + 1
+            PERFORM VARYING WS-GEN FROM WS-START-GEN BY 1 UNTIL WS-GEN > WS-TIP-GEN
+                MOVE WS-ZEROS TO WS-HIST-SEAL
+                PERFORM VERIFY-GENERATION
+                PERFORM EXTEND-HISTORY
+                IF WS-CHK-IN NOT = SPACES AND WS-GEN = WS-CHK-GEN
+                    PERFORM COMPARE-CHECKPOINT
+                    IF WS-CHK-SAME = 1
+                        MOVE 1 TO WS-CHK-MATCHED
+                    ELSE
+                        DISPLAY "VERIFY FAIL: Fork/rewrite detected at checkpoint g" WS-CHK-GEN
+                        PERFORM COUNT-FAILURE
+                    END-IF
+                END-IF
+                IF WS-GEN = 9999 EXIT PERFORM END-IF
+            END-PERFORM
+        END-IF
+    ELSE
+        IF WS-VRD-PRESENT = 1 AND WS-VRD-OK = 1 AND WS-VRD-VER-MISMATCH = 0
+            AND WS-CHK-IN NOT = SPACES AND WS-CHK-GEN < WS-VRD-GEN
+            DISPLAY "VERIFY NOTE: external checkpoint g" WS-CHK-GEN
+                    " is earlier than verdict g" WS-VRD-GEN "; replaying from genesis"
+        END-IF
+        DISPLAY "LEDGERBOL-VERIFY: Replaying genesis g0000 -> g" WS-TIP-GEN
+        PERFORM VERIFY-GENESIS
+        MOVE 0 TO WS-GEN WS-GEN-STR
+        MOVE WS-GENESIS-DATE TO WS-BUS-DATE
+        MOVE WS-ZEROS TO WS-HIST-SEAL
+        PERFORM EXTEND-HISTORY
+        IF WS-VRD-PRESENT = 1 AND WS-VRD-GEN = 0
+            PERFORM CHECK-VERDICT-ANCHOR
+        END-IF
+        IF WS-CHK-IN NOT = SPACES AND WS-CHK-GEN = 0
+            PERFORM COMPARE-CHECKPOINT
+            IF WS-CHK-SAME = 1
+                MOVE 1 TO WS-CHK-MATCHED
+            ELSE
+                DISPLAY "VERIFY FAIL: Genesis chain seal mismatches external checkpoint"
+                PERFORM COUNT-FAILURE
+            END-IF
+        END-IF
+
+        PERFORM VARYING WS-GEN FROM 1 BY 1 UNTIL WS-GEN > WS-TIP-GEN
+            MOVE WS-ZEROS TO WS-HIST-SEAL
+            PERFORM VERIFY-GENERATION
+            PERFORM EXTEND-HISTORY
+            IF WS-VRD-PRESENT = 1 AND WS-GEN = WS-VRD-GEN
+                PERFORM CHECK-VERDICT-ANCHOR
+            END-IF
+            IF WS-CHK-IN NOT = SPACES AND WS-GEN = WS-CHK-GEN
+                PERFORM COMPARE-CHECKPOINT
+                IF WS-CHK-SAME = 1
+                    MOVE 1 TO WS-CHK-MATCHED
+                ELSE
+                    DISPLAY "VERIFY FAIL: Fork/rewrite detected at checkpoint g" WS-CHK-GEN
+                    PERFORM COUNT-FAILURE
+                END-IF
+            END-IF
+            *> The newest possible one, and the counter has four digits
+            IF WS-GEN = 9999 EXIT PERFORM END-IF
+        END-PERFORM
+    END-IF
 
     *> The newest generation must also pass the evidence check used by status,
     *> which covers the counts and date in control.dat. Ledgers from before
@@ -584,6 +675,13 @@ MAIN-PARA.
             MOVE 1 TO RETURN-CODE
             STOP RUN
         END-IF
+        IF WS-VRD-PATH NOT = SPACES AND WS-VRD-PATH(1:5) NOT = "/dev/"
+            AND (WS-VRD-PATH = WS-CHK-OUT OR WS-VRD-PATH = WS-HIST-OUT
+                 OR WS-VRD-PATH = WS-CHK-IN OR WS-VRD-PATH = WS-WPOL-PATH)
+            DISPLAY "VERIFY FAIL: verdict file shares a path with another option, and one would be lost"
+            MOVE 1 TO RETURN-CODE
+            STOP RUN
+        END-IF
         IF WS-HIST-OUT NOT = SPACES
             MOVE WS-HIST-OUT TO WS-HIST-PATH
             PERFORM CHECK-HIST-TARGET
@@ -594,6 +692,14 @@ MAIN-PARA.
         END-IF
         IF WS-HIST-OUT NOT = SPACES
             PERFORM WRITE-HISTORY
+        END-IF
+        IF WS-VRD-PATH NOT = SPACES
+            PERFORM WRITE-VERDICT
+        END-IF
+        IF WS-VRD-RESUMED = 1
+            DISPLAY "VERIFY NOTE: resumed from verdict g" WS-VRD-GEN
+                    "; earlier artifacts g0000..g" WS-VRD-GEN
+                    " were not re-hashed (run without --verdict for a full replay)"
         END-IF
         IF WS-NO-MANIF-GEN > 0
             DISPLAY "VERIFY NOTE: no manifest in g0001..g" WS-NO-MANIF-GEN
@@ -612,7 +718,16 @@ MAIN-PARA.
                         "was set back"
             END-IF
         END-IF
-        DISPLAY "VERIFY RESULT: PASS (all generations g0000..g" WS-TIP-GEN " proved)"
+        IF WS-VRD-RESUMED = 1
+            IF WS-VRD-GEN = WS-TIP-GEN
+                DISPLAY "VERIFY RESULT: PASS (tip g" WS-TIP-GEN " matches verdict g" WS-VRD-GEN ")"
+            ELSE
+                DISPLAY "VERIFY RESULT: PASS (generations g" WS-START-GEN "..g" WS-TIP-GEN
+                        " proved from verdict g" WS-VRD-GEN ")"
+            END-IF
+        ELSE
+            DISPLAY "VERIFY RESULT: PASS (all generations g0000..g" WS-TIP-GEN " proved)"
+        END-IF
         MOVE 0 TO RETURN-CODE
     END-IF
     STOP RUN.
@@ -642,6 +757,7 @@ PARSE-VERIFY-ARGS.
                     WHEN "D" MOVE WS-WDIR TO WS-ARG-OLD MOVE WS-ARG-VAL TO WS-WDIR
                     WHEN "W" MOVE WS-CHK-OUT TO WS-ARG-OLD MOVE WS-ARG-VAL TO WS-CHK-OUT
                     WHEN "R" MOVE WS-CHK-IN TO WS-ARG-OLD MOVE WS-ARG-VAL TO WS-CHK-IN
+                    WHEN "V" MOVE WS-VRD-PATH TO WS-ARG-OLD MOVE WS-ARG-VAL TO WS-VRD-PATH
                 END-EVALUATE
                 *> The next option is not a value: an unset shell variable was in between
                 IF WS-ARG-VAL = SPACES OR WS-ARG-OLD NOT = SPACES OR WS-LONG-ARG(201:) NOT = SPACES
@@ -662,6 +778,8 @@ PARSE-VERIFY-ARGS.
                 MOVE "P" TO WS-EXPECT-CHK
             WHEN WS-ARG-UP = "--WITNESS-DIR"
                 MOVE "D" TO WS-EXPECT-CHK
+            WHEN WS-ARG-UP = "--VERDICT"
+                MOVE "V" TO WS-EXPECT-CHK
             WHEN OTHER
                 DISPLAY "VERIFY USAGE ERROR: Unknown argument: " FUNCTION TRIM(WS-ARG-VAL)
                     UPON SYSERR
@@ -2467,4 +2585,537 @@ INSERT-VER-ACCT-FROM-JRN.
     MOVE JRN-ACCT-ID TO VA-ACCT-ID(WS-INS-POS)
     MOVE 0           TO VA-MNY-EXP-BAL(WS-INS-POS)
     MOVE 0           TO VA-MNY-OPEN-BAL(WS-INS-POS)
+    .
+
+*> Issue #34: Read and authenticate this verifier's own verdict file.
+LOAD-VERDICT.
+    MOVE 0 TO WS-VRD-PRESENT WS-VRD-OK WS-VRD-VER-MISMATCH
+    MOVE SPACES TO WS-VRD-LINE1 WS-VRD-LINE2 WS-VRD-SEAL-FILE WS-VRD-SEAL-CALC
+    OPEN INPUT VRD-FILE
+    IF WS-FSTAT = "35"
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "VERIFY FAIL: Cannot open verdict file " FUNCTION TRIM(WS-VRD-PATH)
+        MOVE 1 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    MOVE 1 TO WS-VRD-PRESENT
+    MOVE SPACES TO FD-VRD-REC
+    READ VRD-FILE
+        AT END
+            CLOSE VRD-FILE
+            DISPLAY "VERIFY FAIL: Malformed or tampered verdict file " FUNCTION TRIM(WS-VRD-PATH)
+            MOVE 1 TO RETURN-CODE
+            STOP RUN
+    END-READ
+    IF WS-FSTAT = "00" AND FD-VRD-REC(304:) = SPACES
+        MOVE FD-VRD-REC(1:303) TO WS-VRD-LINE1
+        MOVE SPACES TO FD-VRD-REC
+        READ VRD-FILE
+            AT END MOVE "10" TO WS-FSTAT
+        END-READ
+        IF WS-FSTAT = "00" AND FD-VRD-REC(74:) = SPACES
+            MOVE FD-VRD-REC(1:73) TO WS-VRD-LINE2
+            READ VRD-FILE
+                AT END MOVE 1 TO WS-VRD-OK
+                NOT AT END MOVE 0 TO WS-VRD-OK
+            END-READ
+        END-IF
+    END-IF
+    CLOSE VRD-FILE
+
+    IF WS-VRD-OK = 1
+        IF WS-VRD-LINE1(1:11) NOT = "VERDICT-V1|"
+            OR WS-VRD-LINE1(12:4) IS NOT NUMERIC
+            OR WS-VRD-LINE1(16:1) NOT = "|"
+            OR WS-VRD-LINE1(17:8) IS NOT NUMERIC
+            OR WS-VRD-LINE1(25:1) NOT = "|"
+            OR WS-VRD-LINE1(90:1) NOT = "|"
+            OR WS-VRD-LINE1(155:1) NOT = "|"
+            OR WS-VRD-LINE1(220:1) NOT = "|"
+            OR WS-VRD-LINE1(285:1) NOT = "|"
+            OR (WS-VRD-LINE1(286:1) NOT = "0" AND WS-VRD-LINE1(286:1) NOT = "1")
+            OR (WS-VRD-LINE1(287:1) NOT = "0" AND WS-VRD-LINE1(287:1) NOT = "1")
+            OR (WS-VRD-LINE1(288:1) NOT = "0" AND WS-VRD-LINE1(288:1) NOT = "1")
+            OR (WS-VRD-LINE1(289:1) NOT = "0" AND WS-VRD-LINE1(289:1) NOT = "1")
+            OR WS-VRD-LINE1(290:1) NOT = "|"
+            OR WS-VRD-LINE1(291:4) IS NOT NUMERIC
+            OR WS-VRD-LINE1(295:1) NOT = "|"
+            OR FUNCTION LENGTH(FUNCTION TRIM(WS-VRD-LINE1(296:8))) NOT = 8
+            OR WS-VRD-LINE2(1:9) NOT = "VRD-SEAL|"
+            MOVE 0 TO WS-VRD-OK
+        END-IF
+    END-IF
+
+    IF WS-VRD-OK = 1
+        MOVE WS-VRD-LINE1(12:4)  TO WS-VRD-GEN
+        MOVE WS-VRD-LINE1(17:8)  TO WS-VRD-DATE
+        MOVE WS-VRD-LINE1(26:64) TO WS-VRD-CHAIN
+        MOVE WS-VRD-LINE1(91:64) TO WS-VRD-HIST
+        MOVE WS-VRD-LINE1(156:64) TO WS-VRD-MAST
+        MOVE WS-VRD-LINE1(221:64) TO WS-VRD-SEAL
+        MOVE WS-VRD-LINE1(286:4) TO WS-VRD-FLAGS
+        MOVE WS-VRD-LINE1(291:4) TO WS-VRD-NOMANIF
+        MOVE WS-VRD-LINE1(296:8) TO WS-VRD-VER
+        MOVE WS-VRD-LINE2(10:64) TO WS-VRD-SEAL-FILE
+
+        MOVE "D" TO WS-HEX-MODE
+        MOVE 32 TO WS-HEX-LEN
+        MOVE WS-VRD-CHAIN TO WS-HEX-TEXT
+        CALL "HEX-CODEC" USING WS-HEX-MODE WS-HEX-BYTES WS-HEX-LEN WS-HEX-TEXT WS-HEX-ERR
+        IF WS-HEX-ERR NOT = 0 MOVE 0 TO WS-VRD-OK END-IF
+        MOVE WS-VRD-HIST TO WS-HEX-TEXT
+        CALL "HEX-CODEC" USING WS-HEX-MODE WS-HEX-BYTES WS-HEX-LEN WS-HEX-TEXT WS-HEX-ERR
+        IF WS-HEX-ERR NOT = 0 MOVE 0 TO WS-VRD-OK END-IF
+        MOVE WS-VRD-MAST TO WS-HEX-TEXT
+        CALL "HEX-CODEC" USING WS-HEX-MODE WS-HEX-BYTES WS-HEX-LEN WS-HEX-TEXT WS-HEX-ERR
+        IF WS-HEX-ERR NOT = 0 MOVE 0 TO WS-VRD-OK END-IF
+        MOVE WS-VRD-SEAL TO WS-HEX-TEXT
+        CALL "HEX-CODEC" USING WS-HEX-MODE WS-HEX-BYTES WS-HEX-LEN WS-HEX-TEXT WS-HEX-ERR
+        IF WS-HEX-ERR NOT = 0 MOVE 0 TO WS-VRD-OK END-IF
+    END-IF
+
+    IF WS-VRD-OK = 1
+        MOVE "M" TO WS-SHA-MODE
+        MOVE SPACES TO WS-SHA-DATA
+        STRING "VRD-SEAL|" WS-VRD-LINE1 DELIMITED BY SIZE INTO WS-SHA-DATA
+        MOVE 312 TO WS-SHA-LEN
+        CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-VRD-SEAL-CALC WS-SHA-ERR
+        IF WS-SHA-ERR NOT = 0 OR WS-VRD-SEAL-CALC NOT = WS-VRD-SEAL-FILE
+            MOVE 0 TO WS-VRD-OK
+        END-IF
+    END-IF
+
+    IF WS-VRD-OK = 1
+        MOVE "F" TO WS-SHA-MODE
+        MOVE SPACES TO WS-SHA-DATA
+        MOVE WS-VRD-PATH TO WS-SHA-DATA
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-VRD-PATH)) TO WS-SHA-LEN
+        CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-VRD-FILE-HASH WS-SHA-ERR
+        IF WS-SHA-ERR NOT = 0
+            MOVE 0 TO WS-VRD-OK
+        ELSE
+            MOVE SPACES TO WS-SHA-DATA
+            STRING WS-VRD-LINE1 X"0A" WS-VRD-LINE2 X"0A"
+                DELIMITED BY SIZE INTO WS-SHA-DATA
+            MOVE "M" TO WS-SHA-MODE
+            MOVE 378 TO WS-SHA-LEN
+            CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-VRD-TXT-HASH WS-SHA-ERR
+            IF WS-SHA-ERR NOT = 0 OR WS-VRD-TXT-HASH NOT = WS-VRD-FILE-HASH
+                MOVE 0 TO WS-VRD-OK
+            END-IF
+        END-IF
+    END-IF
+
+    IF WS-VRD-OK = 0
+        DISPLAY "VERIFY FAIL: Malformed or tampered verdict file " FUNCTION TRIM(WS-VRD-PATH)
+        MOVE 1 TO RETURN-CODE
+        STOP RUN
+    END-IF
+
+    IF WS-VRD-VER NOT = WS-VERIFIER-VER
+        MOVE 1 TO WS-VRD-VER-MISMATCH
+        DISPLAY "VERIFY NOTE: verdict version " WS-VRD-VER
+                " differs from verifier " WS-VERIFIER-VER "; replaying from genesis"
+    END-IF
+    .
+
+CHECK-VERDICT-ANCHOR.
+    COMPUTE WS-H = WS-VRD-GEN + 1
+    IF WHI-DATE(WS-H) NOT = WS-VRD-DATE
+        OR WHI-CHAIN(WS-H) NOT = WS-VRD-CHAIN
+        OR WHI-SEAL(WS-H) NOT = WS-VRD-SEAL
+        OR WHI-HIST(WS-H) NOT = WS-VRD-HIST
+        OR WS-MAST-HASH NOT = WS-VRD-MAST
+        DISPLAY "VERIFY FAIL: Fork/rewrite detected at verdict g" WS-VRD-GEN
+        PERFORM COUNT-FAILURE
+    END-IF
+    .
+
+RESUME-FROM-VERDICT.
+    IF WS-VRD-GEN = 0
+        PERFORM VERIFY-GENESIS
+        MOVE 0 TO WS-GEN WS-GEN-STR
+        MOVE WS-GENESIS-DATE TO WS-BUS-DATE
+        MOVE WS-ZEROS TO WS-HIST-SEAL
+        PERFORM EXTEND-HISTORY
+        IF WS-MAST-HASH NOT = WS-VRD-MAST
+            OR WS-GENESIS-DATE NOT = WS-VRD-DATE
+            OR WS-CHAIN-HASH NOT = WS-VRD-CHAIN
+            OR WS-HIST NOT = WS-VRD-HIST
+            OR WS-VRD-SEAL NOT = WS-ZEROS
+            OR WS-VRD-FLAGS NOT = "0000"
+            OR WS-VRD-NOMANIF NOT = 0
+            DISPLAY "VERIFY FAIL: Fork/rewrite detected at verdict g0000"
+            PERFORM COUNT-FAILURE
+        END-IF
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE WS-VRD-GEN TO WS-GEN WS-GEN-STR
+    MOVE 1 TO WS-GEN-OK
+    MOVE SPACES TO WS-MAST-PATH WS-SUM-PATH WS-MANIF-PATH WS-HOLD-PATH
+    STRING "master/master.g"   WS-GEN-STR DELIMITED BY SIZE INTO WS-MAST-PATH
+    STRING "master/summary.g"  WS-GEN-STR DELIMITED BY SIZE INTO WS-SUM-PATH
+    STRING "master/manifest.g" WS-GEN-STR DELIMITED BY SIZE INTO WS-MANIF-PATH
+    STRING "master/holds.g"    WS-GEN-STR DELIMITED BY SIZE INTO WS-HOLD-PATH
+
+    *> 1. Verify master.g<k> digest against verdict before trusting its account balances
+    MOVE "F" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    MOVE WS-MAST-PATH TO WS-SHA-DATA
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-MAST-PATH)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MAST-HASH WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0 OR WS-MAST-HASH NOT = WS-VRD-MAST
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Fork/rewrite detected! master digest mismatches verdict"
+        PERFORM COUNT-FAILURE
+        EXIT PARAGRAPH
+    END-IF
+
+    OPEN INPUT MAST-FILE
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Cannot open verdict master"
+        PERFORM COUNT-FAILURE
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-EOF WS-ACCT-CNT WS-MNY-TRIAL-BAL WS-MNY-ESCR-GL
+    MOVE SPACES TO WS-PREV-ACCT
+    PERFORM UNTIL WS-EOF = 1
+        READ MAST-FILE
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF WS-ACCT-CNT >= 256
+                    DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Verdict master exceeds 256-account cap"
+                    PERFORM COUNT-FAILURE
+                    MOVE 1 TO WS-EOF
+                ELSE
+                    ADD 1 TO WS-ACCT-CNT
+                    PERFORM CHECK-MASTER-REC
+                    MOVE MAST-ACCT-ID TO VA-ACCT-ID(WS-ACCT-CNT)
+                    MOVE MAST-BALANCE TO VA-MNY-EXP-BAL(WS-ACCT-CNT)
+                    ADD MAST-BALANCE TO WS-MNY-TRIAL-BAL
+                        ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                    END-ADD
+                    IF MAST-ACCT-ID = 29000000
+                        SUBTRACT MAST-BALANCE FROM 0 GIVING WS-MNY-ESCR-GL
+                            ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                        END-SUBTRACT
+                    END-IF
+                END-IF
+        END-READ
+        IF WS-FSTAT(1:1) > "1"
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Read error on verdict master (status=" WS-FSTAT ")"
+            PERFORM COUNT-FAILURE
+            MOVE 1 TO WS-EOF
+        END-IF
+    END-PERFORM
+    CLOSE MAST-FILE
+    MOVE WS-ACCT-CNT TO WS-MAST-RECS
+    PERFORM CHECK-MASTER-SIZE
+    IF WS-MNY-TRIAL-BAL NOT = 0
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Verdict master trial balance nonzero"
+        PERFORM COUNT-FAILURE
+        EXIT PARAGRAPH
+    END-IF
+
+    *> 2. Verify summary.g<k> matches the verdict's date, master digest and chain seal
+    OPEN INPUT SUM-FILE
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Cannot open verdict summary"
+        PERFORM COUNT-FAILURE
+        EXIT PARAGRAPH
+    END-IF
+    READ SUM-FILE
+        AT END
+            CLOSE SUM-FILE
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Empty verdict summary"
+            PERFORM COUNT-FAILURE
+            EXIT PARAGRAPH
+    END-READ
+    CLOSE SUM-FILE
+    MOVE SPACES TO WS-TXT WS-MF-PATH
+    MOVE 1 TO WS-TXT-PTR
+    STRING SUMMARY-REC X"0A" DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
+    MOVE WS-SUM-PATH TO WS-MF-PATH
+    PERFORM COMPARE-TEXT
+    IF WS-TXT-SAME = 0
+        OR SUM-GEN-NUM NOT = WS-GEN-STR
+        OR SUM-BUS-DATE NOT = WS-VRD-DATE
+        OR SUM-DRY-RUN NOT = "N"
+        OR SUMMARY-REC(74:7) NOT = ALL "Y"
+        OR SUM-MNY-TRIAL-BAL NOT = 0
+        OR SUM-MAST-HASH NOT = WS-VRD-MAST
+        OR SUM-CHAIN-HASH NOT = WS-VRD-CHAIN
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Fork/rewrite detected! summary mismatches verdict"
+        PERFORM COUNT-FAILURE
+        EXIT PARAGRAPH
+    END-IF
+
+    *> 3. Verify manifest.g<k> agrees with the verdict's manifest seal and version flag
+    PERFORM VERIFY-VERDICT-MANIFEST
+    IF WS-FAILED = 1
+        EXIT PARAGRAPH
+    END-IF
+
+    *> 4. When resuming right at the tip, count open holds so control.dat count is checked
+    IF WS-VRD-GEN = WS-TIP-GEN
+        PERFORM COUNT-VERDICT-HOLDS
+    END-IF
+
+    *> 5. Restore carried state for generations k+1..tip
+    MOVE WS-VRD-DATE    TO WS-BUS-DATE
+    MOVE WS-VRD-CHAIN   TO WS-CHAIN-HASH
+    MOVE WS-VRD-MAST    TO WS-MAST-HASH
+    MOVE WS-VRD-HIST    TO WS-HIST
+    MOVE WS-VRD-SEAL    TO WS-HIST-SEAL
+    MOVE WS-VRD-FLAGS(1:1) TO WS-MANIF-SEEN
+    MOVE WS-VRD-FLAGS(2:1) TO WS-MERK-SEEN
+    MOVE WS-VRD-FLAGS(3:1) TO WS-MST-V2-SEEN
+    MOVE WS-VRD-FLAGS(4:1) TO WS-MF-V2-SEEN
+    MOVE WS-VRD-NOMANIF TO WS-NO-MANIF-GEN
+
+    COMPUTE WS-H = WS-VRD-GEN + 1
+    MOVE WS-VRD-DATE  TO WHI-DATE(WS-H)
+    MOVE WS-VRD-CHAIN TO WHI-CHAIN(WS-H)
+    MOVE WS-VRD-SEAL  TO WHI-SEAL(WS-H)
+    MOVE WS-VRD-HIST  TO WHI-HIST(WS-H)
+    .
+
+VERIFY-VERDICT-MANIFEST.
+    IF WS-VRD-FLAGS(1:1) = "0"
+        IF WS-VRD-SEAL NOT = WS-ZEROS
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Verdict manifest seal inconsistent with flags"
+            PERFORM COUNT-FAILURE
+            EXIT PARAGRAPH
+        END-IF
+        OPEN INPUT MANIF-FILE
+        IF WS-FSTAT = "00"
+            CLOSE MANIF-FILE
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Fork/rewrite detected! manifest appeared at verdict generation"
+            PERFORM COUNT-FAILURE
+        END-IF
+        EXIT PARAGRAPH
+    END-IF
+
+    OPEN INPUT MANIF-FILE
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Fork/rewrite detected! verdict manifest missing"
+        PERFORM COUNT-FAILURE
+        EXIT PARAGRAPH
+    END-IF
+    MOVE SPACES TO WS-MF-H-MAST WS-MF-H-JRN WS-MF-H-HOLD WS-MF-H-PEND
+                   WS-MF-H-REJ WS-MF-H-HTLC WS-MF-H-MERK WS-MF-H-PQ
+                   WS-MF-H-RPL WS-MF-H-SUM WS-MF-H-RATES WS-MF-H-FEES
+                   WS-MF-H-STND WS-MF-PARENT WS-MF-CHAIN
+                   WS-MF-SEAL-FILE WS-MF-GEN-FILE WS-MF-DATE-FILE
+    MOVE 0 TO WS-EOF WS-MF-LINES WS-MF-BYTES WS-MF-VER-OK WS-MF-VER WS-MF-LEDGER-OK
+    PERFORM UNTIL WS-EOF = 1
+        READ MANIF-FILE
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                ADD 1 TO WS-MF-LINES
+                IF WS-MF-LINES > 20 EXIT PERFORM END-IF
+                ADD FUNCTION LENGTH(FUNCTION TRIM(FD-MANIF-REC TRAILING)) TO WS-MF-BYTES
+                EVALUATE TRUE
+                    WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-VER|1"
+                        MOVE 1 TO WS-MF-VER-OK WS-MF-VER
+                    WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-VER|2"
+                        MOVE 1 TO WS-MF-VER-OK
+                        MOVE 2 TO WS-MF-VER
+                    WHEN FUNCTION TRIM(FD-MANIF-REC) = "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3"
+                        MOVE 1 TO WS-MF-LEDGER-OK
+                    WHEN FD-MANIF-REC(1:7) = "MF-GEN|"
+                        MOVE FD-MANIF-REC(8:4) TO WS-MF-GEN-FILE
+                    WHEN FD-MANIF-REC(1:8) = "MF-DATE|"
+                        MOVE FD-MANIF-REC(9:8) TO WS-MF-DATE-FILE
+                    WHEN FD-MANIF-REC(1:10) = "MF-PARENT|"
+                        MOVE FD-MANIF-REC(11:64) TO WS-MF-PARENT
+                    WHEN FD-MANIF-REC(1:14) = "MF-SHA|MASTER|"
+                        MOVE FD-MANIF-REC(15:64) TO WS-MF-H-MAST
+                    WHEN FD-MANIF-REC(1:15) = "MF-SHA|JOURNAL|"
+                        MOVE FD-MANIF-REC(16:64) TO WS-MF-H-JRN
+                    WHEN FD-MANIF-REC(1:13) = "MF-SHA|HOLDS|"
+                        MOVE FD-MANIF-REC(14:64) TO WS-MF-H-HOLD
+                    WHEN FD-MANIF-REC(1:15) = "MF-SHA|PENDING|"
+                        MOVE FD-MANIF-REC(16:64) TO WS-MF-H-PEND
+                    WHEN FD-MANIF-REC(1:15) = "MF-SHA|REJECTS|"
+                        MOVE FD-MANIF-REC(16:64) TO WS-MF-H-REJ
+                    WHEN FD-MANIF-REC(1:12) = "MF-SHA|HTLC|"
+                        MOVE FD-MANIF-REC(13:64) TO WS-MF-H-HTLC
+                    WHEN FD-MANIF-REC(1:14) = "MF-SHA|MERKLE|"
+                        MOVE FD-MANIF-REC(15:64) TO WS-MF-H-MERK
+                    WHEN FD-MANIF-REC(1:14) = "MF-SHA|PQKEYS|"
+                        MOVE FD-MANIF-REC(15:64) TO WS-MF-H-PQ
+                    WHEN FD-MANIF-REC(1:14) = "MF-SHA|REPLAY|"
+                        MOVE FD-MANIF-REC(15:64) TO WS-MF-H-RPL
+                    WHEN FD-MANIF-REC(1:15) = "MF-SHA|SUMMARY|"
+                        MOVE FD-MANIF-REC(16:64) TO WS-MF-H-SUM
+                    WHEN FD-MANIF-REC(1:13) = "MF-SHA|RATES|"
+                        MOVE FD-MANIF-REC(14:64) TO WS-MF-H-RATES
+                    WHEN FD-MANIF-REC(1:12) = "MF-SHA|FEES|"
+                        MOVE FD-MANIF-REC(13:64) TO WS-MF-H-FEES
+                    WHEN FD-MANIF-REC(1:16) = "MF-SHA|STANDING|"
+                        MOVE FD-MANIF-REC(17:64) TO WS-MF-H-STND
+                    WHEN FD-MANIF-REC(1:9) = "MF-CHAIN|"
+                        MOVE FD-MANIF-REC(10:64) TO WS-MF-CHAIN
+                    WHEN FD-MANIF-REC(1:8) = "MF-SEAL|"
+                        MOVE FD-MANIF-REC(9:64) TO WS-MF-SEAL-FILE
+                END-EVALUATE
+        END-READ
+        IF WS-FSTAT(1:1) > "1"
+            MOVE 0 TO WS-MF-VER-OK
+            MOVE 1 TO WS-EOF
+        END-IF
+    END-PERFORM
+    CLOSE MANIF-FILE
+
+    MOVE 0 TO WS-MF-SEAL-OK
+    IF WS-MF-VER-OK = 1
+        AND ((WS-MF-VER = 1 AND WS-MF-LINES = 17 AND WS-MF-BYTES = 1067)
+             OR (WS-MF-VER = 2 AND WS-MF-LINES = 20 AND WS-MF-BYTES = 1300))
+        AND (WS-VRD-FLAGS(4:1) = "0" OR WS-MF-VER = 2)
+        AND WS-MF-LEDGER-OK = 1
+        AND WS-MF-GEN-FILE = WS-GEN-STR
+        AND WS-MF-DATE-FILE = WS-VRD-DATE
+        AND WS-MF-H-MAST = WS-VRD-MAST
+        AND WS-MF-CHAIN = WS-VRD-CHAIN
+        AND WS-MF-SEAL-FILE = WS-VRD-SEAL
+        MOVE "M" TO WS-SHA-MODE
+        MOVE SPACES TO WS-SHA-DATA
+        IF WS-MF-VER = 1
+            STRING "MF-V1|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-STR "|" WS-VRD-DATE "|"
+                   WS-MF-PARENT "|" WS-MF-H-MAST "|" WS-MF-H-JRN "|"
+                   WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
+                   WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
+                   WS-MF-CHAIN
+                DELIMITED BY SIZE INTO WS-SHA-DATA
+            END-STRING
+            MOVE 822 TO WS-SHA-LEN
+        ELSE
+            STRING "MF-V2|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-STR "|" WS-VRD-DATE "|"
+                   WS-MF-PARENT "|" WS-MF-H-MAST "|" WS-MF-H-JRN "|"
+                   WS-MF-H-HOLD "|" WS-MF-H-PEND "|" WS-MF-H-REJ "|" WS-MF-H-HTLC "|"
+                   WS-MF-H-MERK "|" WS-MF-H-PQ "|" WS-MF-H-RPL "|" WS-MF-H-SUM "|"
+                   WS-MF-H-RATES "|" WS-MF-H-FEES "|" WS-MF-H-STND "|"
+                   WS-MF-CHAIN
+                DELIMITED BY SIZE INTO WS-SHA-DATA
+            END-STRING
+            MOVE 1017 TO WS-SHA-LEN
+        END-IF
+        CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-MF-SEAL-CALC WS-SHA-ERR
+        IF WS-SHA-ERR = 0 AND WS-MF-SEAL-CALC = WS-MF-SEAL-FILE
+            MOVE SPACES TO WS-TXT WS-MF-PATH
+            MOVE 1 TO WS-TXT-PTR
+            IF WS-MF-VER = 1
+                STRING "MF-VER|1" X"0A" "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3" X"0A"
+                       "MF-GEN|" WS-GEN-STR X"0A" "MF-DATE|" WS-VRD-DATE X"0A" "MF-PARENT|" WS-MF-PARENT X"0A"
+                       "MF-SHA|MASTER|"  WS-MF-H-MAST X"0A" "MF-SHA|JOURNAL|" WS-MF-H-JRN  X"0A"
+                       "MF-SHA|HOLDS|"   WS-MF-H-HOLD X"0A" "MF-SHA|PENDING|" WS-MF-H-PEND X"0A"
+                       "MF-SHA|REJECTS|" WS-MF-H-REJ  X"0A" "MF-SHA|HTLC|"    WS-MF-H-HTLC X"0A"
+                       "MF-SHA|MERKLE|"  WS-MF-H-MERK X"0A" "MF-SHA|PQKEYS|"  WS-MF-H-PQ   X"0A"
+                       "MF-SHA|REPLAY|"  WS-MF-H-RPL  X"0A" "MF-SHA|SUMMARY|" WS-MF-H-SUM  X"0A"
+                       "MF-CHAIN|" WS-MF-CHAIN X"0A" "MF-SEAL|" WS-MF-SEAL-FILE X"0A"
+                    DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
+            ELSE
+                STRING "MF-VER|2" X"0A" "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3" X"0A"
+                       "MF-GEN|" WS-GEN-STR X"0A" "MF-DATE|" WS-VRD-DATE X"0A" "MF-PARENT|" WS-MF-PARENT X"0A"
+                       "MF-SHA|MASTER|"   WS-MF-H-MAST  X"0A" "MF-SHA|JOURNAL|"  WS-MF-H-JRN   X"0A"
+                       "MF-SHA|HOLDS|"    WS-MF-H-HOLD  X"0A" "MF-SHA|PENDING|"  WS-MF-H-PEND  X"0A"
+                       "MF-SHA|REJECTS|"  WS-MF-H-REJ   X"0A" "MF-SHA|HTLC|"     WS-MF-H-HTLC  X"0A"
+                       "MF-SHA|MERKLE|"   WS-MF-H-MERK  X"0A" "MF-SHA|PQKEYS|"   WS-MF-H-PQ    X"0A"
+                       "MF-SHA|REPLAY|"   WS-MF-H-RPL   X"0A" "MF-SHA|SUMMARY|"  WS-MF-H-SUM   X"0A"
+                       "MF-SHA|RATES|"    WS-MF-H-RATES X"0A" "MF-SHA|FEES|"     WS-MF-H-FEES  X"0A"
+                       "MF-SHA|STANDING|" WS-MF-H-STND  X"0A"
+                       "MF-CHAIN|" WS-MF-CHAIN X"0A" "MF-SEAL|" WS-MF-SEAL-FILE X"0A"
+                    DELIMITED BY SIZE INTO WS-TXT WITH POINTER WS-TXT-PTR
+            END-IF
+            MOVE WS-MANIF-PATH TO WS-MF-PATH
+            PERFORM COMPARE-TEXT
+            IF WS-TXT-SAME = 1 MOVE 1 TO WS-MF-SEAL-OK END-IF
+        END-IF
+    END-IF
+    IF WS-MF-SEAL-OK = 0
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Fork/rewrite detected! manifest mismatches verdict"
+        PERFORM COUNT-FAILURE
+    END-IF
+    .
+
+COUNT-VERDICT-HOLDS.
+    MOVE 0 TO WS-MNY-ESCR-REG WS-OPEN-HOLDS
+    OPEN INPUT HOLD-FILE
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Cannot open verdict holds"
+        PERFORM COUNT-FAILURE
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-EOF
+    PERFORM UNTIL WS-EOF = 1
+        READ HOLD-FILE INTO HOLD-REC
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF HOLD-REC = SPACES OR (HOLD-STATUS = "O" AND HOLD-AMOUNT IS NOT NUMERIC)
+                    DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Hold record that is blank or damaged"
+                    PERFORM COUNT-FAILURE
+                    EXIT PERFORM
+                END-IF
+                IF HOLD-STATUS = "O"
+                    ADD 1 TO WS-OPEN-HOLDS
+                    ADD HOLD-AMOUNT TO WS-MNY-ESCR-REG
+                        ON SIZE ERROR MOVE 1 TO WS-SIZE-ERR
+                    END-ADD
+                END-IF
+        END-READ
+        IF WS-FSTAT(1:1) > "1"
+            DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Read error on verdict holds (status=" WS-FSTAT ")"
+            PERFORM COUNT-FAILURE
+            MOVE 1 TO WS-EOF
+        END-IF
+    END-PERFORM
+    CLOSE HOLD-FILE
+    MOVE WS-HOLD-PATH TO WS-BLK-PATH
+    PERFORM CHECK-LINES
+    IF WS-MNY-ESCR-GL NOT = WS-MNY-ESCR-REG
+        DISPLAY "VERIFY FAIL [g" WS-GEN-STR "]: Escrow conservation mismatch"
+        PERFORM COUNT-FAILURE
+    END-IF
+    .
+
+WRITE-VERDICT.
+    COMPUTE WS-H = WS-TIP-GEN + 1
+    MOVE SPACES TO WS-VRD-FLAGS WS-VRD-LINE1 WS-VRD-LINE2
+    STRING WS-MANIF-SEEN WS-MERK-SEEN WS-MST-V2-SEEN WS-MF-V2-SEEN
+        DELIMITED BY SIZE INTO WS-VRD-FLAGS
+    STRING "VERDICT-V1|" WS-TIP-GEN "|" WHI-DATE(WS-H) "|"
+           WS-CHAIN-HASH "|" WS-HIST "|" WS-MAST-HASH "|"
+           WHI-SEAL(WS-H) "|" WS-VRD-FLAGS "|" WS-NO-MANIF-GEN "|"
+           WS-VERIFIER-VER
+        DELIMITED BY SIZE INTO WS-VRD-LINE1
+    MOVE "M" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "VRD-SEAL|" WS-VRD-LINE1 DELIMITED BY SIZE INTO WS-SHA-DATA
+    MOVE 312 TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-VRD-SEAL-CALC WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0
+        DISPLAY "VERIFY FAIL: Cannot seal verdict file"
+        MOVE 1 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    STRING "VRD-SEAL|" WS-VRD-SEAL-CALC DELIMITED BY SIZE INTO WS-VRD-LINE2
+    OPEN OUTPUT VRD-FILE
+    IF WS-FSTAT = "00"
+        MOVE WS-VRD-LINE1 TO FD-VRD-REC
+        WRITE FD-VRD-REC
+    END-IF
+    IF WS-FSTAT = "00"
+        MOVE WS-VRD-LINE2 TO FD-VRD-REC
+        WRITE FD-VRD-REC
+    END-IF
+    IF WS-FSTAT = "00" CLOSE VRD-FILE END-IF
+    IF WS-FSTAT NOT = "00"
+        DISPLAY "VERIFY FAIL: Cannot write verdict file " FUNCTION TRIM(WS-VRD-PATH)
+        MOVE 1 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    DISPLAY "VERDICT WRITTEN: g" WS-TIP-GEN " -> " FUNCTION TRIM(WS-VRD-PATH)
     .

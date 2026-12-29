@@ -139,6 +139,16 @@ All five repetitions of a profile committed identical bytes. A close killed befo
   The extra work stops growing at 30 nights. The table of references takes about 9 MB more memory (8 MB before, 17 MB now). Raw rows: [bench-2026-12-21-references.csv](data/bench-2026-12-21-references.csv).
 - **Full replay grows with history**, and faster than history between 30 and 90 nights. Each generation carries the register that recognizes retried batches (`replay.gNNNN`). It gains one row per agent per night until its cap of 256 rows, which this fixture reaches at night 52. From then on each night adds a constant amount to hash.
 - **A checkpoint does not shorten replay.** At depth 90 with a checkpoint held at night 30, replay took 3,683 ms (2,789 to 5,143) with it and 4,660 ms (3,072 to 4,848) without. Both replayed all 91 generations and agreed; the difference is within the spread. What the checkpoint adds is detection: a complete substitute history passed plain replay and was refused with the checkpoint. One damaged byte in night 1 was refused in both modes.
+- **An incremental verdict (`--verdict <file>`) keeps one-night replay flat with age.** Measured via `BENCH_DEPTHS="1 30 90 365" BENCH_REPS=3 bash tools/bench.sh growth` on GnuCOBOL 3.2.0 (`ledgerbol-ci:local`, AMD Ryzen 9 5950X WSL2, 3 repetitions, 12% background host load; separate host from the v5.0.0 table above):
+
+  | Nights | Full replay, ms | Verdict replay (from night `N-1`), ms | Ratio |
+  |---:|---:|---:|---:|
+  | 1 | 51 (51 to 53) | 49 (49 to 52) | 1.0x (cold) |
+  | 30 | 578 (574 to 579) | 61 (59 to 62) | 9.5x |
+  | 90 | 1,976 (1,973 to 2,144) | 69 (67 to 69) | 28.6x |
+  | 365 | 9,169 (8,561 to 9,262) | 71 (68 to 75) | 129.1x |
+
+  Verdict replay stays flat once `replay.gNNNN` reaches its 256-row cap at night 52. It catches rollbacks and resealed rewrites of earlier nights, and states in its output that unresealed older artifacts were not re-hashed (run without `--verdict` for a full replay).
 
 ## 7. Cryptographic test programs
 
