@@ -4598,6 +4598,458 @@ EOF
     rm -rf "$work"
 }
 
+run_sealed_inputs_tests() {
+    echo "=== Running #36 sealed agent inputs (MF-VER|4) and --decisions replay tests ==="
+    local work
+    work="$(mktemp -d)"
+    (
+        set -euo pipefail
+        cd "$work"
+
+        # Helper: reseal MF-VER|4 manifest for generation $1 after modifying artifacts
+        # (so plain ledgerbol-verify passes while --decisions must catch decision forgeries)
+        reseal_mf_v4() {
+            local gen="$1"
+            python3 - "$gen" <<'PY'
+import hashlib, sys, pathlib
+g = sys.argv[1]
+m = pathlib.Path("master")
+def sha_file(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+def sha_str(s):
+    return hashlib.sha256(s.encode("ascii")).hexdigest()
+mf_path = m / f"manifest.g{g}"
+lines = mf_path.read_text(encoding="ascii").splitlines()
+meta = {}
+for l in lines:
+    parts = l.split("|")
+    if parts[0] == "MF-SHA":
+        meta[f"SHA:{parts[1]}"] = parts[2]
+    else:
+        meta[parts[0]] = parts[1]
+parent = meta["MF-PARENT"]
+bdate = meta["MF-DATE"]
+arts = [
+    ("MASTER", f"master.g{g}"), ("JOURNAL", f"journal.g{g}"),
+    ("HOLDS", f"holds.g{g}"), ("PENDING", f"pending.g{g}"),
+    ("REJECTS", f"rejects.g{g}"), ("HTLC", f"htlc.g{g}"),
+    ("MERKLE", f"merkle.g{g}"), ("PQKEYS", f"pq-keys.g{g}"),
+    ("REPLAY", f"replay.g{g}"), ("SUMMARY", f"summary.g{g}"),
+    ("RATES", f"rates.g{g}"), ("FEES", f"fees.g{g}"),
+    ("STANDING", f"standing.g{g}"), ("REPEAT", f"repeat.g{g}"),
+    ("GROUPS", f"groups.g{g}"), ("INBOX", f"inbox.g{g}"),
+]
+dig = {k: sha_file(m / fn) for k, fn in arts}
+chain = sha_str(f"{parent}|{g}|{bdate}|{dig['MASTER']}|{dig['JOURNAL']}")
+# Update summary hashes if master/journal changed
+sum_p = m / f"summary.g{g}"
+sraw = sum_p.read_bytes()
+# summary.gNNNN layout: prev_chain(151..214), mast(215..278), jrn(279..342), chain(343..406) 1-based
+if len(sraw) >= 406:
+    sraw = (sraw[:150] + parent.encode() + dig["MASTER"].encode()
+            + dig["JOURNAL"].encode() + chain.encode() + sraw[406:])
+    sum_p.write_bytes(sraw)
+    dig["SUMMARY"] = sha_file(sum_p)
+pre = (f"MF-V4|LEDGERBOL-SYNTHETIC-V3|{g}|{bdate}|{parent}|"
+       + "|".join(dig[k] for k, _ in arts) + f"|{chain}")
+assert len(pre) == 1212, f"bad preimage len {len(pre)}"
+seal = sha_str(pre)
+out_lines = [
+    "MF-VER|4",
+    "MF-LEDGER|LEDGERBOL-SYNTHETIC-V3",
+    f"MF-GEN|{g}",
+    f"MF-DATE|{bdate}",
+    f"MF-PARENT|{parent}",
+] + [f"MF-SHA|{k}|{dig[k]}" for k, _ in arts] + [
+    f"MF-CHAIN|{chain}",
+    f"MF-SEAL|{seal}",
+]
+mf_path.write_text("\n".join(out_lines) + "\n", encoding="ascii")
+# Update control.dat if this generation is tip
+ctrl_p = m / "control.dat"
+craw = ctrl_p.read_text(encoding="ascii")
+if craw[:4] == g:
+    # CTRL-REC: gen(4) date(8) mast(64) chain(64) rest
+    ctrl_p.write_text(g + bdate + dig["MASTER"] + chain + craw[140:], encoding="ascii")
+PY
+        }
+
+        # --- Part 1: Multi-night MF-VER|4 lifecycle (batch + same-day + close + post-close) ---
+        mkdir -p life/inbox life/master life/reports/advice life/schedules
+        (
+            cd life
+            "$ROOT_DIR/bin/ledgerbol-init" 20261101 >/dev/null
+
+            # Raise RESEARCHER daily/txn limits cleanly via master? No, use OPERATOR LIM/XFR!
+            local preimg="SECRET-PREIMAGE-WAVE17"
+            local hlock
+            hlock="$(printf '%s' "$preimg" | sha256sum | awk '{print $1}')"
+
+            # Night 1 (g0001): opt-in via --seal-inputs
+            {
+                echo 'H|OPERATOR|1|20261102|12000000'
+                echo 'D|FUND-R1|XFR|10000000|20000001| |5000.00|0|NONE|FUND RESEARCHER'
+                echo 'D|FUND-C1|XFR|10000000|20000002| |2000.00|0|NONE|FUND CODER'
+                echo 'D|LIM-HITL|LIM|20000001|00000000| |200.00|0|HITL|SET HITL 200'
+                echo 'D|LIM-DAY|LIM|20000001|00000000| |400.00|0|DAY|SET DAILY 400'
+                echo 'D|LIM-TXN|LIM|20000001|00000000| |500.00|0|TXN|SET TXN 500'
+            } > op1.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD op1.pipe inbox/OPERATOR.txn >/dev/null
+            {
+                echo 'H|RESEARCHER|1|20261102|20000001'
+                echo 'D|XFR-001|XFR|20000001|20000002| |50.00|0|    |NORMAL TRANSFER WITH FEE'
+                echo 'D|HLD-PLAIN|HLD|20000001|20000002| |40.00|20261110|NONE|PLAIN ESCROW HOLD'
+                printf 'D|HLD-HTLC|HLD|20000001|20000002| |30.00|20261110|HTLC|%s\n' "$hlock"
+                echo 'D|HITL-001|XFR|20000001|20000002| |250.00|0|NONE|OVER HITL LIMIT -> H001'
+                echo 'D|HITL-002|XFR|20000001|20000002| |260.00|0|NONE|SECOND HITL ITEM FOR REJ'
+                echo 'D|CMP-001|CMP|20000001|20000002|D|20.00|0|NONE|COMPOUND DR'
+                echo 'D|CMP-001|CMP|20000001|20000002|C|12.00|0|NONE|COMPOUND CR 1'
+                echo 'D|CMP-001|CMP|20000001|20000004|C|8.00|0|NONE|COMPOUND CR 2'
+                echo 'D|SPL-001|SPL|20000001|20000002|D|10.00|0|NONE|SPLIT DR'
+                echo 'D|SPL-001|SPL|20000001|20000002|C|0.00|2|NONE|SPLIT CR 1'
+                echo 'D|SPL-001|SPL|20000001|20000004|C|0.00|1|NONE|SPLIT CR 2'
+                echo 'D|UNAUTH-1|XFR|20000002|20000001| |5.00|0|NONE|WRONG OWNER -> E013'
+                echo 'D|XFR-001|XFR|20000001|20000002| |5.00|0|NONE|DUP REF -> E035'
+            } > r1.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r1.pipe inbox/RESEARCHER.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261102 --seal-inputs >/dev/null
+            grep -q '^MF-VER|4$' master/manifest.g0001 || { echo "FAIL: g0001 not MF-VER|4"; exit 1; }
+            test -f master/inbox.g0001 || { echo "FAIL: master/inbox.g0001 missing"; exit 1; }
+
+            # Night 2 (g0002): carryover MF-VER|4 without passing --seal-inputs;
+            # tests APR (real PEND-DIGEST + bad E034), REJ, CAP (real preimage + bad E042),
+            # REL, REV, FRZ/UFR, OPN, CLS, E003 replay, E044 conflict
+            local dig1
+            dig1="$(grep '^HITL-001' master/pending.g0001 | tr -d '\n' | sha256sum | awk '{print $1}')"
+            rm -f inbox/*
+            {
+                echo 'H|OPERATOR|2|20261103|12000000'
+                echo 'D|HITL-001|APR|20000001|20000002| |250.00|0|NONE|0000000000000000000000000000000000000000000000000000000000000000'
+                printf 'D|HITL-001|APR|20000001|20000002| |250.00|0|NONE|%s\n' "$dig1"
+                echo 'D|HITL-002|REJ|20000001|20000002| |260.00|0|NONE|DENY SECOND HITL'
+                echo 'D|XFR-001|REV|00000000|00000000| |0.00|0|NONE|REVERSE NIGHT 1 XFR'
+                echo 'D|OPN-NEW1|OPN|20000099|00000000| |100.00|0|NONE|NEWAGENT    NEW AGENT ACCOUNT       OPER000000000000050000000000'
+                echo 'D|FRZ-NEW1|FRZ|20000099|00000000| |0.00|0|NONE|FREEZE NEW'
+                echo 'D|UFR-NEW1|UFR|20000099|00000000| |0.00|0|NONE|UNFREEZE NEW'
+                echo 'D|CLS-NEW1|CLS|20000099|00000000| |0.00|0|NONE|CLOSE ZERO NEW'
+            } > op2.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD op2.pipe inbox/OPERATOR.txn >/dev/null
+            {
+                echo 'H|CODER|1|20261103|20000002'
+                echo 'D|HLD-HTLC|CAP|20000001|20000002| |30.00|0|NONE|WRONG-PREIMAGE'
+                printf 'D|HLD-HTLC|CAP|20000001|20000002| |30.00|0|NONE|%s\n' "$preimg"
+                echo 'D|HLD-PLAIN|REL|20000001|20000002| |40.00|0|NONE|PAYEE RELEASES HOLD'
+            } > c2.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD c2.pipe inbox/CODER.txn >/dev/null
+            # Replay RESEARCHER seq 1 identically -> E003 skip
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r1.pipe inbox/RESEARCHER.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261103 >/dev/null
+            grep -q '^MF-VER|4$' master/manifest.g0002 || { echo "FAIL: g0002 did not carry forward MF-VER|4"; exit 1; }
+
+            # Night 3 (g0003): same business date 20261103 (tests same-day daily velocity + E044 conflict + hostile E008)
+            rm -f inbox/*
+            {
+                echo 'H|CODER|1|20261103|20000002'
+                echo 'D|CONFLICT-1|XFR|20000002|20000001| |1.00|0|NONE|DIFFERENT PAYLOAD SAME SEQ -> E044'
+            } > c3-conflict.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD c3-conflict.pipe inbox/CODER.txn >/dev/null
+            {
+                echo 'H|RESEARCHER|2|20261103|20000001'
+                echo 'D|DAY-OK-1|XFR|20000001|20000002| |180.00|0|NONE|FIRST SAME-DAY XFR'
+                echo 'D|DAY-OK-2|XFR|20000001|20000002| |180.00|0|NONE|SECOND SAME-DAY XFR'
+                echo 'D|DAY-OVER|XFR|20000001|20000002| |100.00|0|NONE|EXCEEDS 400 DAILY -> E015'
+            } > r3.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r3.pipe inbox/RESEARCHER.txn >/dev/null
+            # Hostile inbox with raw tab (control char -> X| hex framing in inbox.g0003 + E008)
+            printf 'HOPERATOR    0000032026110312000000\tBAD\n' > inbox/OPERATOR.txn
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261103 >/dev/null
+            grep -q '^X|' master/inbox.g0003 || { echo "FAIL: expected X| hex framing for control-char inbox"; exit 1; }
+            grep -q 'E044' master/rejects.g0003 || { echo "FAIL: expected E044 on conflicting CODER seq 1"; exit 1; }
+            grep -q 'E015' master/rejects.g0003 || { echo "FAIL: expected E015 on daily limit"; exit 1; }
+            grep -q 'E008' master/rejects.g0003 || { echo "FAIL: expected E008 on control-char inbox"; exit 1; }
+
+            # Night 4 (g0004): period-end close preserves MF-VER|4 with MODE=CLOSE
+            "$ROOT_DIR/bin/ledgerbol-close" 20261103 >/dev/null
+            grep -q '^MF-VER|4$' master/manifest.g0004 || { echo "FAIL: close did not preserve MF-VER|4"; exit 1; }
+            grep -q 'MODE=CLOSE$' master/inbox.g0004 || { echo "FAIL: close inbox missing MODE=CLOSE"; exit 1; }
+
+            # Night 5 (g0005): normal batch close after period-end close
+            rm -f inbox/*
+            {
+                echo 'H|RESEARCHER|3|20261104|20000001'
+                echo 'D|POST-CLS|XFR|20000001|20000002| |25.00|0|NONE|AFTER PERIOD CLOSE'
+            } > r5.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r5.pipe inbox/RESEARCHER.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261104 >/dev/null
+
+            # Delete ALL live inbox/ and schedules/ files to prove replay uses ONLY master/
+            rm -rf inbox/* schedules/*
+            "$ROOT_DIR/bin/ledgerbol-verify" --decisions >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-verify" --decisions --verdict v.dat >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-verify" --verdict v.dat >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-verify" --decisions --verdict v.dat >/dev/null
+            # Confirm SNAP-CHECK accepts MF-VER|4
+            local st_ok
+            st_ok="$("$ROOT_DIR/bin/ledgerbol" status)"
+            grep -q 'VERIFIED-MANIFEST' <<< "$st_ok" || { echo "FAIL: status did not report VERIFIED-MANIFEST for MF-VER|4: $st_ok"; exit 1; }
+        )
+
+        # --- Part 2: 10-night seeded sim-gen ledger via schedules/seal-inputs.dat ---
+        mkdir -p sim10/inbox sim10/master sim10/reports/advice sim10/schedules
+        (
+            cd sim10
+            "$ROOT_DIR/bin/ledgerbol-init" 20260301 >/dev/null
+            printf 'SEAL-INPUTS|1\n' > schedules/seal-inputs.dat
+            local d=20260301
+            local n
+            for n in 1 2 3 4 5 6 7 8 9 10; do
+                d="$(python3 -c "import datetime; x=datetime.date.fromisoformat('${d:0:4}-${d:4:2}-${d:6:2}')+datetime.timedelta(days=1); print(x.strftime('%Y%m%d'))")"
+                "$ROOT_DIR/bin/sim-gen" 77 "$n" "$d" inbox >/dev/null
+                "$ROOT_DIR/bin/ledgerbol-batch" "$d" >/dev/null
+                grep -q '^MF-VER|4$' "master/manifest.g$(printf '%04d' "$n")" || { echo "FAIL: sim10 night $n not MF-VER|4"; exit 1; }
+            done
+            rm -rf inbox/* schedules/*
+            "$ROOT_DIR/bin/ledgerbol-verify" --decisions >/dev/null
+        )
+
+        # --- Part 3: Planted Negative Controls (resealed decision forgeries WITHOUT any checkpoint) ---
+        mkdir -p negbase/inbox negbase/master negbase/reports/advice negbase/schedules
+        (
+            cd negbase
+            "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+            {
+                echo 'H|OPERATOR|1|20261202|12000000'
+                echo 'D|FUND-A|XFR|10000000|20000001| |100.00|0|NONE|FUND RESEARCHER 100'
+                echo 'D|LIM-H|LIM|20000001|00000000| |50.00|0|HITL|SET HITL 50'
+            } > op0.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD op0.pipe inbox/OPERATOR.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261202 --seal-inputs >/dev/null
+            cp master/control.dat control.g0001.bak
+            rm -f inbox/*
+            # Night 2 real inputs:
+            #  - XFR-OK: 20.00 to 20000002 (posts)
+            #  - XFR-HOLD: 60.00 to 20000002 (exceeds 50 HITL -> H001)
+            #  - XFR-NSF: 500.00 to 20000002 (exceeds balance -> E016)
+            {
+                echo 'H|RESEARCHER|1|20261203|20000001'
+                echo 'D|XFR-OK|XFR|20000001|20000002| |20.00|0|NONE|REAL PAYEE 20000002'
+                echo 'D|XFR-HOLD|XFR|20000001|20000002| |60.00|0|NONE|SHOULD HOLD H001'
+                echo 'D|XFR-NSF|XFR|20000001|20000002| |500.00|0|NONE|SHOULD REFUSE E016'
+            } > r2-real.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r2-real.pipe inbox/RESEARCHER.txn >/dev/null
+            {
+                echo 'H|CODER|1|20261203|20000002'
+                echo 'D|COD-OK|XFR|20000002|20000004| |1.00|0|NONE|CODER XFR'
+            } > c2-real.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD c2-real.pipe inbox/CODER.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-verify" --decisions >/dev/null
+        )
+
+        # Negative Control 1: Posting moved to wrong payee (resealed with real inbox.g0002)
+        cp -a negbase neg-payee
+        (
+            cd neg-payee
+            cp -a master/inbox.g0002 real.inbox.g0002
+            # Re-run g0002 from g0001 with forged payee 20000004 instead of 20000002
+            rm -f master/*.g0002
+            cp control.g0001.bak master/control.dat
+            sed 's/XFR-OK|XFR|20000001|20000002/XFR-OK|XFR|20000001|20000004/' r2-real.pipe > r2-forged.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r2-forged.pipe inbox/RESEARCHER.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+            # Swap back the real sealed inbox.g0002 and reseal manifest.g0002
+            mv real.inbox.g0002 master/inbox.g0002
+            reseal_mf_v4 0002
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+            set +e
+            out="$("$ROOT_DIR/bin/ledgerbol-verify" --decisions 2>&1)"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then echo "FAIL: --decisions missed resealed wrong-payee forgery"; exit 1; fi
+        )
+
+        # Negative Control 2: Refusal (E016) turned into a posting (resealed)
+        cp -a negbase neg-nsf
+        (
+            cd neg-nsf
+            cp -a master/inbox.g0002 real.inbox.g0002
+            rm -f master/*.g0002
+            # Build a forged g0002 where XFR-NSF was changed to 10.00 so it posted instead of E016
+            cp control.g0001.bak master/control.dat
+            sed 's/XFR-NSF|XFR|20000001|20000002| |500.00/XFR-NSF|XFR|20000001|20000002| |10.00/' r2-real.pipe > r2-forged.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r2-forged.pipe inbox/RESEARCHER.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+            mv real.inbox.g0002 master/inbox.g0002
+            reseal_mf_v4 0002
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+            set +e
+            "$ROOT_DIR/bin/ledgerbol-verify" --decisions >/dev/null 2>&1
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then echo "FAIL: --decisions missed resealed refusal-to-posting forgery"; exit 1; fi
+        )
+
+        # Negative Control 3: Hold (H001) dropped into direct posting (resealed)
+        cp -a negbase neg-hold
+        (
+            cd neg-hold
+            cp -a master/inbox.g0002 real.inbox.g0002
+            rm -f master/*.g0002
+            cp control.g0001.bak master/control.dat
+            sed 's/XFR-HOLD|XFR|20000001|20000002| |60.00/XFR-HOLD|XFR|20000001|20000002| |40.00/' r2-real.pipe > r2-forged.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD r2-forged.pipe inbox/RESEARCHER.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+            mv real.inbox.g0002 master/inbox.g0002
+            reseal_mf_v4 0002
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+            set +e
+            "$ROOT_DIR/bin/ledgerbol-verify" --decisions >/dev/null 2>&1
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then echo "FAIL: --decisions missed resealed dropped-hold forgery"; exit 1; fi
+        )
+
+        # Negative Control 4: Tampered line inside master/inbox.g0002 (resealed manifest) -> TXN SHA-256 mismatch
+        cp -a negbase neg-inb-tamper
+        (
+            cd neg-inb-tamper
+            sed 's/REAL PAYEE 20000002/FAKE PAYEE 20000002/' master/inbox.g0002 > master/inbox.g0002.new
+            mv master/inbox.g0002.new master/inbox.g0002
+            reseal_mf_v4 0002
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+            set +e
+            out="$("$ROOT_DIR/bin/ledgerbol-verify" --decisions 2>&1)"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then echo "FAIL: --decisions missed tampered inbox.g0002"; exit 1; fi
+            grep -q 'INBOX_TXN_SHA256_MISMATCH' <<< "$out" || { echo "FAIL: expected INBOX_TXN_SHA256_MISMATCH, got: $out"; exit 1; }
+        )
+
+        # Negative Control 5: Reordered agents inside master/inbox.g0002 (resealed manifest)
+        cp -a negbase neg-inb-order
+        (
+            cd neg-inb-order
+            python3 - <<'PY'
+import pathlib
+p = pathlib.Path("master/inbox.g0002")
+lines = p.read_text().splitlines()
+hdr = lines[0]
+end = lines[-1]
+secs = []
+cur = []
+for l in lines[1:-1]:
+    if l.startswith("INBOX-FILE|"):
+        cur = [l]
+    elif l.startswith("INBOX-FILE-END|"):
+        cur.append(l)
+        secs.append(cur)
+        cur = []
+    else:
+        cur.append(l)
+assert len(secs) == 2
+p.write_text("\n".join([hdr] + secs[1] + secs[0] + [end]) + "\n")
+PY
+            reseal_mf_v4 0002
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+            set +e
+            out="$("$ROOT_DIR/bin/ledgerbol-verify" --decisions 2>&1)"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then echo "FAIL: --decisions missed reordered agents in inbox.g0002"; exit 1; fi
+            grep -q 'INBOX_AGENT_ORDER_OR_DUPLICATE' <<< "$out" || { echo "FAIL: expected INBOX_AGENT_ORDER_OR_DUPLICATE, got: $out"; exit 1; }
+        )
+
+        # Negative Control 6: Truncated master/inbox.g0002 (missing INBOX-END, resealed manifest)
+        cp -a negbase neg-inb-trunc
+        (
+            cd neg-inb-trunc
+            head -n -1 master/inbox.g0002 > master/inbox.g0002.new
+            mv master/inbox.g0002.new master/inbox.g0002
+            reseal_mf_v4 0002
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+            set +e
+            out="$("$ROOT_DIR/bin/ledgerbol-verify" --decisions 2>&1)"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then echo "FAIL: --decisions missed truncated inbox.g0002"; exit 1; fi
+            grep -q 'TRUNCATED_INBOX_BUNDLE' <<< "$out" || { echo "FAIL: expected TRUNCATED_INBOX_BUNDLE, got: $out"; exit 1; }
+        )
+
+        # Negative Control 7: Un-resealed 1-byte corruption in master/inbox.g0002 -> plain verify AND inquiry MUST FAIL
+        cp -a negbase neg-raw-corrupt
+        (
+            cd neg-raw-corrupt
+            sed 's/REAL PAYEE/FAKE PAYEE/' master/inbox.g0002 > master/inbox.g0002.new
+            mv master/inbox.g0002.new master/inbox.g0002
+            set +e
+            out="$("$ROOT_DIR/bin/ledgerbol-verify" 2>&1)"
+            rc1=$?
+            st_bad="$("$ROOT_DIR/bin/ledgerbol" status 2>&1)"
+            set -e
+            if [ "$rc1" -eq 0 ]; then echo "FAIL: un-resealed inbox tamper escaped verify"; exit 1; fi
+            grep -q 'Manifest INBOX digest mismatch' <<< "$out" || { echo "FAIL: unexpected error: $out"; exit 1; }
+            grep -q 'DIGEST_MISMATCH_INBOX' <<< "$st_bad" || { echo "FAIL: status did not report DIGEST_MISMATCH_INBOX: $st_bad"; exit 1; }
+        )
+
+        # Negative Control 8: Downgrade from MF-VER|4 (g0001) to MF-VER|3 (g0002) -> MUST FAIL
+        cp -a negbase neg-downgrade
+        (
+            cd neg-downgrade
+            python3 - <<'PY'
+import pathlib, hashlib
+m = pathlib.Path("master")
+lines = (m/"manifest.g0002").read_text().splitlines()
+kept = [l for l in lines if not l.startswith("MF-SHA|INBOX|") and not l.startswith("MF-SEAL|") and not l.startswith("MF-VER|")]
+meta = {l.split("|")[0]: l.split("|")[1] for l in kept if not l.startswith("MF-SHA|")}
+shas = [l.split("|")[2] for l in kept if l.startswith("MF-SHA|")]
+pre = f"MF-V3|LEDGERBOL-SYNTHETIC-V3|{meta['MF-GEN']}|{meta['MF-DATE']}|{meta['MF-PARENT']}|" + "|".join(shas) + f"|{meta['MF-CHAIN']}"
+assert len(pre) == 1147
+seal = hashlib.sha256(pre.encode()).hexdigest()
+(m/"manifest.g0002").write_text("\n".join(["MF-VER|3"] + kept + [f"MF-SEAL|{seal}"]) + "\n")
+PY
+            set +e
+            out="$("$ROOT_DIR/bin/ledgerbol-verify" 2>&1)"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then echo "FAIL: verifier allowed MF-VER|4 -> MF-VER|3 downgrade"; exit 1; fi
+            grep -q 'Manifest version downgrade from 4 to 3' <<< "$out" || { echo "FAIL: unexpected downgrade error: $out"; exit 1; }
+        )
+
+        # Negative Control 9: --decisions on pre-v4 (MF-VER|2) ledger -> MUST FAIL closed
+        mkdir -p neg-v2/inbox neg-v2/master neg-v2/reports/advice neg-v2/schedules
+        (
+            cd neg-v2
+            "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+            grep -q '^MF-VER|2$' master/manifest.g0001 || { echo "FAIL: default batch did not stay MF-VER|2"; exit 1; }
+            set +e
+            out="$("$ROOT_DIR/bin/ledgerbol-verify" --decisions 2>&1)"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then echo "FAIL: --decisions accepted MF-VER|2 ledger"; exit 1; fi
+            grep -q 'requires MF-VER|4' <<< "$out" || { echo "FAIL: unexpected error: $out"; exit 1; }
+        )
+
+        # Negative Control 10: --decisions on MF-VER|4 ledger with PQ keys active -> MUST FAIL closed
+        cp -a negbase neg-pq
+        (
+            cd neg-pq
+            printf 'PQ-KEY|RESEARCHER|04|%s\n' "$(printf '0%.0s' {1..64})" > master/pq-keys.g0002
+            reseal_mf_v4 0002
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+            set +e
+            out="$("$ROOT_DIR/bin/ledgerbol-verify" --decisions 2>&1)"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then echo "FAIL: --decisions did not fail closed on PQ keys"; exit 1; fi
+            grep -q 'PQ_AUTH_UNSUPPORTED' <<< "$out" || { echo "FAIL: expected PQ_AUTH_UNSUPPORTED, got: $out"; exit 1; }
+        )
+
+        echo "PASS: #36 sealed agent inputs (MF-VER|4 lifecycle, 10-night sim-gen, close, 10 negative controls)"
+    )
+    rm -rf "$work"
+}
+
 run_tests() {
     # A quiet grep may close its pipe early and fail a successful writer under pipefail.
     # Use a here-string for captured output, or drain a real pipe with grep to /dev/null.
@@ -4610,7 +5062,7 @@ run_tests() {
     beside "Standard LMS" run_lms_tests run_lms_vectors
     beside "Witnesses and the Night Shift" run_witness_tests run_night_shift
     beside "Ledgers and tools" run_ledger_corpus run_verdict_tests run_sealed_schedule_tests run_forge_sweep_test run_cli_hardening_tests run_evidence_review_tests run_file_block_tests
-    beside "Batch rules" run_reference_tests run_batch_hardening_tests run_approval_tests run_repeat_hold_tests
+    beside "Batch rules" run_reference_tests run_batch_hardening_tests run_approval_tests run_repeat_hold_tests run_sealed_inputs_tests
     for bin_test in bin/test-math bin/test-rounding-drift bin/test-sha256 bin/test-sha512 bin/test-sha3-512 bin/test-negzero bin/test-merkle bin/test-conformance bin/test-pq; do
         if [ -x "$bin_test" ]; then
             echo "=== Running ${bin_test} ==="
@@ -4645,7 +5097,7 @@ run_tests() {
 # A misspelled command must not look like tests that passed
 case "${1:-}" in
     ""|build|test|bench|model|window|faults) ;;
-    test-v3|test-w8|test-w15|test-w16|test-w17|test-w18|test-w1920|test-w21|test-w22|test-w28|test-w29|test-w30) ;;
+    test-v3|test-w8|test-w15|test-w16|test-w17|test-w18|test-w1920|test-w21|test-w22|test-w28|test-w29|test-w30|test-w36) ;;
     *)
         echo "USAGE: ./build.sh [build|test|bench|model|window|faults|test-v3|test-w<number>]" >&2
         echo "Unknown command: $1" >&2
@@ -4717,4 +5169,7 @@ elif [ "${1:-}" = "test-w1920" ]; then
 elif [ "${1:-}" = "test-w8" ]; then
     run_wave8_ux_tests
     echo "=== ISSUE #8 UX CHECKS PASSED ==="
+elif [ "${1:-}" = "test-w36" ]; then
+    run_sealed_inputs_tests
+    echo "=== ISSUE #36 SEALED INPUTS CHECKS PASSED ==="
 fi
