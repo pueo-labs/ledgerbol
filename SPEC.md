@@ -194,7 +194,7 @@ A verifier reads only the files in `master/` and answers `PASS` or `FAIL`. It MU
 | `journal.gNNNN` | 1-4 generation, 5-12 business date, 13-18 entry number, 19-30 reference, 31-33 transaction code, 34-45 agent, 46-53 account, 54-61 counter-account, 62 sign, 63-77 amount in cents, 78-81 source |
 | `holds.gNNNN` | 29-43 amount in cents, 60 status (`O` is open) |
 | `pending.gNNNN` | 72 status (`P` waits for approval) |
-| `htlc.gNNNN` | 1-12 hold ID (followed by `\|` and 64 lowercase hex digits) |
+| `htlc.gNNNN` | 1-12 hold ID (followed by 64 lowercase hex digits in columns 13-76) |
 | `rates.gNNNN` | 1-4 tier (`OPER`, `RSRV`, `SYST`), 5 balance side (`C` or `D`), 6-12 annual rate (7 digits, `r * 10^6`), 13-20 offset account |
 | `fees.gNNNN` | 1-3 transaction code (`XFR` or `HLD`), 4-18 flat fee cents, 19-22 basis points, 23-37 minimum fee cents, 38-52 maximum fee cents, 53 split count (`1`-`3`), 54-89 three pairs of 8-digit split account and 4-digit weight |
 | `standing.gNNNN` | 1-12 standing order ID, 13-20 rule (`DAILY` padded with spaces), 21-28 debit account, 29-36 credit account, 37-51 amount in cents |
@@ -233,9 +233,12 @@ The first nine counts in the summary must be digits (rule 3), but no rule compar
 ### 9.3 What `PASS` does not say
 
 - **Limits, inbox exemptions and pre-v2 schedules.** Per-account caps and inbox fee-exemption flags (`FEE-CODE = NONE`) are not sealed in `master/`. With manifest version 2, a wrong interest amount, wrong posted fee or left-out standing order fails without a checkpoint; in older manifest version 1 ledgers, rates, fees and standing orders were not sealed and a wrong interest amount posted to both sides passes.
+- **Journal metadata on non-scheduled entries.** Under manifest version 2, rule 11 binds reference, transaction code, agent, counter-account, source and fee entry sequence on `STND`, `INTR`, `FEE` and fee-bearing `XFR`/`HLD` debit legs. On all other journal rows (`XFR` without fee, credit legs of `XFR`/`HLD`, `CMP`, `SPL`, `CAP`, `REL`, `OPN`, `CLS`, `REV`, `APR`), on `memo` in every row, and on non-decreasing `entry_seq` gaps in non-fee rows, a writer who seals the ledger again can change who paid whom, under which reference, code, agent, source or memo and still `PASS`. Even a leg-pairing rule would pass if both legs are edited together.
+- **Unchecked metadata and non-binding parameters.** Columns outside section 9.1 (account name, per-account daily/txn/HITL limits, last sequence, last post date, post count, non-first or post-genesis open date, hold IDs/parties/dates/memos and non-open hold amounts or non-open status changes, schedule descriptions/memos and unused fee split slots, and the first nine summary counts while they remain digits, plus `-0` on zero summary amounts) pass when sealed again. So do `master` agent IDs (bound only by the recomputable Merkle root), syntactically valid changes to `master` class/tier/status/credit limit that do not alter rule 11 outcomes, unused schedule rows, and rate, fee or split-weight changes absorbed by integer-cent rounding or non-binding `[min, max]` clamps.
+- **Digest-only sidecars.** `rejects`, `pq-keys`, `replay`, non-tip `pending`, non-status columns of tip `pending`, `htlc` hashlocks, and `htlc` hold IDs that do not collide with a fee-bearing `HLD` are covered by their manifest digest alone, so resealed edits pass without a checkpoint or witness.
 - **Schedule authorization.** A writer who controls every file can change a sealed schedule between nights and seal matching entries. External comparison or a checkpoint/witness shows which schedule was committed.
 - **Evidence may have been removed.** A ledger from before v4.0.0 has no manifests, and one whose manifests and Merkle roots were all deleted looks the same. Approvals, refusals and keys are then not proved.
 - **The ledger may have been longer.** A control file that was set back to an earlier generation passes. Files of a later generation are not judged, because an interrupted close leaves some. The verifier SHOULD name them.
 - **It may be another ledger.** Whoever can write every file can write a whole new one.
 
-Only a checkpoint or a witness from before the change finds these.
+Only a checkpoint or a witness from before the change finds these. The measured field-forgery map from `tools/forge.sh` is published in [vectors/ledgers/README.md](vectors/ledgers/README.md).
