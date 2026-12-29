@@ -63,3 +63,10 @@ checkpoint-of-a-fork        |FAIL|10|Fork/rewrite detected
 checkpoint-rollback         |FAIL|10|Rollback detected
 checkpoint-changed-refusals |FAIL|10|Fork/rewrite detected
 checkpoint-wrong-interest   |FAIL|10|Fork/rewrite detected
+valid-v2-schedule-change    |PASS|- |Manifest v2 with intentional schedule changes between nights and a period close
+schedule-wrong-interest     |FAIL|11|[g0001]: Interest mismatch against sealed rate schedule
+schedule-wrong-fee          |FAIL|11|[g0001]: Fee mismatch against sealed fee schedule
+schedule-wrong-fee-split    |FAIL|11|[g0001]: Fee mismatch against sealed fee schedule
+schedule-omitted-standing   |FAIL|11|[g0001]: Standing order mismatch against sealed standing schedule
+manifest-version-downgrade  |FAIL|8 |[g0002]: Manifest version downgrade from 2 to 1
+schedule-rates-tampered     |FAIL|8 |[g0001]: Manifest RATES digest mismatch

@@ -57,6 +57,8 @@ for N >= 0, and the mirror image for N < 0 (apply the rule to |N| and restore th
 
 **Digit bound [derived].** |B| < 10^15 cents, r_u < 10^7, d <= 999 < 10^3, so |N| < 10^25, inside 31 digits with six digits to spare.
 
+**Posting order and sign.** Accounts are accrued in ascending account number order after inbox postings, standing orders and hold expiries, using the first matching row of `rates.gNNNN` (matching `tier` and side `C` for `B < 0`, `D` for `B > 0`) for accounts with status `A` or `F` and nonzero balance `B`. For deposit interest (`B < 0`, `I < 0`, magnitude `A = -I`), the offset account is debited `+A` and the customer account is credited `-A`. For overdraft interest (`B > 0`, `I > 0`), the customer account is debited `+I` and the offset account is credited `-I`. Each pair updates working balances immediately before the next account is evaluated.
+
 ## 4. Fee calculation and exact splits
 
 ### 4.1 Basis-point fee without double rounding
@@ -69,9 +71,11 @@ A fee schedule may specify a flat fee `F_flat` (integer cents) plus a rate `r_bp
     if 2 rem > D:   F_var = q + 1
     if 2 rem < D:   F_var = q
     if 2 rem = D:   F_var = q if q even else q + 1     (half-even)
-    F = clamp(F_flat + F_var, F_min, F_max)
+    F = F_flat + F_var
+    if F_min > 0 and F < F_min: F = F_min
+    if F_max > 0 and F > F_max: F = F_max
 
-This uses the same single-step integer quotient-and-remainder proof as section 3: no floating or intermediate rounded decimal is ever formed **[derived]**.
+A zero `F_min` or `F_max` disables that bound (no clamping on that side). If `A = 0`, `F = 0`. When multiple rows in `fees.gNNNN` share a transaction code, the first matching row applies. This uses the same single-step integer quotient-and-remainder proof as section 3: no floating or intermediate rounded decimal is ever formed **[derived]**.
 
 ### 4.2 Splitting a fee exactly
 
@@ -82,6 +86,8 @@ A fee of T cents split across k accounts in proportion to weights w_i (integers,
     add 1 cent to the R accounts with the largest f_i, ties broken by ascending account number
 
 Proof that it is exact: sum_i T w_i / W = T, and sum_i a_i = T - sum_i f_i / W, so R = sum_i f_i / W. Each f_i / W is in [0, 1), so 0 <= R < k, and R is an integer because T and sum a_i are. Giving one cent to R distinct accounts makes the total exactly T. Each share differs from its exact proportional value by less than one cent. The tie rule makes the result deterministic and auditable.
+
+When posting a fee split, the payer debit leg carries the full fee `T` with `FEE-SPLIT-ACCT(1)` as its counter-account, and only split slots with a nonzero share (`share_i > 0`) emit credit legs, in schedule slot order.
 
 ## 5. Double entry and the invariants the batch proves
 

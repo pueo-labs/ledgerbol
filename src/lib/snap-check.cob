@@ -8,9 +8,9 @@ PROGRAM-ID. SNAP-CHECK.
 *> LK-STATE is VERIFIED-MANIFEST only when ALL of these hold:
 *>   - control.dat is one well formed, committed record (status OK) and is
 *>     byte for byte the record the caller loaded its own figures from
-*>   - the manifest has exactly its 17 lines, each key once, 64-hex digests
+*>   - the manifest has exactly its 17 (v1) or 20 (v2) lines, each key once, 64-hex digests
 *>   - generation, date, chain and master digest agree with control.dat
-*>   - all 10 bound artifacts exist and re-hash to their manifest digests
+*>   - all 10 (v1) or 13 (v2) bound artifacts exist and re-hash to their manifest digests
 *>   - the chain seal and the manifest self-seal recompute
 *>   - the summary is well formed, committed, and reports all 7 invariants
 *>   - the master has 1 to 256 whole records in ascending order of account, each
@@ -88,7 +88,7 @@ COPY "hold-rec.cpy".
 COPY "pend-rec.cpy".
 01  WS-DATE-X                 PIC X(8) VALUE SPACES.
 
-*> Bound artifacts in canonical manifest and seal order
+*> Bound artifacts in canonical manifest and seal order (10 in v1, 13 in v2)
 01  WS-ART-RAW.
     05 FILLER                 PIC X(18) VALUE "MASTER  master.g  ".
     05 FILLER                 PIC X(18) VALUE "JOURNAL journal.g ".
@@ -100,14 +100,20 @@ COPY "pend-rec.cpy".
     05 FILLER                 PIC X(18) VALUE "PQKEYS  pq-keys.g ".
     05 FILLER                 PIC X(18) VALUE "REPLAY  replay.g  ".
     05 FILLER                 PIC X(18) VALUE "SUMMARY summary.g ".
+    05 FILLER                 PIC X(18) VALUE "RATES   rates.g   ".
+    05 FILLER                 PIC X(18) VALUE "FEES    fees.g    ".
+    05 FILLER                 PIC X(18) VALUE "STANDINGstanding.g".
 01  WS-ART-TBL REDEFINES WS-ART-RAW.
-    05 WS-ART OCCURS 10 TIMES.
+    05 WS-ART OCCURS 13 TIMES.
        10 ART-KEY             PIC X(8).
        10 ART-FILE            PIC X(10).
 
 *> Manifest line prefixes in the exact order the batch writes them
 01  WS-PFX                    PIC X(20) VALUE SPACES.
-01  WS-MF-VAL                 PIC X(64) OCCURS 17 TIMES VALUE SPACES.
+01  WS-MF-VER                 PIC 9 VALUE 0.
+01  WS-MF-EXP-LINES           PIC 9(4) COMP-5 VALUE 17.
+01  WS-ART-CNT                PIC 9(4) COMP-5 VALUE 10.
+01  WS-MF-VAL                 PIC X(64) OCCURS 20 TIMES VALUE SPACES.
 
 01  WS-SHA-MODE               PIC X(1) VALUE "F".
 01  WS-SHA-DATA               PIC X(4096) VALUE SPACES.
@@ -158,9 +164,9 @@ MAIN-PARA.
     IF LK-REASON = SPACES PERFORM CHECK-OPEN-COUNTS END-IF
 
     IF LK-REASON = SPACES
-        MOVE "VERIFIED-MANIFEST" TO LK-STATE
-        MOVE "NONE"              TO LK-REASON
-        MOVE WS-MF-VAL(17)       TO LK-SEAL
+        MOVE "VERIFIED-MANIFEST"      TO LK-STATE
+        MOVE "NONE"                   TO LK-REASON
+        MOVE WS-MF-VAL(WS-MF-EXP-LINES) TO LK-SEAL
     END-IF
     GOBACK.
 
@@ -217,18 +223,21 @@ CHECK-MANIFEST-FORM.
         MOVE "MISSING_MANIFEST"       TO LK-REASON
         EXIT PARAGRAPH
     END-IF
-    MOVE 0 TO WS-EOF WS-LINES
+    MOVE 0 TO WS-EOF WS-LINES WS-MF-VER
+    MOVE 17 TO WS-MF-EXP-LINES
+    MOVE 10 TO WS-ART-CNT
     PERFORM UNTIL WS-EOF = 1
         MOVE SPACES TO FD-MANIF-REC
         READ MANIF-FILE
             AT END MOVE 1 TO WS-EOF
             NOT AT END
                 ADD 1 TO WS-LINES
-                IF WS-FSTAT NOT = "00" OR WS-LINES > 17
+                IF WS-FSTAT NOT = "00" OR (WS-LINES > 1 AND WS-LINES > WS-MF-EXP-LINES)
                     MOVE "MALFORMED_MANIFEST" TO LK-REASON
                     MOVE 1 TO WS-EOF
                 ELSE
                     PERFORM PARSE-MANIFEST-LINE
+                    IF LK-REASON NOT = SPACES MOVE 1 TO WS-EOF END-IF
                 END-IF
         END-READ
         IF WS-FSTAT(1:1) NOT = "0" AND WS-FSTAT(1:1) NOT = "1"
@@ -238,7 +247,7 @@ CHECK-MANIFEST-FORM.
     END-PERFORM
     CLOSE MANIF-FILE
     IF LK-REASON NOT = SPACES EXIT PARAGRAPH END-IF
-    IF WS-LINES NOT = 17
+    IF WS-LINES NOT = WS-MF-EXP-LINES
         MOVE "MALFORMED_MANIFEST" TO LK-REASON
         EXIT PARAGRAPH
     END-IF
@@ -247,7 +256,7 @@ CHECK-MANIFEST-FORM.
         EXIT PARAGRAPH
     END-IF
     IF WS-MF-VAL(4) NOT = WS-DATE-X OR WS-MF-VAL(6) NOT = CTRL-MASTER-HASH
-        OR WS-MF-VAL(16) NOT = CTRL-CHAIN-HASH
+        OR WS-MF-VAL(WS-MF-EXP-LINES - 1) NOT = CTRL-CHAIN-HASH
         MOVE "CONTROL_MISMATCH" TO LK-REASON
     END-IF
     .
@@ -255,14 +264,14 @@ CHECK-MANIFEST-FORM.
 PARSE-MANIFEST-LINE.
     *> Line order is fixed, so position alone rejects duplicate or missing keys.
     MOVE SPACES TO WS-PFX
-    EVALUATE WS-LINES
-        WHEN 1  MOVE "MF-VER|"    TO WS-PFX
-        WHEN 2  MOVE "MF-LEDGER|" TO WS-PFX
-        WHEN 3  MOVE "MF-GEN|"    TO WS-PFX
-        WHEN 4  MOVE "MF-DATE|"   TO WS-PFX
-        WHEN 5  MOVE "MF-PARENT|" TO WS-PFX
-        WHEN 16 MOVE "MF-CHAIN|"  TO WS-PFX
-        WHEN 17 MOVE "MF-SEAL|"   TO WS-PFX
+    EVALUATE TRUE
+        WHEN WS-LINES = 1  MOVE "MF-VER|"    TO WS-PFX
+        WHEN WS-LINES = 2  MOVE "MF-LEDGER|" TO WS-PFX
+        WHEN WS-LINES = 3  MOVE "MF-GEN|"    TO WS-PFX
+        WHEN WS-LINES = 4  MOVE "MF-DATE|"   TO WS-PFX
+        WHEN WS-LINES = 5  MOVE "MF-PARENT|" TO WS-PFX
+        WHEN WS-LINES = WS-MF-EXP-LINES - 1 MOVE "MF-CHAIN|"  TO WS-PFX
+        WHEN WS-LINES = WS-MF-EXP-LINES     MOVE "MF-SEAL|"   TO WS-PFX
         WHEN OTHER
             COMPUTE WS-K = WS-LINES - 5
             STRING "MF-SHA|" FUNCTION TRIM(ART-KEY(WS-K)) "|"
@@ -277,9 +286,18 @@ PARSE-MANIFEST-LINE.
     MOVE FD-MANIF-REC(WS-KLEN + 1:64) TO WS-MF-VAL(WS-LINES)
     EVALUATE WS-LINES
         WHEN 1
-            IF WS-MF-VAL(1) NOT = "1"
-                MOVE "MALFORMED_MANIFEST" TO LK-REASON
-            END-IF
+            EVALUATE WS-MF-VAL(1)
+                WHEN "1"
+                    MOVE 1  TO WS-MF-VER
+                    MOVE 17 TO WS-MF-EXP-LINES
+                    MOVE 10 TO WS-ART-CNT
+                WHEN "2"
+                    MOVE 2  TO WS-MF-VER
+                    MOVE 20 TO WS-MF-EXP-LINES
+                    MOVE 13 TO WS-ART-CNT
+                WHEN OTHER
+                    MOVE "MALFORMED_MANIFEST" TO LK-REASON
+            END-EVALUATE
         WHEN 2
             IF WS-MF-VAL(2) NOT = "LEDGERBOL-SYNTHETIC-V3"
                 MOVE "MALFORMED_MANIFEST" TO LK-REASON
@@ -297,7 +315,7 @@ PARSE-MANIFEST-LINE.
                 END-IF
             END-PERFORM
             IF WS-BAD-HEX > 0
-                IF WS-LINES = 17
+                IF WS-LINES = WS-MF-EXP-LINES
                     MOVE "MALFORMED_SEAL" TO LK-REASON
                 ELSE
                     MOVE "MALFORMED_MANIFEST" TO LK-REASON
@@ -384,7 +402,7 @@ CHECK-MASTER-SIZE.
     .
 
 CHECK-ARTIFACTS.
-    PERFORM VARYING WS-K FROM 1 BY 1 UNTIL WS-K > 10 OR LK-REASON NOT = SPACES
+    PERFORM VARYING WS-K FROM 1 BY 1 UNTIL WS-K > WS-ART-CNT OR LK-REASON NOT = SPACES
         MOVE "F" TO WS-SHA-MODE
         MOVE SPACES TO WS-SHA-DATA
         STRING FUNCTION TRIM(LK-DIR) "/master/" FUNCTION TRIM(ART-FILE(WS-K)) WS-GEN-X
@@ -411,20 +429,30 @@ CHECK-SEALS.
         DELIMITED BY SIZE INTO WS-SHA-DATA
     MOVE 208 TO WS-SHA-LEN
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-SHA-OUT WS-SHA-ERR
-    IF WS-SHA-ERR NOT = 0 OR WS-SHA-OUT NOT = WS-MF-VAL(16)
+    IF WS-SHA-ERR NOT = 0 OR WS-SHA-OUT NOT = WS-MF-VAL(WS-MF-EXP-LINES - 1)
         MOVE "CHAIN_SEAL_MISMATCH" TO LK-REASON
         EXIT PARAGRAPH
     END-IF
 
     MOVE SPACES TO WS-SHA-DATA
-    STRING "MF-V1|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-X "|" WS-DATE-X "|" WS-MF-VAL(5)
-           "|" WS-MF-VAL(6)  "|" WS-MF-VAL(7)  "|" WS-MF-VAL(8)  "|" WS-MF-VAL(9)
-           "|" WS-MF-VAL(10) "|" WS-MF-VAL(11) "|" WS-MF-VAL(12) "|" WS-MF-VAL(13)
-           "|" WS-MF-VAL(14) "|" WS-MF-VAL(15) "|" WS-MF-VAL(16)
-        DELIMITED BY SIZE INTO WS-SHA-DATA
-    MOVE 822 TO WS-SHA-LEN
+    IF WS-MF-VER = 1
+        STRING "MF-V1|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-X "|" WS-DATE-X "|" WS-MF-VAL(5)
+               "|" WS-MF-VAL(6)  "|" WS-MF-VAL(7)  "|" WS-MF-VAL(8)  "|" WS-MF-VAL(9)
+               "|" WS-MF-VAL(10) "|" WS-MF-VAL(11) "|" WS-MF-VAL(12) "|" WS-MF-VAL(13)
+               "|" WS-MF-VAL(14) "|" WS-MF-VAL(15) "|" WS-MF-VAL(16)
+            DELIMITED BY SIZE INTO WS-SHA-DATA
+        MOVE 822 TO WS-SHA-LEN
+    ELSE
+        STRING "MF-V2|LEDGERBOL-SYNTHETIC-V3|" WS-GEN-X "|" WS-DATE-X "|" WS-MF-VAL(5)
+               "|" WS-MF-VAL(6)  "|" WS-MF-VAL(7)  "|" WS-MF-VAL(8)  "|" WS-MF-VAL(9)
+               "|" WS-MF-VAL(10) "|" WS-MF-VAL(11) "|" WS-MF-VAL(12) "|" WS-MF-VAL(13)
+               "|" WS-MF-VAL(14) "|" WS-MF-VAL(15) "|" WS-MF-VAL(16) "|" WS-MF-VAL(17)
+               "|" WS-MF-VAL(18) "|" WS-MF-VAL(19)
+            DELIMITED BY SIZE INTO WS-SHA-DATA
+        MOVE 1017 TO WS-SHA-LEN
+    END-IF
     CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-SHA-OUT WS-SHA-ERR
-    IF WS-SHA-ERR NOT = 0 OR WS-SHA-OUT NOT = WS-MF-VAL(17)
+    IF WS-SHA-ERR NOT = 0 OR WS-SHA-OUT NOT = WS-MF-VAL(WS-MF-EXP-LINES)
         MOVE "MANIFEST_SEAL_MISMATCH" TO LK-REASON
     END-IF
     .
