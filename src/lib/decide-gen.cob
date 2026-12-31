@@ -3,16 +3,18 @@ IDENTIFICATION DIVISION.
 PROGRAM-ID. DECIDE-GEN.
 *> Issue #36: Independent pure-COBOL decision replay subprogram.
 *> Re-decides one MF-VER|4 generation purely from sealed prior state
-*> (master/*.g<g-1>, past journals for E035/same-day velocity), sealed
-*> schedules (master/{rates,fees,standing}.g<g>), and sealed agent inputs
-*> (master/inbox.g<g>), without ever reading live inbox/ or schedules/.
+*> (master/*.g<g-1>, past journals for E035/same-day velocity/repeat counts),
+*> sealed schedules (master/{rates,fees,standing,repeat}.g<g>), and sealed
+*> agent inputs plus optional opening PQ configs (master/inbox.g<g>), without
+*> ever reading live inbox/ or schedules/.
 *> Verifies exact agreement with master/master.g<g>, holds.g<g>, pending.g<g>,
-*> rejects.g<g>, journal.g<g>, and summary.g<g>.
+*> rejects.g<g>, journal.g<g>, groups.g<g>, pq-keys.g<g>, and summary.g<g>.
 
 ENVIRONMENT DIVISION.
 CONFIGURATION SECTION.
 SPECIAL-NAMES.
-    CLASS TEXT-ONLY IS X"20" THRU X"FF".
+    CLASS TEXT-ONLY IS X"20" THRU X"FF"
+    CLASS PLAIN-ASCII IS X"20" THRU X"7E".
 INPUT-OUTPUT SECTION.
 FILE-CONTROL.
     SELECT MASTER-FILE ASSIGN TO WS-PATH
@@ -84,6 +86,7 @@ COPY "summary-rec.cpy".
        10 AC-MNY-TXNCAP       PIC S9(15) COMP-3.
        10 AC-MNY-HITL         PIC S9(15) COMP-3.
        10 AC-SEQ              PIC 9(6).
+       10 AC-OPEN-SEQ         PIC 9(6).
        10 AC-OPEN             PIC 9(8).
        10 AC-LAST             PIC 9(8).
        10 AC-POSTS            PIC 9(9).
@@ -122,6 +125,7 @@ COPY "summary-rec.cpy".
        10 PD-CREATE           PIC 9(8).
        10 PD-EXPIRY           PIC 9(8).
        10 PD-ST               PIC X(1).
+       10 PD-MEMO             PIC X(56).
        10 PD-RAW              PIC X(128).
 
 *> Replay table loaded from master/replay.g<g-1>
@@ -199,12 +203,169 @@ COPY "summary-rec.cpy".
        10 LN-DONE             PIC 9.
        10 LN-BAD-CTL          PIC 9.
        10 LN-LONG             PIC 9.
+       10 LN-CAND             PIC 9.
 01  WS-RAW-LINE               PIC X(256) VALUE SPACES.
 01  WS-RAW-LLEN               PIC 9(4) COMP-5 VALUE 0.
 01  WS-RAW-BAD-CTL            PIC 9 VALUE 0.
 01  WS-RAW-LONG               PIC 9 VALUE 0.
 
-*> Streaming SHA-256 and hex decoding helpers
+*> Buffered signature lines for current agent (.sig from inbox.gNNNN)
+01  SG-N                      PIC 9(5) COMP-5 VALUE 0.
+01  SG-TBL.
+    05 SG-LINE                PIC X(160) OCCURS 10005 TIMES.
+01  WS-SIG-RAW-LINE           PIC X(256) VALUE SPACES.
+01  WS-SIG-RAW-LLEN           PIC 9(4) COMP-5 VALUE 0.
+
+*> Sealed PQ auth config state (PQ-KEYS, QUORUM, PQ-POLICY, REVOKED)
+01  PQ-N                      PIC 9(3) COMP-5 VALUE 0.
+01  PQ-TBL.
+    05 PQ OCCURS 64 TIMES.
+       10 PQ-AGENT            PIC X(12).
+       10 PQ-HEIGHT           PIC 9(2).
+       10 PQ-ROOT             PIC X(64).
+
+01  QM-M                      PIC 9(2) COMP-5 VALUE 0.
+01  QM-N                      PIC 9(2) COMP-5 VALUE 0.
+01  QM-CNT                    PIC 9(2) COMP-5 VALUE 0.
+01  QM-TBL.
+    05 QM OCCURS 16 TIMES.
+       10 QM-SIGNER           PIC X(12).
+       10 QM-HEIGHT           PIC 9(2).
+       10 QM-ROOT             PIC X(64).
+       10 QM-USED             PIC 9.
+
+01  POL-STRICT                PIC 9 VALUE 0.
+01  POL-REQ-V2                PIC 9 VALUE 0.
+01  POL-REQ-DUAL              PIC 9 VALUE 0.
+01  POL-LEDGER-ID             PIC X(24) VALUE "LEDGERBOL-SYNTHETIC-V3".
+
+01  RA-N                      PIC 9(2) COMP-5 VALUE 0.
+01  RA-TBL.
+    05 RA-ID                  PIC X(12) OCCURS 32 TIMES.
+
+01  RR-N                      PIC 9(2) COMP-5 VALUE 0.
+01  RR-TBL.
+    05 RR-ROOT                PIC X(64) OCCURS 32 TIMES.
+
+*> Config bundle framing helpers
+01  WS-CFG-PREV-KIND          PIC 9 VALUE 0.
+01  WS-CFG-CUR-KIND           PIC 9 VALUE 0.
+01  WS-CFG-KIND-STR           PIC X(12) VALUE SPACES.
+01  WS-CFG-HASH               PIC X(64) VALUE SPACES.
+01  WS-CFG-RECS               PIC 9(6) VALUE 0.
+01  WS-CFG-RAW-LINE           PIC X(256) VALUE SPACES.
+01  WS-CFG-RAW-LLEN           PIC 9(4) COMP-5 VALUE 0.
+01  WS-CFG-LINES              PIC 9(5) COMP-5 VALUE 0.
+01  WS-CFG-NAME               PIC X(12) VALUE SPACES.
+01  WS-CFG-KNOWN              PIC 9 VALUE 0.
+
+*> PQ signature verification working fields
+01  WS-PQ-AUTH-OK             PIC 9 VALUE 1.
+01  WS-PQ-REG-IDX             PIC 9(3) COMP-5 VALUE 0.
+01  WS-IS-REVOKED             PIC 9 VALUE 0.
+01  WS-PQ-SCHEME              PIC 9 VALUE 0.
+01  WS-PQ-OP                  PIC X(1) VALUE "V".
+01  WS-PQ-SEED-DUMMY          PIC X(64) VALUE SPACES.
+01  WS-PQ-H                   PIC 9(2) COMP-5 VALUE 0.
+01  WS-PQ-LEAF                PIC 9(4) COMP-5 VALUE 0.
+01  WS-PQ-MSG                 PIC X(64) VALUE SPACES.
+01  WS-PQ-ROOT-CHK            PIC X(64) VALUE SPACES.
+01  WS-PQ-STAT                PIC 9 VALUE 0.
+01  WS-PQ-TEXT                PIC X(379) VALUE SPACES.
+01  WS-PQ-SIG-TBL.
+    05 WS-PQ-SIG-ITEM         PIC X(64) OCCURS 133 TIMES.
+01  WS-PQ-AUTH-TBL.
+    05 WS-PQ-AUTH-ITEM        PIC X(64) OCCURS 10 TIMES.
+01  WS-LMS-MODE               PIC X(1) VALUE "V".
+01  WS-LMS-PUB-HEX            PIC X(112) VALUE SPACES.
+01  WS-LMS-SIG-HEX            PIC X(5120) VALUE SPACES.
+01  WS-LMS-SIG-LEN            PIC 9(4) COMP-5 VALUE 0.
+01  WS-SIG-VER                PIC 9 VALUE 1.
+01  WS-SIG-LEDGER             PIC X(24) VALUE SPACES.
+01  WS-SIG-PURPOSE            PIC X(16) VALUE SPACES.
+01  WS-SIG-ALGO               PIC X(21) VALUE SPACES.
+01  WS-SIG-EXPIRY             PIC X(8) VALUE SPACES.
+01  WS-SIG-EXP-NUM            PIC 9(8) VALUE 0.
+01  WS-SIG-SHA512-FILE        PIC X(128) VALUE SPACES.
+01  WS-SIG-SHA3-FILE          PIC X(128) VALUE SPACES.
+01  WS-SIG-SIGNER             PIC X(12) VALUE SPACES.
+01  WS-SIG-IDX                PIC 9(4) COMP-5 VALUE 0.
+01  WS-SIG-LINES              PIC 9(5) COMP-5 VALUE 0.
+01  WS-SIG-ENDED              PIC 9 VALUE 0.
+01  WS-SIG-IN-BLK             PIC 9 VALUE 0.
+01  WS-QRM-VALID-CNT          PIC 9(2) COMP-5 VALUE 0.
+01  WS-QRM-MATCH              PIC 9(2) COMP-5 VALUE 0.
+01  WS-ROT-H                  PIC 9(8) VALUE 0.
+01  WS-HEX-STR                PIC X(64) VALUE SPACES.
+01  WS-HEX-OK                 PIC 9 VALUE 0.
+01  WS-HEX-POS                PIC 9(3) COMP-5 VALUE 0.
+01  WS-HEX-CH                 PIC X(1) VALUE SPACE.
+
+*> H002 repeating-payment-group hold state
+01  WS-GEN-GRP-SEQ            PIC 9(3) VALUE 0.
+01  DRP-N                     PIC 9(4) COMP-5 VALUE 0.
+01  DRP-TBL.
+    05 DRP OCCURS 512 TIMES.
+       10 DRP-AGENT           PIC X(12).
+       10 DRP-DR              PIC 9(8).
+       10 DRP-CR              PIC 9(8).
+       10 DRP-MNY             PIC S9(15) COMP-3.
+       10 DRP-CNT             PIC 9(4) COMP-5.
+
+01  FG-N                      PIC 9(4) COMP-5 VALUE 0.
+01  FG-TBL.
+    05 FG OCCURS 256 TIMES.
+       10 FG-DR               PIC 9(8).
+       10 FG-CR               PIC 9(8).
+       10 FG-MNY              PIC S9(15) COMP-3.
+       10 FG-CNT              PIC 9(4) COMP-5.
+
+01  GH-N                      PIC 9(3) COMP-5 VALUE 0.
+01  GH-TBL.
+    05 GH OCCURS 64 TIMES.
+       10 GH-ID               PIC X(12).
+       10 GH-AGENT            PIC X(12).
+       10 GH-DR               PIC 9(8).
+       10 GH-CR               PIC 9(8).
+       10 GH-MNY-EA           PIC S9(15) COMP-3.
+       10 GH-CNT              PIC 9(4) COMP-5.
+       10 GH-K                PIC 9(4) COMP-5.
+       10 GH-DIGEST           PIC X(64).
+
+01  GM-N                      PIC 9(4) COMP-5 VALUE 0.
+01  GM-TBL.
+    05 GM OCCURS 2048 TIMES.
+       10 GM-GRP-ID           PIC X(12).
+       10 GM-SEQ              PIC 9(4) COMP-5.
+       10 GM-REC-NO           PIC 9(6).
+       10 GM-TXN-REF          PIC X(12).
+       10 GM-MNY              PIC S9(15) COMP-3.
+       10 GM-FEE-CODE         PIC X(4).
+       10 GM-MEMO             PIC X(68).
+
+01  WS-GRP-CAND-OK            PIC 9 VALUE 0.
+01  WS-GRP-DUP-REF            PIC 9 VALUE 0.
+01  WS-GRP-FOUND              PIC 9 VALUE 0.
+01  WS-GRP-PRIOR              PIC 9(4) COMP-5 VALUE 0.
+01  WS-GRP-TOTAL-CNT          PIC 9(4) COMP-5 VALUE 0.
+01  WS-GRP-MNY-TOT            PIC S9(15) COMP-3 VALUE 0.
+01  WS-GRP-OVER               PIC 9 VALUE 0.
+01  WS-GRP-ID-W               PIC X(12) VALUE SPACES.
+01  WS-GRP-CENTS-15           PIC 9(15) VALUE 0.
+01  WS-RPT-CNT-4              PIC 9(4) VALUE 0.
+01  WS-RPT-K-DISP             PIC 9(4) VALUE 0.
+01  WS-RPT-K-3                PIC 9(3) VALUE 0.
+01  WS-RPT-SEQ-4              PIC 9(4) VALUE 0.
+01  WS-GRP-HASH               PIC X(64) VALUE SPACES.
+01  WS-GRP-MEM-CNT            PIC 9(4) COMP-5 VALUE 0.
+01  WS-GRP-IDX                PIC 9(4) COMP-5 VALUE 0.
+01  WS-GRP-G                  PIC 9(4) COMP-5 VALUE 0.
+01  WS-GRP-M                  PIC 9(5) COMP-5 VALUE 0.
+01  WS-GRP-KEEP               PIC 9 VALUE 0.
+01  WS-GRP-EXP-LINE           PIC X(256) VALUE SPACES.
+01  WS-GRP-SAVED-REC          PIC X(128) VALUE SPACES.
+
+*> Streaming SHA-256, SHA-512, SHA3-512 and hex decoding helpers
 01  WS-SHA-MODE               PIC X(1) VALUE "M".
 01  WS-SHA-DATA               PIC X(4096) VALUE SPACES.
 01  WS-SHA-LEN                PIC 9(6) COMP-5 VALUE 0.
@@ -214,6 +375,13 @@ COPY "summary-rec.cpy".
 01  WS-ST-LEN                 PIC 9(5) COMP-5 VALUE 0.
 01  WS-ST-STARTED             PIC 9 VALUE 0.
 01  WS-ST-HASH                PIC X(64) VALUE SPACES.
+01  WS-DUAL-STREAM            PIC 9 VALUE 0.
+01  WS-ACT-SHA512             PIC X(128) VALUE SPACES.
+01  WS-ACT-SHA3               PIC X(128) VALUE SPACES.
+01  WS-SHA512-OUT             PIC X(128) VALUE SPACES.
+01  WS-SHA3-OUT               PIC X(128) VALUE SPACES.
+01  WS-SHA512-ERR             PIC 9 VALUE 0.
+01  WS-SHA3-ERR               PIC 9 VALUE 0.
 01  WS-HEX-MODE               PIC X(1) VALUE "E".
 01  WS-HEX-BYTES              PIC X(4096) VALUE SPACES.
 01  WS-HEX-LEN                PIC 9(4) COMP-5 VALUE 0.
@@ -376,7 +544,11 @@ MAIN-PARA.
     MOVE SPACES TO LK-REASON
     MOVE 0 TO WS-FAIL WS-SIZE-ERR WS-IS-CLOSE
     MOVE 0 TO AC-N AG-N HL-N PD-N RP-N UR-N JP-N RV-N
-    MOVE 0 TO RT-N FT-N SD-N JN-N RN-N LN-N
+    MOVE 0 TO RT-N FT-N SD-N JN-N RN-N LN-N SG-N
+    MOVE 0 TO PQ-N QM-M QM-N QM-CNT POL-STRICT POL-REQ-V2 POL-REQ-DUAL
+    MOVE "LEDGERBOL-SYNTHETIC-V3" TO POL-LEDGER-ID
+    MOVE 0 TO RA-N RR-N WS-CFG-PREV-KIND WS-RPT-K
+    MOVE 0 TO WS-GEN-GRP-SEQ DRP-N FG-N GH-N GM-N
     MOVE 0 TO TY-FOUND TY-MISS TY-SKIP TY-FREJ TY-READ
               TY-POST TY-HELD TY-REJ TY-RSKIP
 
@@ -390,7 +562,7 @@ MAIN-PARA.
 
     PERFORM LOAD-PRIOR-STATE
     IF WS-FAIL = 1 PERFORM FINISH-FAIL GOBACK END-IF
-    PERFORM CHECK-UNSUPPORTED-FEATURES
+    PERFORM LOAD-SEALED-REPEAT-CFG
     IF WS-FAIL = 1 PERFORM FINISH-FAIL GOBACK END-IF
     PERFORM LOAD-SEALED-SCHEDULES
     IF WS-FAIL = 1 PERFORM FINISH-FAIL GOBACK END-IF
@@ -398,6 +570,8 @@ MAIN-PARA.
     IF WS-FAIL = 1 PERFORM FINISH-FAIL GOBACK END-IF
 
     IF WS-IS-CLOSE = 1
+        PERFORM LOAD-PRIOR-PQ-KEYS
+        IF WS-FAIL = 1 PERFORM FINISH-FAIL GOBACK END-IF
         PERFORM RUN-PERIOD-CLOSE
     ELSE
         PERFORM RUN-STANDING
@@ -416,6 +590,10 @@ MAIN-PARA.
     PERFORM COMPARE-HOLDS
     IF WS-FAIL = 1 PERFORM FINISH-FAIL GOBACK END-IF
     PERFORM COMPARE-PENDING
+    IF WS-FAIL = 1 PERFORM FINISH-FAIL GOBACK END-IF
+    PERFORM COMPARE-GROUPS
+    IF WS-FAIL = 1 PERFORM FINISH-FAIL GOBACK END-IF
+    PERFORM COMPARE-PQ-KEYS
     IF WS-FAIL = 1 PERFORM FINISH-FAIL GOBACK END-IF
     PERFORM COMPARE-REJECTS
     IF WS-FAIL = 1 PERFORM FINISH-FAIL GOBACK END-IF
@@ -476,7 +654,7 @@ LOAD-PRIOR-STATE.
                 MOVE BX-MNY              TO AC-MNY-TXNCAP(AC-N)
                 MOVE MAST-HITL-LIMIT     TO BX-MNY-V99
                 MOVE BX-MNY              TO AC-MNY-HITL(AC-N)
-                MOVE MAST-LAST-SEQ       TO AC-SEQ(AC-N)
+                MOVE MAST-LAST-SEQ       TO AC-SEQ(AC-N) AC-OPEN-SEQ(AC-N)
                 MOVE MAST-OPEN-DATE      TO AC-OPEN(AC-N)
                 MOVE MAST-LAST-POST-DATE TO AC-LAST(AC-N)
                 MOVE MAST-POST-COUNT     TO AC-POSTS(AC-N)
@@ -565,7 +743,45 @@ LOAD-PRIOR-STATE.
                         MOVE PEND-CREATE-DATE TO PD-CREATE(PD-N)
                         MOVE PEND-EXPIRY-DATE TO PD-EXPIRY(PD-N)
                         MOVE PEND-STATUS      TO PD-ST(PD-N)
+                        MOVE PEND-MEMO        TO PD-MEMO(PD-N)
                         MOVE PEND-REC         TO PD-RAW(PD-N)
+                    END-IF
+            END-READ
+        END-PERFORM
+        CLOSE TEXT-FILE
+    END-IF
+
+    *> 4b. Prior sealed repeating-group headers and members (master/groups.g<g-1>)
+    MOVE SPACES TO WS-PATH
+    STRING "master/groups.g" WS-PREV-STR DELIMITED BY SIZE INTO WS-PATH
+    OPEN INPUT TEXT-FILE
+    IF WS-FSTAT = "00"
+        MOVE 0 TO WS-EOF
+        PERFORM UNTIL WS-EOF = 1
+            MOVE SPACES TO FD-TEXT-REC
+            READ TEXT-FILE
+                AT END MOVE 1 TO WS-EOF
+                NOT AT END
+                    IF FD-TEXT-REC(1:8) = "GRP-HDR|" AND GH-N < 64
+                        ADD 1 TO GH-N
+                        MOVE FD-TEXT-REC(9:12)  TO GH-ID(GH-N)
+                        MOVE FD-TEXT-REC(22:12) TO GH-AGENT(GH-N)
+                        MOVE FD-TEXT-REC(35:8)  TO GH-DR(GH-N)
+                        MOVE FD-TEXT-REC(44:8)  TO GH-CR(GH-N)
+                        MOVE FUNCTION NUMVAL(FD-TEXT-REC(53:15)) TO GH-MNY-EA(GH-N)
+                        MOVE FUNCTION NUMVAL(FD-TEXT-REC(69:4))  TO GH-CNT(GH-N)
+                        MOVE FUNCTION NUMVAL(FD-TEXT-REC(74:4))  TO GH-K(GH-N)
+                        MOVE FD-TEXT-REC(79:64) TO GH-DIGEST(GH-N)
+                    END-IF
+                    IF FD-TEXT-REC(1:8) = "GRP-MEM|" AND GM-N < 2048
+                        ADD 1 TO GM-N
+                        MOVE FD-TEXT-REC(9:12)  TO GM-GRP-ID(GM-N)
+                        MOVE FUNCTION NUMVAL(FD-TEXT-REC(22:4)) TO GM-SEQ(GM-N)
+                        MOVE FD-TEXT-REC(27:6)  TO GM-REC-NO(GM-N)
+                        MOVE FD-TEXT-REC(34:12) TO GM-TXN-REF(GM-N)
+                        MOVE FUNCTION NUMVAL(FD-TEXT-REC(47:15)) TO GM-MNY(GM-N)
+                        MOVE FD-TEXT-REC(63:4)  TO GM-FEE-CODE(GM-N)
+                        MOVE FD-TEXT-REC(68:68) TO GM-MEMO(GM-N)
                     END-IF
             END-READ
         END-PERFORM
@@ -595,7 +811,7 @@ LOAD-PRIOR-STATE.
         CLOSE TEXT-FILE
     END-IF
 
-    *> 6. Past journals (last 30 gens for E035, g-1 for REV, same-day for daily cap)
+    *> 6. Past journals (last 30 gens for E035, g-1 for REV, same-day for daily cap & H002)
     MOVE WS-PREV-GEN TO WS-PAST-GEN
     MOVE 1 TO WS-PAST-SAME-DAY
     PERFORM VARYING WS-PAST-BACK FROM 1 BY 1
@@ -629,6 +845,7 @@ BUILD-AGENT-LIST.
             IF WS-K > 0
                 IF AC-SEQ(WS-I) > AC-SEQ(AG-PRIM-IX(WS-K))
                     MOVE AC-SEQ(WS-I) TO AC-SEQ(AG-PRIM-IX(WS-K))
+                    MOVE AC-SEQ(WS-I) TO AC-OPEN-SEQ(AG-PRIM-IX(WS-K))
                 END-IF
             END-IF
         END-IF
@@ -685,6 +902,9 @@ LOAD-ONE-PAST-JOURNAL.
                                 ON SIZE ERROR MOVE WS-MNY-TOP TO AC-MNY-USED(WS-FA-IX)
                             END-ADD
                         END-IF
+                        IF JRN-TXN-CODE = "XFR" AND JRN-AGENT-ID NOT = "OPERATOR"
+                            PERFORM NOTE-DAY-REPEAT-COUNT
+                        END-IF
                     END-IF
                 END-IF
         END-READ
@@ -692,31 +912,72 @@ LOAD-ONE-PAST-JOURNAL.
     CLOSE TEXT-FILE
     .
 
-CHECK-UNSUPPORTED-FEATURES.
-    *> Fail closed if PQ key/policy enforcement or H002 repeat-hold was active
+NOTE-DAY-REPEAT-COUNT.
+    MOVE JRN-AMOUNT TO BX-MNY-V99
+    MOVE 0 TO WS-GRP-FOUND
+    PERFORM VARYING WS-GRP-G FROM 1 BY 1 UNTIL WS-GRP-G > DRP-N
+        IF DRP-AGENT(WS-GRP-G) = JRN-AGENT-ID
+            AND DRP-DR(WS-GRP-G) = JRN-ACCT-ID
+            AND DRP-CR(WS-GRP-G) = JRN-COUNTER-ACCT
+            AND DRP-MNY(WS-GRP-G) = BX-MNY
+            ADD 1 TO DRP-CNT(WS-GRP-G)
+            MOVE 1 TO WS-GRP-FOUND
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-GRP-FOUND = 0 AND DRP-N < 512
+        ADD 1 TO DRP-N
+        MOVE JRN-AGENT-ID     TO DRP-AGENT(DRP-N)
+        MOVE JRN-ACCT-ID      TO DRP-DR(DRP-N)
+        MOVE JRN-COUNTER-ACCT TO DRP-CR(DRP-N)
+        MOVE BX-MNY           TO DRP-MNY(DRP-N)
+        MOVE 1                TO DRP-CNT(DRP-N)
+    END-IF
+    .
+
+LOAD-SEALED-REPEAT-CFG.
+    MOVE 0 TO WS-RPT-K
     MOVE SPACES TO WS-PATH
-    STRING "master/pq-keys.g" WS-CUR-STR DELIMITED BY SIZE INTO WS-PATH
+    STRING "master/repeat.g" WS-CUR-STR DELIMITED BY SIZE INTO WS-PATH
     OPEN INPUT TEXT-FILE
     IF WS-FSTAT = "00"
-        MOVE 0 TO WS-EOF
-        PERFORM UNTIL WS-EOF = 1
+        MOVE 0 TO WS-EOF WS-CFG-LINES
+        PERFORM UNTIL WS-EOF = 1 OR WS-FAIL = 1
             MOVE SPACES TO FD-TEXT-REC
             READ TEXT-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF FD-TEXT-REC NOT = SPACES
-                        MOVE "PQ_AUTH_UNSUPPORTED" TO LK-REASON
+                    IF FD-TEXT-REC = SPACES EXIT PERFORM CYCLE END-IF
+                    ADD 1 TO WS-CFG-LINES
+                    IF WS-CFG-LINES > 1 OR FD-TEXT-REC(1:12) NOT = "REPEAT-HOLD|"
+                        MOVE "MALFORMED_REPEAT_SCHEDULE" TO LK-REASON
                         PERFORM FAIL-WITH
-                        MOVE 1 TO WS-EOF
+                        EXIT PERFORM
+                    END-IF
+                    MOVE FUNCTION TRIM(FD-TEXT-REC(13:)) TO WS-RPT-K-STR
+                    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-RPT-K-STR)) TO WS-RPT-K-LEN
+                    IF WS-RPT-K-LEN < 1 OR WS-RPT-K-LEN > 4
+                        OR WS-RPT-K-STR(1:WS-RPT-K-LEN) IS NOT NUMERIC
+                        MOVE "MALFORMED_REPEAT_SCHEDULE" TO LK-REASON
+                        PERFORM FAIL-WITH
+                        EXIT PERFORM
+                    END-IF
+                    MOVE FUNCTION NUMVAL(WS-RPT-K-STR(1:WS-RPT-K-LEN)) TO WS-RPT-K
+                    IF WS-RPT-K > 255
+                        MOVE "MALFORMED_REPEAT_SCHEDULE" TO LK-REASON
+                        PERFORM FAIL-WITH
+                        EXIT PERFORM
                     END-IF
             END-READ
         END-PERFORM
         CLOSE TEXT-FILE
     END-IF
-    IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
+    .
 
+LOAD-PRIOR-PQ-KEYS.
+    MOVE 0 TO PQ-N
     MOVE SPACES TO WS-PATH
-    STRING "master/repeat.g" WS-CUR-STR DELIMITED BY SIZE INTO WS-PATH
+    STRING "master/pq-keys.g" WS-PREV-STR DELIMITED BY SIZE INTO WS-PATH
     OPEN INPUT TEXT-FILE
     IF WS-FSTAT = "00"
         MOVE 0 TO WS-EOF
@@ -725,18 +986,11 @@ CHECK-UNSUPPORTED-FEATURES.
             READ TEXT-FILE
                 AT END MOVE 1 TO WS-EOF
                 NOT AT END
-                    IF FD-TEXT-REC(1:12) = "REPEAT-HOLD|"
-                        MOVE FUNCTION TRIM(FD-TEXT-REC(13:)) TO WS-RPT-K-STR
-                        MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-RPT-K-STR)) TO WS-RPT-K-LEN
-                        IF WS-RPT-K-LEN >= 1 AND WS-RPT-K-LEN <= 4
-                            AND WS-RPT-K-STR(1:WS-RPT-K-LEN) IS NUMERIC
-                            MOVE FUNCTION NUMVAL(WS-RPT-K-STR(1:WS-RPT-K-LEN)) TO WS-RPT-K
-                            IF WS-RPT-K > 0
-                                MOVE "REPEAT_HOLD_UNSUPPORTED" TO LK-REASON
-                                PERFORM FAIL-WITH
-                                MOVE 1 TO WS-EOF
-                            END-IF
-                        END-IF
+                    IF FD-TEXT-REC NOT = SPACES AND PQ-N < 64
+                        ADD 1 TO PQ-N
+                        MOVE FD-TEXT-REC(1:12)  TO PQ-AGENT(PQ-N)
+                        MOVE FD-TEXT-REC(14:2)  TO PQ-HEIGHT(PQ-N)
+                        MOVE FD-TEXT-REC(17:64) TO PQ-ROOT(PQ-N)
                     END-IF
             END-READ
         END-PERFORM
@@ -886,12 +1140,21 @@ REPLAY-SEALED-INBOX.
                         PERFORM FAIL-WITH
                         EXIT PERFORM
                     END-IF
-                    IF FD-BUNDLE-REC(1:11) = "INBOX-FILE|"
-                        PERFORM READ-ONE-BUNDLED-AGENT
+                    IF FD-BUNDLE-REC(1:10) = "INBOX-CFG|"
+                        IF WS-SEEN-FILES > 0
+                            MOVE "INBOX_CFG_AFTER_FILE" TO LK-REASON
+                            PERFORM FAIL-WITH
+                            EXIT PERFORM
+                        END-IF
+                        PERFORM READ-ONE-BUNDLED-CFG
                     ELSE
-                        MOVE "MALFORMED_INBOX_RECORD" TO LK-REASON
-                        PERFORM FAIL-WITH
-                        EXIT PERFORM
+                        IF FD-BUNDLE-REC(1:11) = "INBOX-FILE|"
+                            PERFORM READ-ONE-BUNDLED-AGENT
+                        ELSE
+                            MOVE "MALFORMED_INBOX_RECORD" TO LK-REASON
+                            PERFORM FAIL-WITH
+                            EXIT PERFORM
+                        END-IF
                     END-IF
                 END-IF
         END-READ
@@ -905,6 +1168,359 @@ REPLAY-SEALED-INBOX.
     IF WS-FAIL = 0 AND WS-IS-CLOSE = 0
         COMPUTE TY-MISS = AG-N - TY-FOUND
     END-IF
+    .
+
+READ-ONE-BUNDLED-CFG.
+    *> Format: INBOX-CFG|<KIND-12>|<SHA256-64> (87 chars)
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-BUNDLE-REC TRAILING)) TO WS-B-TRIM-LEN
+    IF WS-B-TRIM-LEN NOT = 87 OR FD-BUNDLE-REC(23:1) NOT = "|"
+        MOVE "MALFORMED_INBOX_CFG_HEADER" TO LK-REASON
+        PERFORM FAIL-WITH
+        EXIT PARAGRAPH
+    END-IF
+    MOVE FD-BUNDLE-REC(11:12) TO WS-CFG-KIND-STR
+    MOVE FD-BUNDLE-REC(24:64) TO WS-CFG-HASH
+    MOVE 0 TO WS-CFG-CUR-KIND
+    EVALUATE FUNCTION TRIM(WS-CFG-KIND-STR)
+        WHEN "PQ-KEYS"   MOVE 1 TO WS-CFG-CUR-KIND
+        WHEN "QUORUM"    MOVE 2 TO WS-CFG-CUR-KIND
+        WHEN "PQ-POLICY" MOVE 3 TO WS-CFG-CUR-KIND
+        WHEN "REVOKED"   MOVE 4 TO WS-CFG-CUR-KIND
+        WHEN OTHER
+            MOVE "INBOX_CFG_UNKNOWN_KIND" TO LK-REASON
+            PERFORM FAIL-WITH
+            EXIT PARAGRAPH
+    END-EVALUATE
+    IF WS-CFG-CUR-KIND <= WS-CFG-PREV-KIND
+        MOVE "INBOX_CFG_ORDER_OR_DUPLICATE" TO LK-REASON
+        PERFORM FAIL-WITH
+        EXIT PARAGRAPH
+    END-IF
+    MOVE WS-CFG-CUR-KIND TO WS-CFG-PREV-KIND
+
+    MOVE 0 TO WS-CFG-RECS WS-CFG-RAW-LLEN WS-CFG-LINES WS-DUAL-STREAM
+    MOVE SPACES TO WS-CFG-RAW-LINE
+    PERFORM STREAM-SHA-INIT
+
+    PERFORM UNTIL WS-BEOF = 1 OR WS-FAIL = 1
+        MOVE SPACES TO FD-BUNDLE-REC
+        READ BUNDLE-FILE
+            AT END
+                MOVE "TRUNCATED_INBOX_CFG_SECTION" TO LK-REASON
+                PERFORM FAIL-WITH
+                MOVE 1 TO WS-BEOF
+            NOT AT END
+                IF FD-BUNDLE-REC(1:14) = "INBOX-CFG-END|"
+                    PERFORM FINISH-BUNDLED-CFG
+                    EXIT PERFORM
+                END-IF
+                EVALUATE FD-BUNDLE-REC(1:2)
+                    WHEN "C|"
+                        PERFORM HANDLE-TEXT-LINE-CFG
+                    WHEN "Z|"
+                        PERFORM HANDLE-HEX-LINE-CFG
+                    WHEN OTHER
+                        MOVE "MALFORMED_INBOX_CFG_TAG" TO LK-REASON
+                        PERFORM FAIL-WITH
+                        EXIT PERFORM
+                END-EVALUATE
+        END-READ
+    END-PERFORM
+    .
+
+HANDLE-TEXT-LINE-CFG.
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-BUNDLE-REC TRAILING)) TO WS-B-TRIM-LEN
+    IF WS-B-TRIM-LEN < 3 OR FD-BUNDLE-REC(WS-B-TRIM-LEN:1) NOT = "|"
+        MOVE "MALFORMED_INBOX_C_LINE" TO LK-REASON
+        PERFORM FAIL-WITH
+        EXIT PARAGRAPH
+    END-IF
+    COMPUTE WS-B-PAY-LEN = WS-B-TRIM-LEN - 3
+    IF WS-B-PAY-LEN > 0
+        MOVE FD-BUNDLE-REC(3:WS-B-PAY-LEN) TO WS-SBUF-STR(1:WS-B-PAY-LEN)
+        MOVE X"0A" TO WS-SBUF-STR(WS-B-PAY-LEN + 1:1)
+        COMPUTE WS-SBUF-LEN = WS-B-PAY-LEN + 1
+    ELSE
+        MOVE X"0A" TO WS-SBUF-STR(1:1)
+        MOVE 1 TO WS-SBUF-LEN
+    END-IF
+    PERFORM STREAM-SHA-FEED
+    IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
+    ADD 1 TO WS-CFG-RECS
+
+    IF WS-CFG-RAW-LLEN = 0
+        MOVE SPACES TO WS-CFG-RAW-LINE
+        IF WS-B-PAY-LEN > 0
+            MOVE FD-BUNDLE-REC(3:WS-B-PAY-LEN) TO WS-CFG-RAW-LINE(1:WS-B-PAY-LEN)
+        END-IF
+        PERFORM PARSE-ONE-CFG-LINE
+        MOVE SPACES TO WS-CFG-RAW-LINE
+    ELSE
+        PERFORM PUSH-CFG-FEED-TO-LINES
+    END-IF
+    .
+
+HANDLE-HEX-LINE-CFG.
+    PERFORM DECODE-HEX-BUNDLE-LINE
+    IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
+    MOVE WS-HEX-BYTES(1:WS-B-X-LEN) TO WS-SBUF-STR(1:WS-B-X-LEN)
+    MOVE WS-B-X-LEN TO WS-SBUF-LEN
+    PERFORM STREAM-SHA-FEED
+    IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
+    ADD 1 TO WS-CFG-RECS
+    PERFORM PUSH-CFG-FEED-TO-LINES
+    .
+
+PUSH-CFG-FEED-TO-LINES.
+    PERFORM VARYING WS-B-I FROM 1 BY 1 UNTIL WS-B-I > WS-SBUF-LEN OR WS-FAIL = 1
+        MOVE WS-SBUF-STR(WS-B-I:1) TO WS-B-CH
+        IF WS-B-CH = X"0A"
+            IF WS-CFG-RAW-LLEN > 0 AND WS-CFG-RAW-LINE(WS-CFG-RAW-LLEN:1) = X"0D"
+                MOVE SPACE TO WS-CFG-RAW-LINE(WS-CFG-RAW-LLEN:1)
+                SUBTRACT 1 FROM WS-CFG-RAW-LLEN
+            END-IF
+            PERFORM PARSE-ONE-CFG-LINE
+            MOVE 0 TO WS-CFG-RAW-LLEN
+            MOVE SPACES TO WS-CFG-RAW-LINE
+        ELSE
+            IF WS-CFG-RAW-LLEN < 256
+                ADD 1 TO WS-CFG-RAW-LLEN
+                MOVE WS-B-CH TO WS-CFG-RAW-LINE(WS-CFG-RAW-LLEN:1)
+            END-IF
+        END-IF
+    END-PERFORM
+    .
+
+FINISH-BUNDLED-CFG.
+    *> Format: INBOX-CFG-END|<KIND-12>|<RECS-6> (33 chars)
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-BUNDLE-REC TRAILING)) TO WS-B-TRIM-LEN
+    IF WS-B-TRIM-LEN NOT = 33
+        OR FD-BUNDLE-REC(15:12) NOT = WS-CFG-KIND-STR
+        OR FD-BUNDLE-REC(27:1) NOT = "|"
+        OR FD-BUNDLE-REC(28:6) IS NOT NUMERIC
+        MOVE "MALFORMED_INBOX_CFG_END" TO LK-REASON
+        PERFORM FAIL-WITH
+        EXIT PARAGRAPH
+    END-IF
+    IF FUNCTION NUMVAL(FD-BUNDLE-REC(28:6)) NOT = WS-CFG-RECS
+        MOVE "INBOX_CFG_END_COUNT_MISMATCH" TO LK-REASON
+        PERFORM FAIL-WITH
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-CFG-RAW-LLEN > 0
+        PERFORM PARSE-ONE-CFG-LINE
+        IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
+        MOVE 0 TO WS-CFG-RAW-LLEN
+        MOVE SPACES TO WS-CFG-RAW-LINE
+    END-IF
+    PERFORM STREAM-SHA-FINAL
+    IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
+    IF WS-ST-HASH NOT = WS-CFG-HASH
+        MOVE "INBOX_CFG_SHA256_MISMATCH" TO LK-REASON
+        PERFORM FAIL-WITH
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-CFG-CUR-KIND = 2 AND (QM-M = 0 OR QM-CNT NOT = QM-N)
+        MOVE "MALFORMED_QUORUM_CFG" TO LK-REASON
+        PERFORM FAIL-WITH
+    END-IF
+    .
+
+PARSE-ONE-CFG-LINE.
+    ADD 1 TO WS-CFG-LINES
+    IF WS-CFG-LINES > 5000
+        MOVE "INBOX_CFG_TOO_LONG" TO LK-REASON
+        PERFORM FAIL-WITH
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-CFG-RAW-LINE = SPACES OR WS-CFG-RAW-LINE(1:1) = "#"
+        EXIT PARAGRAPH
+    END-IF
+    EVALUATE WS-CFG-CUR-KIND
+        WHEN 1
+            *> PQ-KEYS: AGENT(12)|HH(2)|ROOT(64)
+            IF PQ-N >= 64
+                MOVE "PQ_KEYS_CFG_CAP" TO LK-REASON
+                PERFORM FAIL-WITH
+                EXIT PARAGRAPH
+            END-IF
+            MOVE WS-CFG-RAW-LINE(17:64) TO WS-HEX-STR
+            PERFORM CHECK-HEX-64
+            IF WS-HEX-OK = 0 OR WS-CFG-RAW-LINE(1:12) = SPACES
+                OR WS-CFG-RAW-LINE(81:) NOT = SPACES
+                OR WS-CFG-RAW-LINE(13:1) NOT = "|"
+                OR WS-CFG-RAW-LINE(16:1) NOT = "|"
+                OR WS-CFG-RAW-LINE(14:2) IS NOT NUMERIC
+                OR WS-CFG-RAW-LINE(14:2) < "01" OR WS-CFG-RAW-LINE(14:2) > "10"
+                MOVE "MALFORMED_PQ_KEYS_CFG" TO LK-REASON
+                PERFORM FAIL-WITH
+                EXIT PARAGRAPH
+            END-IF
+            MOVE WS-CFG-RAW-LINE(1:12) TO WS-CFG-NAME
+            PERFORM CHECK-CFG-AGENT-KNOWN
+            IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
+            PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > PQ-N
+                IF FUNCTION TRIM(PQ-AGENT(WS-J)) = FUNCTION TRIM(WS-CFG-NAME)
+                    MOVE "DUPLICATE_PQ_KEY_CFG" TO LK-REASON
+                    PERFORM FAIL-WITH
+                    EXIT PARAGRAPH
+                END-IF
+            END-PERFORM
+            ADD 1 TO PQ-N
+            MOVE WS-CFG-RAW-LINE(1:12)  TO PQ-AGENT(PQ-N)
+            MOVE WS-CFG-RAW-LINE(14:2)  TO PQ-HEIGHT(PQ-N)
+            MOVE WS-CFG-RAW-LINE(17:64) TO PQ-ROOT(PQ-N)
+        WHEN 2
+            *> QUORUM: Q-HDR|MM|NN and Q-KEY|SIGNER(12)|HH(2)|ROOT(64)
+            EVALUATE WS-CFG-RAW-LINE(1:6)
+                WHEN "Q-HDR|"
+                    IF WS-CFG-RAW-LINE(7:2) IS NOT NUMERIC
+                        OR WS-CFG-RAW-LINE(9:1) NOT = "|"
+                        OR WS-CFG-RAW-LINE(10:2) IS NOT NUMERIC
+                        OR WS-CFG-RAW-LINE(12:) NOT = SPACES
+                        OR WS-CFG-RAW-LINE(7:2) = "00"
+                        OR WS-CFG-RAW-LINE(7:2) > WS-CFG-RAW-LINE(10:2)
+                        OR QM-M > 0
+                        MOVE "MALFORMED_QUORUM_HDR" TO LK-REASON
+                        PERFORM FAIL-WITH
+                        EXIT PARAGRAPH
+                    END-IF
+                    MOVE FUNCTION NUMVAL(WS-CFG-RAW-LINE(7:2))  TO QM-M
+                    MOVE FUNCTION NUMVAL(WS-CFG-RAW-LINE(10:2)) TO QM-N
+                WHEN "Q-KEY|"
+                    IF QM-CNT >= 16
+                        MOVE "QUORUM_CFG_CAP" TO LK-REASON
+                        PERFORM FAIL-WITH
+                        EXIT PARAGRAPH
+                    END-IF
+                    MOVE WS-CFG-RAW-LINE(23:64) TO WS-HEX-STR
+                    PERFORM CHECK-HEX-64
+                    IF WS-HEX-OK = 0 OR WS-CFG-RAW-LINE(7:12) = SPACES
+                        OR WS-CFG-RAW-LINE(87:) NOT = SPACES
+                        OR WS-CFG-RAW-LINE(19:1) NOT = "|"
+                        OR WS-CFG-RAW-LINE(22:1) NOT = "|"
+                        OR WS-CFG-RAW-LINE(20:2) IS NOT NUMERIC
+                        OR WS-CFG-RAW-LINE(20:2) < "01" OR WS-CFG-RAW-LINE(20:2) > "10"
+                        OR WS-CFG-RAW-LINE(7:12) IS NOT PLAIN-ASCII
+                        MOVE "MALFORMED_QUORUM_KEY" TO LK-REASON
+                        PERFORM FAIL-WITH
+                        EXIT PARAGRAPH
+                    END-IF
+                    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > QM-CNT
+                        IF FUNCTION TRIM(QM-SIGNER(WS-J)) = FUNCTION TRIM(WS-CFG-RAW-LINE(7:12))
+                            OR QM-ROOT(WS-J) = WS-CFG-RAW-LINE(23:64)
+                            MOVE "DUPLICATE_QUORUM_KEY" TO LK-REASON
+                            PERFORM FAIL-WITH
+                            EXIT PARAGRAPH
+                        END-IF
+                    END-PERFORM
+                    ADD 1 TO QM-CNT
+                    MOVE WS-CFG-RAW-LINE(7:12)  TO QM-SIGNER(QM-CNT)
+                    MOVE WS-CFG-RAW-LINE(20:2)  TO QM-HEIGHT(QM-CNT)
+                    MOVE WS-CFG-RAW-LINE(23:64) TO QM-ROOT(QM-CNT)
+                    MOVE 0                      TO QM-USED(QM-CNT)
+                WHEN OTHER
+                    MOVE "MALFORMED_QUORUM_CFG" TO LK-REASON
+                    PERFORM FAIL-WITH
+            END-EVALUATE
+        WHEN 3
+            *> PQ-POLICY
+            EVALUATE TRUE
+                WHEN WS-CFG-RAW-LINE = "POLICY|STRICT"
+                    MOVE 1 TO POL-STRICT
+                WHEN WS-CFG-RAW-LINE(1:10) = "LEDGER-ID|"
+                     AND WS-CFG-RAW-LINE(11:24) NOT = SPACES
+                     AND WS-CFG-RAW-LINE(35:) = SPACES
+                    MOVE FUNCTION TRIM(WS-CFG-RAW-LINE(11:24)) TO POL-LEDGER-ID
+                WHEN WS-CFG-RAW-LINE = "REQUIRE-V2|Y"
+                    MOVE 1 TO POL-REQ-V2
+                WHEN WS-CFG-RAW-LINE = "REQUIRE-DUAL-HASH|Y"
+                     OR WS-CFG-RAW-LINE = "REQUIRE-TRIPLE-HASH|Y"
+                    MOVE 1 TO POL-REQ-DUAL
+                WHEN WS-CFG-RAW-LINE = "REQUIRE-V2|N"
+                     OR WS-CFG-RAW-LINE = "REQUIRE-DUAL-HASH|N"
+                     OR WS-CFG-RAW-LINE = "REQUIRE-TRIPLE-HASH|N"
+                    CONTINUE
+                WHEN OTHER
+                    MOVE "MALFORMED_PQ_POLICY_CFG" TO LK-REASON
+                    PERFORM FAIL-WITH
+            END-EVALUATE
+        WHEN 4
+            *> REVOKED: REV-AGENT| or REV-ROOT|
+            EVALUATE TRUE
+                WHEN WS-CFG-RAW-LINE(1:10) = "REV-AGENT|"
+                    IF RA-N >= 32
+                        MOVE "REVOKED_CFG_CAP" TO LK-REASON
+                        PERFORM FAIL-WITH
+                        EXIT PARAGRAPH
+                    END-IF
+                    IF WS-CFG-RAW-LINE(11:12) = SPACES OR WS-CFG-RAW-LINE(23:) NOT = SPACES
+                        MOVE "MALFORMED_REVOKED_CFG" TO LK-REASON
+                        PERFORM FAIL-WITH
+                        EXIT PARAGRAPH
+                    END-IF
+                    MOVE WS-CFG-RAW-LINE(11:12) TO WS-CFG-NAME
+                    PERFORM CHECK-CFG-AGENT-KNOWN
+                    IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
+                    ADD 1 TO RA-N
+                    MOVE WS-CFG-RAW-LINE(11:12) TO RA-ID(RA-N)
+                WHEN WS-CFG-RAW-LINE(1:9) = "REV-ROOT|"
+                    IF RR-N >= 32
+                        MOVE "REVOKED_CFG_CAP" TO LK-REASON
+                        PERFORM FAIL-WITH
+                        EXIT PARAGRAPH
+                    END-IF
+                    MOVE WS-CFG-RAW-LINE(10:64) TO WS-HEX-STR
+                    PERFORM CHECK-HEX-64
+                    IF WS-HEX-OK = 0 OR WS-CFG-RAW-LINE(74:) NOT = SPACES
+                        MOVE "MALFORMED_REVOKED_CFG" TO LK-REASON
+                        PERFORM FAIL-WITH
+                        EXIT PARAGRAPH
+                    END-IF
+                    ADD 1 TO RR-N
+                    MOVE WS-CFG-RAW-LINE(10:64) TO RR-ROOT(RR-N)
+                WHEN OTHER
+                    MOVE "MALFORMED_REVOKED_CFG" TO LK-REASON
+                    PERFORM FAIL-WITH
+            END-EVALUATE
+    END-EVALUATE
+    .
+
+CHECK-CFG-AGENT-KNOWN.
+    IF WS-CFG-NAME IS NOT PLAIN-ASCII
+        MOVE "MALFORMED_CFG_AGENT" TO LK-REASON
+        PERFORM FAIL-WITH
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-CFG-KNOWN
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > AG-N
+        IF FUNCTION TRIM(AG-NAME(WS-J)) = FUNCTION TRIM(WS-CFG-NAME)
+            MOVE 1 TO WS-CFG-KNOWN
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > QM-CNT
+        IF FUNCTION TRIM(QM-SIGNER(WS-J)) = FUNCTION TRIM(WS-CFG-NAME)
+            MOVE 1 TO WS-CFG-KNOWN
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-CFG-KNOWN = 0
+        MOVE "UNKNOWN_CFG_AGENT" TO LK-REASON
+        PERFORM FAIL-WITH
+    END-IF
+    .
+
+CHECK-HEX-64.
+    MOVE 1 TO WS-HEX-OK
+    PERFORM VARYING WS-HEX-POS FROM 1 BY 1 UNTIL WS-HEX-POS > 64
+        MOVE WS-HEX-STR(WS-HEX-POS:1) TO WS-HEX-CH
+        IF NOT ((WS-HEX-CH >= "0" AND WS-HEX-CH <= "9")
+             OR (WS-HEX-CH >= "a" AND WS-HEX-CH <= "f"))
+            MOVE 0 TO WS-HEX-OK
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
     .
 
 READ-ONE-BUNDLED-AGENT.
@@ -946,9 +1562,14 @@ READ-ONE-BUNDLED-AGENT.
     MOVE WS-CUR-AG-IX TO WS-PREV-AG-IX
     ADD 1 TO WS-SEEN-FILES
 
-    MOVE 0 TO LN-N WS-CUR-TXN-RECS WS-CUR-SIG-RECS WS-IN-SIG-SEC
-    MOVE 0 TO WS-RAW-LLEN WS-RAW-BAD-CTL WS-RAW-LONG
-    MOVE SPACES TO WS-RAW-LINE
+    MOVE 0 TO LN-N SG-N WS-CUR-TXN-RECS WS-CUR-SIG-RECS WS-IN-SIG-SEC
+    MOVE 0 TO WS-RAW-LLEN WS-RAW-BAD-CTL WS-RAW-LONG WS-SIG-RAW-LLEN
+    MOVE SPACES TO WS-RAW-LINE WS-SIG-RAW-LINE WS-ACT-SHA512 WS-ACT-SHA3
+    IF WS-CUR-HAS-SIG = "1"
+        MOVE 1 TO WS-DUAL-STREAM
+    ELSE
+        MOVE 0 TO WS-DUAL-STREAM
+    END-IF
     PERFORM STREAM-SHA-INIT
 
     PERFORM UNTIL WS-BEOF = 1 OR WS-FAIL = 1
@@ -988,6 +1609,7 @@ READ-ONE-BUNDLED-AGENT.
                             PERFORM FINALIZE-TXN-HASH
                             IF WS-FAIL = 1 EXIT PERFORM END-IF
                             MOVE 1 TO WS-IN-SIG-SEC
+                            MOVE 0 TO WS-DUAL-STREAM
                             PERFORM STREAM-SHA-INIT
                         END-IF
                         PERFORM HANDLE-TEXT-LINE-SIG
@@ -1001,6 +1623,7 @@ READ-ONE-BUNDLED-AGENT.
                             PERFORM FINALIZE-TXN-HASH
                             IF WS-FAIL = 1 EXIT PERFORM END-IF
                             MOVE 1 TO WS-IN-SIG-SEC
+                            MOVE 0 TO WS-DUAL-STREAM
                             PERFORM STREAM-SHA-INIT
                         END-IF
                         PERFORM HANDLE-HEX-LINE-SIG
@@ -1037,7 +1660,7 @@ HANDLE-TEXT-LINE-TXN.
         IF LN-N < 1005
             ADD 1 TO LN-N
             MOVE SPACES TO LN-REC(LN-N)
-            MOVE 0 TO LN-DONE(LN-N) LN-BAD-CTL(LN-N) LN-LONG(LN-N)
+            MOVE 0 TO LN-DONE(LN-N) LN-BAD-CTL(LN-N) LN-LONG(LN-N) LN-CAND(LN-N)
             IF WS-B-PAY-LEN > 0
                 IF WS-B-PAY-LEN > 128
                     MOVE FD-BUNDLE-REC(3:128) TO LN-REC(LN-N)
@@ -1080,7 +1703,24 @@ HANDLE-TEXT-LINE-SIG.
         MOVE 1 TO WS-SBUF-LEN
     END-IF
     PERFORM STREAM-SHA-FEED
+    IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
     ADD 1 TO WS-CUR-SIG-RECS
+
+    IF WS-SIG-RAW-LLEN = 0
+        IF SG-N < 10005
+            ADD 1 TO SG-N
+            MOVE SPACES TO SG-LINE(SG-N)
+            IF WS-B-PAY-LEN > 0
+                IF WS-B-PAY-LEN > 160
+                    MOVE FD-BUNDLE-REC(3:160) TO SG-LINE(SG-N)
+                ELSE
+                    MOVE FD-BUNDLE-REC(3:WS-B-PAY-LEN) TO SG-LINE(SG-N)(1:WS-B-PAY-LEN)
+                END-IF
+            END-IF
+        END-IF
+    ELSE
+        PERFORM PUSH-SIG-FEED-TO-LINES
+    END-IF
     .
 
 HANDLE-HEX-LINE-SIG.
@@ -1089,11 +1729,42 @@ HANDLE-HEX-LINE-SIG.
     MOVE WS-HEX-BYTES(1:WS-B-X-LEN) TO WS-SBUF-STR(1:WS-B-X-LEN)
     MOVE WS-B-X-LEN TO WS-SBUF-LEN
     PERFORM STREAM-SHA-FEED
+    IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
     ADD 1 TO WS-CUR-SIG-RECS
+    PERFORM PUSH-SIG-FEED-TO-LINES
+    .
+
+PUSH-SIG-FEED-TO-LINES.
+    PERFORM VARYING WS-B-I FROM 1 BY 1 UNTIL WS-B-I > WS-SBUF-LEN
+        MOVE WS-SBUF-STR(WS-B-I:1) TO WS-B-CH
+        IF WS-B-CH = X"0A"
+            IF WS-SIG-RAW-LLEN > 0 AND WS-SIG-RAW-LINE(WS-SIG-RAW-LLEN:1) = X"0D"
+                SUBTRACT 1 FROM WS-SIG-RAW-LLEN
+            END-IF
+            PERFORM EMIT-SIG-LINE
+        ELSE
+            IF WS-SIG-RAW-LLEN < 160
+                ADD 1 TO WS-SIG-RAW-LLEN
+                MOVE WS-B-CH TO WS-SIG-RAW-LINE(WS-SIG-RAW-LLEN:1)
+            END-IF
+        END-IF
+    END-PERFORM
+    .
+
+EMIT-SIG-LINE.
+    IF SG-N < 10005
+        ADD 1 TO SG-N
+        MOVE SPACES TO SG-LINE(SG-N)
+        IF WS-SIG-RAW-LLEN > 0
+            MOVE WS-SIG-RAW-LINE(1:WS-SIG-RAW-LLEN) TO SG-LINE(SG-N)(1:WS-SIG-RAW-LLEN)
+        END-IF
+    END-IF
+    MOVE 0 TO WS-SIG-RAW-LLEN
+    MOVE SPACES TO WS-SIG-RAW-LINE
     .
 
 DECODE-HEX-BUNDLE-LINE.
-    *> Format: X|<LEN-4>|<HEX> or Y|<LEN-4>|<HEX>
+    *> Format: X|<LEN-4>|<HEX>, Y|<LEN-4>|<HEX>, or Z|<LEN-4>|<HEX>
     MOVE FUNCTION LENGTH(FUNCTION TRIM(FD-BUNDLE-REC TRAILING)) TO WS-B-TRIM-LEN
     IF WS-B-TRIM-LEN < 9
         OR FD-BUNDLE-REC(7:1) NOT = "|"
@@ -1161,7 +1832,7 @@ EMIT-RAW-LINE.
         IF WS-RAW-LLEN > 0
             MOVE WS-RAW-LINE(1:WS-RAW-LLEN) TO LN-REC(LN-N)(1:WS-RAW-LLEN)
         END-IF
-        MOVE 0 TO LN-DONE(LN-N)
+        MOVE 0 TO LN-DONE(LN-N) LN-CAND(LN-N)
         MOVE WS-RAW-BAD-CTL TO LN-BAD-CTL(LN-N)
         MOVE WS-RAW-LONG    TO LN-LONG(LN-N)
     END-IF
@@ -1206,6 +1877,7 @@ FINISH-BUNDLED-AGENT.
         IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
         IF WS-CUR-HAS-SIG = "1"
             *> Empty .sig file: check SHA-256 of empty byte string
+            MOVE 0 TO WS-DUAL-STREAM
             PERFORM STREAM-SHA-INIT
             PERFORM STREAM-SHA-FINAL
             IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
@@ -1222,6 +1894,10 @@ FINISH-BUNDLED-AGENT.
             END-IF
         END-IF
     ELSE
+        IF WS-SIG-RAW-LLEN > 0
+            PERFORM EMIT-SIG-LINE
+        END-IF
+        MOVE 0 TO WS-DUAL-STREAM
         PERFORM STREAM-SHA-FINAL
         IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
         IF WS-ST-HASH NOT = WS-CUR-SIG-HASH
@@ -1258,6 +1934,16 @@ STREAM-SHA-FEED.
                 MOVE "INBOX_SHA256_STREAM_ERR" TO LK-REASON
                 PERFORM FAIL-WITH
             END-IF
+            IF WS-DUAL-STREAM = 1 AND WS-FAIL = 0
+                CALL "SHA512" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN
+                                    WS-SHA512-OUT WS-SHA512-ERR
+                CALL "SHA3-512" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN
+                                      WS-SHA3-OUT WS-SHA3-ERR
+                IF WS-SHA512-ERR NOT = 0 OR WS-SHA3-ERR NOT = 0
+                    MOVE "INBOX_DUAL_HASH_STREAM_ERR" TO LK-REASON
+                    PERFORM FAIL-WITH
+                END-IF
+            END-IF
             MOVE 0 TO WS-ST-LEN
         END-IF
     END-PERFORM
@@ -1275,6 +1961,17 @@ STREAM-SHA-FINAL.
         IF WS-SHA-ERR NOT = 0
             MOVE "INBOX_SHA256_FINAL_ERR" TO LK-REASON
             PERFORM FAIL-WITH
+            EXIT PARAGRAPH
+        END-IF
+        IF WS-DUAL-STREAM = 1
+            CALL "SHA512" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN
+                                WS-ACT-SHA512 WS-SHA512-ERR
+            CALL "SHA3-512" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN
+                                  WS-ACT-SHA3 WS-SHA3-ERR
+            IF WS-SHA512-ERR NOT = 0 OR WS-SHA3-ERR NOT = 0
+                MOVE "INBOX_DUAL_HASH_FINAL_ERR" TO LK-REASON
+                PERFORM FAIL-WITH
+            END-IF
         END-IF
     ELSE
         MOVE "E" TO WS-SHA-MODE
@@ -1288,6 +1985,17 @@ STREAM-SHA-FINAL.
             MOVE "INBOX_SHA256_FINAL_ERR" TO LK-REASON
             PERFORM FAIL-WITH
             EXIT PARAGRAPH
+        END-IF
+        IF WS-DUAL-STREAM = 1
+            CALL "SHA512" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN
+                                WS-ACT-SHA512 WS-SHA512-ERR
+            CALL "SHA3-512" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN
+                                  WS-ACT-SHA3 WS-SHA3-ERR
+            IF WS-SHA512-ERR NOT = 0 OR WS-SHA3-ERR NOT = 0
+                MOVE "INBOX_DUAL_HASH_FINAL_ERR" TO LK-REASON
+                PERFORM FAIL-WITH
+                EXIT PARAGRAPH
+            END-IF
         END-IF
         MOVE "E" TO WS-HEX-MODE
         MOVE SPACES TO WS-HEX-BYTES WS-HEX-TEXT
@@ -1333,10 +2041,22 @@ DECIDE-ONE-INBOX.
         EXIT PARAGRAPH
     END-IF
 
+    PERFORM VERIFY-INBOX-PQ-AUTH
+    IF WS-PQ-AUTH-OK = 0
+        ADD 1 TO TY-FREJ
+        ADD WS-DTL-N TO TY-REJ
+        EXIT PARAGRAPH
+    END-IF
+
     IF WS-SEQ-IX > 0
         MOVE WS-HDR-SEQ TO AC-SEQ(WS-SEQ-IX)
     END-IF
     PERFORM RECORD-REPLAY-ENTRY
+
+    IF WS-RPT-K > 0 AND WS-IS-OPER = 0 AND WS-DTL-N > 0
+        PERFORM DETECT-REPEAT-GROUPS
+        IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
+    END-IF
 
     PERFORM VARYING WS-T FROM 2 BY 1 UNTIL WS-T >= LN-N
         IF LN-DONE(WS-T) = 0
@@ -1346,6 +2066,686 @@ DECIDE-ONE-INBOX.
             END-IF
         END-IF
     END-PERFORM
+    .
+
+VERIFY-INBOX-PQ-AUTH.
+    MOVE 1 TO WS-PQ-AUTH-OK
+
+    *> 0. Explicit principal revocation (REV-AGENT|)
+    MOVE 0 TO WS-IS-REVOKED
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > RA-N
+        IF FUNCTION TRIM(RA-ID(WS-J)) = FUNCTION TRIM(WS-AGENT)
+            MOVE 1 TO WS-IS-REVOKED
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-IS-REVOKED = 1
+        MOVE 0 TO WS-PQ-AUTH-OK
+        MOVE "E045"    TO WS-CODE
+        MOVE "REVOKED" TO WS-REF
+        MOVE 1         TO WS-T
+        PERFORM ADD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
+    *> 1. Operator M-of-N PQ quorum enforcement
+    IF WS-AGENT = "OPERATOR" AND QM-M > 0
+        PERFORM VERIFY-OPERATOR-QUORUM
+        EXIT PARAGRAPH
+    END-IF
+
+    *> 2. Registered agent PQ key OR POLICY|STRICT fail-closed
+    MOVE 0 TO WS-PQ-REG-IDX
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > PQ-N
+        IF FUNCTION TRIM(PQ-AGENT(WS-J)) = FUNCTION TRIM(WS-AGENT)
+            MOVE WS-J TO WS-PQ-REG-IDX
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-PQ-REG-IDX > 0
+        MOVE 0 TO WS-IS-REVOKED
+        PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > RR-N
+            IF RR-ROOT(WS-J) = PQ-ROOT(WS-PQ-REG-IDX)
+                MOVE 1 TO WS-IS-REVOKED
+                EXIT PERFORM
+            END-IF
+        END-PERFORM
+        IF WS-IS-REVOKED = 1
+            MOVE 0 TO WS-PQ-AUTH-OK
+            MOVE "E045"    TO WS-CODE
+            MOVE "REVOKED" TO WS-REF
+            MOVE 1         TO WS-T
+            PERFORM ADD-REJECT
+            EXIT PARAGRAPH
+        END-IF
+        PERFORM VERIFY-AGENT-PQ-SIG
+    ELSE
+        IF POL-STRICT = 1
+            MOVE 0 TO WS-PQ-AUTH-OK
+            MOVE "E047"   TO WS-CODE
+            MOVE "STRICT" TO WS-REF
+            MOVE 1        TO WS-T
+            PERFORM ADD-REJECT
+        END-IF
+    END-IF
+    .
+
+VERIFY-AGENT-PQ-SIG.
+    MOVE 0 TO WS-PQ-AUTH-OK
+    IF WS-CUR-HAS-SIG NOT = "1"
+        IF POL-STRICT = 1
+            MOVE "E047" TO WS-CODE
+        ELSE
+            MOVE "E040" TO WS-CODE
+        END-IF
+        MOVE "PQ-SIG" TO WS-REF
+        MOVE 1        TO WS-T
+        PERFORM ADD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE WS-CUR-TXN-HASH TO WS-PQ-MSG
+    INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+    PERFORM CLEAR-LMS-PARTS
+    MOVE 1 TO WS-SIG-VER
+    MOVE SPACES TO WS-SIG-LEDGER WS-SIG-PURPOSE WS-SIG-ALGO WS-SIG-EXPIRY
+                   WS-SIG-SHA512-FILE WS-SIG-SHA3-FILE
+    MOVE 0 TO WS-SIG-IDX WS-PQ-H WS-PQ-LEAF WS-SIG-LINES WS-SIG-ENDED
+
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > SG-N OR WS-SIG-ENDED = 1
+        ADD 1 TO WS-SIG-LINES
+        IF WS-SIG-LINES > 1000 EXIT PERFORM END-IF
+        EVALUATE TRUE
+            WHEN SG-LINE(WS-I)(1:9) = "SIG-VER|2"
+                MOVE 2 TO WS-SIG-VER
+            WHEN SG-LINE(WS-I)(1:9) = "SIG-META|"
+                MOVE SG-LINE(WS-I)(10:24) TO WS-SIG-LEDGER
+                MOVE SG-LINE(WS-I)(35:16) TO WS-SIG-PURPOSE
+                MOVE SG-LINE(WS-I)(52:21) TO WS-SIG-ALGO
+                MOVE SG-LINE(WS-I)(74:8)  TO WS-SIG-EXPIRY
+            WHEN SG-LINE(WS-I)(1:11) = "SIG-SHA512|"
+                MOVE SG-LINE(WS-I)(12:128) TO WS-SIG-SHA512-FILE
+            WHEN SG-LINE(WS-I)(1:9) = "SIG-SHA3|"
+                MOVE SG-LINE(WS-I)(10:128) TO WS-SIG-SHA3-FILE
+            WHEN SG-LINE(WS-I)(1:8) = "SIG-HDR|"
+                INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+                PERFORM CLEAR-LMS-PARTS
+                MOVE FUNCTION NUMVAL(SG-LINE(WS-I)(22:2)) TO WS-PQ-H
+                MOVE FUNCTION NUMVAL(SG-LINE(WS-I)(25:4)) TO WS-PQ-LEAF
+                MOVE 0 TO WS-SIG-IDX
+            WHEN SG-LINE(WS-I)(1:8) = "SIG-PUB|"
+                MOVE SG-LINE(WS-I)(9:112) TO WS-LMS-PUB-HEX
+            WHEN SG-LINE(WS-I)(1:8) = "SIG-LMS|"
+                PERFORM ADD-LMS-LINE
+            WHEN SG-LINE(WS-I)(1:8) = "SIG-WOT|"
+                IF WS-SIG-IDX < 133
+                    ADD 1 TO WS-SIG-IDX
+                    MOVE SG-LINE(WS-I)(9:64) TO WS-PQ-SIG-ITEM(WS-SIG-IDX)
+                END-IF
+            WHEN SG-LINE(WS-I)(1:8) = "SIG-AUT|"
+                IF WS-SIG-IDX >= 133
+                    ADD 1 TO WS-SIG-IDX
+                    IF WS-SIG-IDX - 133 <= 10
+                        MOVE SG-LINE(WS-I)(9:64) TO WS-PQ-AUTH-ITEM(WS-SIG-IDX - 133)
+                    END-IF
+                END-IF
+            WHEN SG-LINE(WS-I)(1:8) = "SIG-END "
+                MOVE 1 TO WS-SIG-ENDED
+        END-EVALUATE
+    END-PERFORM
+    IF WS-SIG-ENDED = 0
+        INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+        PERFORM CLEAR-LMS-PARTS
+    END-IF
+
+    IF POL-REQ-V2 = 1 AND WS-SIG-VER < 2
+        MOVE "E047"       TO WS-CODE
+        MOVE "PQ-DOWNGRD" TO WS-REF
+        MOVE 1            TO WS-T
+        PERFORM ADD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
+    IF WS-SIG-VER = 2
+        IF FUNCTION TRIM(WS-SIG-LEDGER) NOT = FUNCTION TRIM(POL-LEDGER-ID)
+            OR FUNCTION TRIM(WS-SIG-PURPOSE) NOT = "INBOX-BATCH"
+            OR WS-SIG-EXPIRY IS NOT NUMERIC
+            MOVE "E046"      TO WS-CODE
+            MOVE "PQ-DOMAIN" TO WS-REF
+            MOVE 1           TO WS-T
+            PERFORM ADD-REJECT
+            EXIT PARAGRAPH
+        END-IF
+        MOVE WS-SIG-EXPIRY TO WS-SIG-EXP-NUM
+        IF WS-SIG-EXP-NUM < WS-BUS-DATE
+            MOVE "E046"      TO WS-CODE
+            MOVE "PQ-EXPIRE" TO WS-REF
+            MOVE 1           TO WS-T
+            PERFORM ADD-REJECT
+            EXIT PARAGRAPH
+        END-IF
+        IF WS-ACT-SHA512 NOT = WS-SIG-SHA512-FILE
+            MOVE "E047"      TO WS-CODE
+            MOVE "PQ-SHA512" TO WS-REF
+            MOVE 1           TO WS-T
+            PERFORM ADD-REJECT
+            EXIT PARAGRAPH
+        END-IF
+        IF WS-ACT-SHA3 NOT = WS-SIG-SHA3-FILE
+            MOVE "E047"    TO WS-CODE
+            MOVE "PQ-SHA3" TO WS-REF
+            MOVE 1         TO WS-T
+            PERFORM ADD-REJECT
+            EXIT PARAGRAPH
+        END-IF
+        MOVE "M" TO WS-SHA-MODE
+        MOVE SPACES TO WS-SHA-DATA
+        STRING "PQ-V2|" WS-SIG-LEDGER "|" WS-SIG-PURPOSE "|" WS-SIG-EXPIRY "|"
+               WS-CUR-TXN-HASH "|" WS-ACT-SHA512 "|" WS-ACT-SHA3
+            DELIMITED BY SIZE INTO WS-SHA-DATA
+        END-STRING
+        MOVE WS-SHA-DATA TO WS-PQ-TEXT
+        MOVE 379 TO WS-SHA-LEN
+        CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-PQ-MSG WS-SHA-ERR
+    END-IF
+
+    PERFORM NAME-SIGNATURE-SCHEME
+    IF WS-PQ-SCHEME = 0
+        MOVE "E040"    TO WS-CODE
+        MOVE "PQ-ALGO" TO WS-REF
+        MOVE 1         TO WS-T
+        PERFORM ADD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
+    IF WS-PQ-H NOT = PQ-HEIGHT(WS-PQ-REG-IDX)
+        OR WS-PQ-LEAF NOT = (WS-HDR-SEQ - 1)
+        OR (WS-PQ-SCHEME = 1 AND WS-SIG-IDX NOT = (133 + WS-PQ-H))
+        MOVE "E040"    TO WS-CODE
+        MOVE "PQ-LEAF" TO WS-REF
+        MOVE 1         TO WS-T
+        PERFORM ADD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE PQ-ROOT(WS-PQ-REG-IDX) TO WS-PQ-ROOT-CHK
+    PERFORM CHECK-SIGNATURE
+    IF WS-PQ-STAT = 0
+        MOVE 1 TO WS-PQ-AUTH-OK
+    ELSE
+        MOVE "E040"   TO WS-CODE
+        MOVE "PQ-SIG" TO WS-REF
+        MOVE 1        TO WS-T
+        PERFORM ADD-REJECT
+    END-IF
+    .
+
+CLEAR-LMS-PARTS.
+    MOVE SPACES TO WS-LMS-PUB-HEX WS-LMS-SIG-HEX
+    MOVE 0 TO WS-LMS-SIG-LEN
+    .
+
+ADD-LMS-LINE.
+    IF WS-LMS-SIG-LEN <= 4992
+        MOVE SG-LINE(WS-I)(9:128) TO WS-LMS-SIG-HEX(WS-LMS-SIG-LEN + 1:128)
+        ADD FUNCTION LENGTH(FUNCTION TRIM(SG-LINE(WS-I)(9:128))) TO WS-LMS-SIG-LEN
+    END-IF
+    .
+
+NAME-SIGNATURE-SCHEME.
+    EVALUATE TRUE
+        WHEN WS-SIG-VER = 1
+            MOVE 1 TO WS-PQ-SCHEME
+        WHEN WS-SIG-ALGO = "L-LMS-SHA256-RESEARCH"
+            MOVE 1 TO WS-PQ-SCHEME
+        WHEN WS-SIG-ALGO = "LMS-SHA256-M32-H5-W4"
+            MOVE 2 TO WS-PQ-SCHEME
+        WHEN WS-SIG-ALGO = "LMS-SHA256-M32-H10-W4"
+            MOVE 2 TO WS-PQ-SCHEME
+        WHEN OTHER
+            MOVE 0 TO WS-PQ-SCHEME
+    END-EVALUATE
+    .
+
+CHECK-SIGNATURE.
+    MOVE 1 TO WS-PQ-STAT
+    IF WS-PQ-SCHEME = 2
+        CALL "LMS-CHECK" USING WS-LMS-MODE WS-PQ-ROOT-CHK WS-PQ-H WS-PQ-LEAF WS-PQ-TEXT
+                               WS-LMS-PUB-HEX WS-LMS-SIG-HEX WS-LMS-SIG-LEN WS-PQ-STAT
+    ELSE
+        MOVE "V" TO WS-PQ-OP
+        CALL "PQ-LMS" USING WS-PQ-OP WS-PQ-SEED-DUMMY WS-PQ-H WS-PQ-LEAF
+                            WS-PQ-MSG WS-PQ-ROOT-CHK WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+                            WS-PQ-STAT
+    END-IF
+    .
+
+VERIFY-OPERATOR-QUORUM.
+    MOVE 0 TO WS-PQ-AUTH-OK WS-QRM-VALID-CNT
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > QM-CNT
+        MOVE 0 TO QM-USED(WS-J)
+    END-PERFORM
+    IF WS-CUR-HAS-SIG NOT = "1"
+        MOVE "E041"   TO WS-CODE
+        MOVE "QUORUM" TO WS-REF
+        MOVE 1        TO WS-T
+        PERFORM ADD-REJECT
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE WS-CUR-TXN-HASH TO WS-PQ-MSG
+    MOVE 1 TO WS-SIG-VER
+    MOVE SPACES TO WS-SIG-LEDGER WS-SIG-PURPOSE WS-SIG-ALGO WS-SIG-EXPIRY
+                   WS-SIG-SHA512-FILE WS-SIG-SHA3-FILE
+    MOVE 0 TO WS-SIG-IN-BLK WS-SIG-IDX WS-SIG-LINES
+
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > SG-N
+        ADD 1 TO WS-SIG-LINES
+        IF WS-SIG-LINES > 10000 EXIT PERFORM END-IF
+        EVALUATE TRUE
+            WHEN SG-LINE(WS-I)(1:9) = "SIG-VER|2"
+                MOVE 2 TO WS-SIG-VER
+            WHEN SG-LINE(WS-I)(1:9) = "SIG-META|"
+                MOVE SG-LINE(WS-I)(10:24) TO WS-SIG-LEDGER
+                MOVE SG-LINE(WS-I)(35:16) TO WS-SIG-PURPOSE
+                MOVE SG-LINE(WS-I)(52:21) TO WS-SIG-ALGO
+                MOVE SG-LINE(WS-I)(74:8)  TO WS-SIG-EXPIRY
+            WHEN SG-LINE(WS-I)(1:11) = "SIG-SHA512|"
+                MOVE SG-LINE(WS-I)(12:128) TO WS-SIG-SHA512-FILE
+            WHEN SG-LINE(WS-I)(1:9) = "SIG-SHA3|"
+                MOVE SG-LINE(WS-I)(10:128) TO WS-SIG-SHA3-FILE
+            WHEN SG-LINE(WS-I)(1:8) = "SIG-HDR|"
+                INITIALIZE WS-PQ-SIG-TBL WS-PQ-AUTH-TBL
+                PERFORM CLEAR-LMS-PARTS
+                MOVE SG-LINE(WS-I)(9:12) TO WS-SIG-SIGNER
+                MOVE FUNCTION NUMVAL(SG-LINE(WS-I)(22:2)) TO WS-PQ-H
+                MOVE FUNCTION NUMVAL(SG-LINE(WS-I)(25:4)) TO WS-PQ-LEAF
+                MOVE 1 TO WS-SIG-IN-BLK
+                MOVE 0 TO WS-SIG-IDX
+            WHEN SG-LINE(WS-I)(1:8) = "SIG-PUB|"
+                MOVE SG-LINE(WS-I)(9:112) TO WS-LMS-PUB-HEX
+            WHEN SG-LINE(WS-I)(1:8) = "SIG-LMS|"
+                PERFORM ADD-LMS-LINE
+            WHEN SG-LINE(WS-I)(1:8) = "SIG-WOT|"
+                IF WS-SIG-IN-BLK = 1 AND WS-SIG-IDX < 133
+                    ADD 1 TO WS-SIG-IDX
+                    MOVE SG-LINE(WS-I)(9:64) TO WS-PQ-SIG-ITEM(WS-SIG-IDX)
+                END-IF
+            WHEN SG-LINE(WS-I)(1:8) = "SIG-AUT|"
+                IF WS-SIG-IN-BLK = 1 AND WS-SIG-IDX >= 133
+                    ADD 1 TO WS-SIG-IDX
+                    IF WS-SIG-IDX - 133 <= 10
+                        MOVE SG-LINE(WS-I)(9:64) TO WS-PQ-AUTH-ITEM(WS-SIG-IDX - 133)
+                    END-IF
+                END-IF
+            WHEN SG-LINE(WS-I)(1:8) = "SIG-END "
+                IF WS-SIG-IN-BLK = 1
+                    PERFORM CHECK-ONE-QUORUM-SIGNER
+                    MOVE 0 TO WS-SIG-IN-BLK
+                    MOVE 1 TO WS-SIG-VER
+                    MOVE SPACES TO WS-SIG-LEDGER WS-SIG-PURPOSE WS-SIG-ALGO
+                                   WS-SIG-EXPIRY WS-SIG-SHA512-FILE WS-SIG-SHA3-FILE
+                END-IF
+        END-EVALUATE
+    END-PERFORM
+
+    IF WS-QRM-VALID-CNT >= QM-M
+        MOVE 1 TO WS-PQ-AUTH-OK
+    ELSE
+        MOVE "E041"   TO WS-CODE
+        MOVE "QUORUM" TO WS-REF
+        MOVE 1        TO WS-T
+        PERFORM ADD-REJECT
+    END-IF
+    .
+
+CHECK-ONE-QUORUM-SIGNER.
+    IF POL-REQ-V2 = 1 AND WS-SIG-VER < 2
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-QRM-MATCH
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > QM-CNT
+        IF FUNCTION TRIM(QM-SIGNER(WS-J)) = FUNCTION TRIM(WS-SIG-SIGNER)
+            AND QM-USED(WS-J) = 0
+            AND QM-HEIGHT(WS-J) = WS-PQ-H
+            MOVE WS-J TO WS-QRM-MATCH
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    PERFORM NAME-SIGNATURE-SCHEME
+    IF WS-QRM-MATCH = 0 OR WS-PQ-SCHEME = 0
+        OR (WS-PQ-SCHEME = 1 AND WS-SIG-IDX NOT = (133 + WS-PQ-H))
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-IS-REVOKED
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > RA-N
+        IF FUNCTION TRIM(RA-ID(WS-J)) = FUNCTION TRIM(WS-SIG-SIGNER)
+            MOVE 1 TO WS-IS-REVOKED
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > RR-N
+        IF RR-ROOT(WS-J) = QM-ROOT(WS-QRM-MATCH)
+            MOVE 1 TO WS-IS-REVOKED
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-IS-REVOKED = 1
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE WS-CUR-TXN-HASH TO WS-PQ-MSG
+    IF WS-SIG-VER = 2
+        IF FUNCTION TRIM(WS-SIG-LEDGER) NOT = FUNCTION TRIM(POL-LEDGER-ID)
+            OR FUNCTION TRIM(WS-SIG-PURPOSE) NOT = "INBOX-BATCH"
+            OR WS-SIG-EXPIRY IS NOT NUMERIC
+            EXIT PARAGRAPH
+        END-IF
+        MOVE WS-SIG-EXPIRY TO WS-SIG-EXP-NUM
+        IF WS-SIG-EXP-NUM < WS-BUS-DATE
+            EXIT PARAGRAPH
+        END-IF
+        IF WS-ACT-SHA512 NOT = WS-SIG-SHA512-FILE
+            EXIT PARAGRAPH
+        END-IF
+        IF WS-ACT-SHA3 NOT = WS-SIG-SHA3-FILE
+            EXIT PARAGRAPH
+        END-IF
+        MOVE "M" TO WS-SHA-MODE
+        MOVE SPACES TO WS-SHA-DATA
+        STRING "PQ-V2|" WS-SIG-LEDGER "|" WS-SIG-PURPOSE "|" WS-SIG-EXPIRY "|"
+               WS-CUR-TXN-HASH "|" WS-ACT-SHA512 "|" WS-ACT-SHA3
+            DELIMITED BY SIZE INTO WS-SHA-DATA
+        END-STRING
+        MOVE WS-SHA-DATA TO WS-PQ-TEXT
+        MOVE 379 TO WS-SHA-LEN
+        CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-PQ-MSG WS-SHA-ERR
+        IF WS-SHA-ERR NOT = 0
+            EXIT PARAGRAPH
+        END-IF
+    END-IF
+
+    MOVE QM-ROOT(WS-QRM-MATCH) TO WS-PQ-ROOT-CHK
+    PERFORM CHECK-SIGNATURE
+    IF WS-PQ-STAT = 0
+        MOVE 1 TO QM-USED(WS-QRM-MATCH)
+        ADD 1 TO WS-QRM-VALID-CNT
+    END-IF
+    .
+
+DETECT-REPEAT-GROUPS.
+    MOVE 0 TO FG-N
+    PERFORM VARYING WS-I FROM 2 BY 1 UNTIL WS-I >= LN-N
+        MOVE 0 TO LN-CAND(WS-I)
+        MOVE LN-REC(WS-I) TO INBOX-REC
+        IF LN-DONE(WS-I) = 0 AND INB-REC-TYPE = "D" AND DTL-TXN-CODE = "XFR"
+            MOVE DTL-AMOUNT TO BX-MNY-V99
+            IF BX-MNY > 0
+                AND DTL-DR-ACCT NOT = 29000000
+                AND DTL-CR-ACCT NOT = 29000000
+                MOVE 1 TO WS-GRP-CAND-OK
+                *> Do not count references E035 will refuse
+                PERFORM VARYING WS-U FROM 1 BY 1 UNTIL WS-U > UR-N
+                    IF UR-REF(WS-U) = DTL-TXN-REF AND UR-AGENT(WS-U) = WS-AGENT
+                        MOVE 0 TO WS-GRP-CAND-OK
+                        EXIT PERFORM
+                    END-IF
+                END-PERFORM
+                IF WS-GRP-CAND-OK = 1
+                    PERFORM VARYING WS-U FROM 1 BY 1 UNTIL WS-U > PD-N
+                        IF PD-ST(WS-U) = "P"
+                            AND PD-EXPIRY(WS-U) >= WS-BUS-DATE
+                            AND PD-AGENT(WS-U) = WS-AGENT
+                            IF PD-ID(WS-U) = DTL-TXN-REF
+                                MOVE 0 TO WS-GRP-CAND-OK
+                                EXIT PERFORM
+                            END-IF
+                            IF PD-MEMO(WS-U)(1:7) = "RPTGRP|"
+                                PERFORM VARYING WS-GRP-M FROM 1 BY 1 UNTIL WS-GRP-M > GM-N
+                                    IF GM-GRP-ID(WS-GRP-M) = PD-ID(WS-U)
+                                        AND GM-TXN-REF(WS-GRP-M) = DTL-TXN-REF
+                                        MOVE 0 TO WS-GRP-CAND-OK
+                                        EXIT PERFORM
+                                    END-IF
+                                END-PERFORM
+                                IF WS-GRP-CAND-OK = 0 EXIT PERFORM END-IF
+                            END-IF
+                        END-IF
+                    END-PERFORM
+                END-IF
+                IF WS-GRP-CAND-OK = 1
+                    MOVE 0 TO WS-GRP-DUP-REF
+                    MOVE DTL-TXN-REF TO WS-REF
+                    PERFORM VARYING WS-J FROM 2 BY 1 UNTIL WS-J >= WS-I
+                        MOVE LN-REC(WS-J) TO WS-GRP-SAVED-REC
+                        IF LN-DONE(WS-J) = 0
+                            AND WS-GRP-SAVED-REC(1:1) = "D"
+                            AND WS-GRP-SAVED-REC(2:12) = WS-REF
+                            AND (WS-GRP-SAVED-REC(14:3) = "XFR"
+                                 OR WS-GRP-SAVED-REC(14:3) = "CMP"
+                                 OR WS-GRP-SAVED-REC(14:3) = "SPL"
+                                 OR WS-GRP-SAVED-REC(14:3) = "HLD")
+                            MOVE 1 TO WS-GRP-DUP-REF
+                            EXIT PERFORM
+                        END-IF
+                    END-PERFORM
+                    IF WS-GRP-DUP-REF = 1 MOVE 0 TO WS-GRP-CAND-OK END-IF
+                END-IF
+                IF WS-GRP-CAND-OK = 1
+                    MOVE DTL-DR-ACCT TO WS-FA-ID
+                    PERFORM FIND-ACCT
+                    MOVE WS-FA-IX TO WS-DR-IX
+                    MOVE DTL-CR-ACCT TO WS-FA-ID
+                    PERFORM FIND-ACCT
+                    MOVE WS-FA-IX TO WS-CR-IX
+                    IF WS-DR-IX = 0 OR WS-CR-IX = 0
+                        OR AC-ST(WS-DR-IX) NOT = "A"
+                        OR (AC-ST(WS-CR-IX) NOT = "A" AND AC-ST(WS-CR-IX) NOT = "F")
+                        OR AC-AGENT(WS-DR-IX) NOT = WS-AGENT
+                        MOVE 0 TO WS-GRP-CAND-OK
+                    ELSE
+                        IF AC-MNY-TXNCAP(WS-DR-IX) > 0
+                            AND BX-MNY > AC-MNY-TXNCAP(WS-DR-IX)
+                            MOVE 0 TO WS-GRP-CAND-OK
+                        END-IF
+                    END-IF
+                END-IF
+                IF WS-GRP-CAND-OK = 1
+                    MOVE 1 TO LN-CAND(WS-I)
+                    MOVE 0 TO WS-GRP-FOUND
+                    PERFORM VARYING WS-GRP-G FROM 1 BY 1 UNTIL WS-GRP-G > FG-N
+                        IF FG-DR(WS-GRP-G) = DTL-DR-ACCT
+                            AND FG-CR(WS-GRP-G) = DTL-CR-ACCT
+                            AND FG-MNY(WS-GRP-G) = BX-MNY
+                            ADD 1 TO FG-CNT(WS-GRP-G)
+                            MOVE 1 TO WS-GRP-FOUND
+                            EXIT PERFORM
+                        END-IF
+                    END-PERFORM
+                    IF WS-GRP-FOUND = 0 AND FG-N < 256
+                        ADD 1 TO FG-N
+                        MOVE DTL-DR-ACCT TO FG-DR(FG-N)
+                        MOVE DTL-CR-ACCT TO FG-CR(FG-N)
+                        MOVE BX-MNY      TO FG-MNY(FG-N)
+                        MOVE 1           TO FG-CNT(FG-N)
+                    END-IF
+                END-IF
+            END-IF
+        END-IF
+    END-PERFORM
+
+    PERFORM VARYING WS-GRP-G FROM 1 BY 1 UNTIL WS-GRP-G > FG-N OR WS-FAIL = 1
+        MOVE 0 TO WS-GRP-PRIOR
+        PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > DRP-N
+            IF DRP-AGENT(WS-J) = WS-AGENT
+                AND DRP-DR(WS-J) = FG-DR(WS-GRP-G)
+                AND DRP-CR(WS-J) = FG-CR(WS-GRP-G)
+                AND DRP-MNY(WS-J) = FG-MNY(WS-GRP-G)
+                MOVE DRP-CNT(WS-J) TO WS-GRP-PRIOR
+                EXIT PERFORM
+            END-IF
+        END-PERFORM
+        COMPUTE WS-GRP-TOTAL-CNT = WS-GRP-PRIOR + FG-CNT(WS-GRP-G)
+        IF WS-GRP-TOTAL-CNT > WS-RPT-K
+            PERFORM HOLD-ONE-REPEAT-GROUP
+        END-IF
+    END-PERFORM
+    .
+
+HOLD-ONE-REPEAT-GROUP.
+    MOVE 0 TO WS-OWN-OPEN
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > PD-N
+        IF PD-ST(WS-J) = "P" AND PD-AGENT(WS-J) = WS-AGENT
+            ADD 1 TO WS-OWN-OPEN
+        END-IF
+    END-PERFORM
+    IF PD-N >= 256
+        PERFORM DROP-OLDEST-PENDING
+    END-IF
+    IF WS-OWN-OPEN >= 64 OR PD-N >= 256 OR GH-N >= 64
+        OR (GM-N + FG-CNT(WS-GRP-G)) > 2048
+        PERFORM VARYING WS-I FROM 2 BY 1 UNTIL WS-I >= LN-N
+            IF LN-CAND(WS-I) = 1 AND LN-DONE(WS-I) = 0
+                MOVE LN-REC(WS-I) TO INBOX-REC
+                MOVE DTL-AMOUNT TO BX-MNY-V99
+                IF DTL-DR-ACCT = FG-DR(WS-GRP-G)
+                    AND DTL-CR-ACCT = FG-CR(WS-GRP-G)
+                    AND BX-MNY = FG-MNY(WS-GRP-G)
+                    MOVE 1 TO LN-DONE(WS-I)
+                    ADD 1 TO TY-REJ
+                    MOVE "E021"      TO WS-CODE
+                    MOVE DTL-TXN-REF TO WS-REF
+                    MOVE WS-I        TO WS-T
+                    PERFORM ADD-REJECT
+                END-IF
+            END-IF
+        END-PERFORM
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE 0 TO WS-GRP-MNY-TOT WS-GRP-OVER
+    PERFORM VARYING WS-I FROM 2 BY 1 UNTIL WS-I >= LN-N
+        IF LN-CAND(WS-I) = 1 AND LN-DONE(WS-I) = 0
+            MOVE LN-REC(WS-I) TO INBOX-REC
+            MOVE DTL-AMOUNT TO BX-MNY-V99
+            IF DTL-DR-ACCT = FG-DR(WS-GRP-G)
+                AND DTL-CR-ACCT = FG-CR(WS-GRP-G)
+                AND BX-MNY = FG-MNY(WS-GRP-G)
+                ADD BX-MNY TO WS-GRP-MNY-TOT
+                    ON SIZE ERROR MOVE 1 TO WS-GRP-OVER
+                END-ADD
+            END-IF
+        END-IF
+    END-PERFORM
+    IF WS-GRP-OVER = 1
+        MOVE "RPTGRP_TOTAL_OVERFLOW" TO LK-REASON
+        PERFORM FAIL-WITH
+        EXIT PARAGRAPH
+    END-IF
+
+    ADD 1 TO WS-GEN-GRP-SEQ
+    MOVE SPACES TO WS-GRP-ID-W
+    STRING "GRP-" WS-CUR-STR "-" WS-GEN-GRP-SEQ
+        DELIMITED BY SIZE INTO WS-GRP-ID-W
+    END-STRING
+
+    MOVE FG-MNY(WS-GRP-G) TO WS-GRP-CENTS-15
+    MOVE FG-CNT(WS-GRP-G) TO WS-RPT-CNT-4
+    MOVE WS-RPT-K         TO WS-RPT-K-DISP WS-RPT-K-3
+
+    MOVE "M" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "RPTGRP-V1|" WS-GRP-ID-W "|" WS-AGENT "|"
+           FG-DR(WS-GRP-G) "|" FG-CR(WS-GRP-G) "|"
+           WS-GRP-CENTS-15 "|" WS-RPT-CNT-4 "|" WS-RPT-K-DISP
+        DELIMITED BY SIZE INTO WS-SHA-DATA
+    END-STRING
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-SHA-DATA TRAILING)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-GRP-HASH WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0
+        MOVE "RPTGRP_HASH_ERR" TO LK-REASON
+        PERFORM FAIL-WITH
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE 0 TO WS-GRP-MEM-CNT
+    PERFORM VARYING WS-I FROM 2 BY 1 UNTIL WS-I >= LN-N OR WS-FAIL = 1
+        IF LN-CAND(WS-I) = 1 AND LN-DONE(WS-I) = 0
+            MOVE LN-REC(WS-I) TO INBOX-REC
+            MOVE DTL-AMOUNT TO BX-MNY-V99
+            IF DTL-DR-ACCT = FG-DR(WS-GRP-G)
+                AND DTL-CR-ACCT = FG-CR(WS-GRP-G)
+                AND BX-MNY = FG-MNY(WS-GRP-G)
+                ADD 1 TO WS-GRP-MEM-CNT GM-N
+                MOVE WS-GRP-ID-W    TO GM-GRP-ID(GM-N)
+                MOVE WS-GRP-MEM-CNT TO GM-SEQ(GM-N) WS-RPT-SEQ-4
+                MOVE WS-I           TO GM-REC-NO(GM-N)
+                MOVE DTL-TXN-REF    TO GM-TXN-REF(GM-N)
+                MOVE BX-MNY         TO GM-MNY(GM-N)
+                MOVE DTL-FEE-CODE   TO GM-FEE-CODE(GM-N)
+                MOVE DTL-MEMO       TO GM-MEMO(GM-N)
+
+                MOVE SPACES TO WS-SHA-DATA
+                STRING "RPTGRP-MEM|" WS-GRP-HASH "|" WS-RPT-SEQ-4 "|"
+                       DTL-TXN-REF "|" WS-GRP-CENTS-15 "|"
+                       DTL-FEE-CODE "|" FUNCTION TRIM(DTL-MEMO TRAILING)
+                    DELIMITED BY SIZE INTO WS-SHA-DATA
+                END-STRING
+                MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-SHA-DATA TRAILING)) TO WS-SHA-LEN
+                CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-GRP-HASH WS-SHA-ERR
+                IF WS-SHA-ERR NOT = 0
+                    MOVE "RPTGRP_MEM_HASH_ERR" TO LK-REASON
+                    PERFORM FAIL-WITH
+                    EXIT PERFORM
+                END-IF
+
+                MOVE 1 TO LN-DONE(WS-I)
+                ADD 1 TO TY-HELD
+                MOVE "H002"      TO WS-CODE
+                MOVE DTL-TXN-REF TO WS-REF
+                MOVE WS-I        TO WS-T
+                PERFORM ADD-REJECT
+            END-IF
+        END-IF
+    END-PERFORM
+    IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
+
+    ADD 1 TO GH-N
+    MOVE WS-GRP-ID-W       TO GH-ID(GH-N)
+    MOVE WS-AGENT          TO GH-AGENT(GH-N)
+    MOVE FG-DR(WS-GRP-G)   TO GH-DR(GH-N)
+    MOVE FG-CR(WS-GRP-G)   TO GH-CR(GH-N)
+    MOVE FG-MNY(WS-GRP-G)  TO GH-MNY-EA(GH-N)
+    MOVE WS-GRP-MEM-CNT    TO GH-CNT(GH-N)
+    MOVE WS-RPT-K          TO GH-K(GH-N)
+    MOVE WS-GRP-HASH       TO GH-DIGEST(GH-N)
+
+    ADD 1 TO PD-N
+    MOVE WS-GRP-ID-W       TO PD-ID(PD-N)
+    MOVE WS-AGENT          TO PD-AGENT(PD-N)
+    MOVE FG-DR(WS-GRP-G)   TO PD-DR(PD-N)
+    MOVE FG-CR(WS-GRP-G)   TO PD-CR(PD-N)
+    MOVE WS-GRP-MNY-TOT    TO PD-MNY(PD-N)
+    MOVE WS-BUS-DATE       TO PD-CREATE(PD-N)
+    COMPUTE WS-L = FUNCTION INTEGER-OF-DATE(WS-BUS-DATE) + 3
+    MOVE FUNCTION DATE-OF-INTEGER(WS-L) TO PD-EXPIRY(PD-N)
+    MOVE "P"               TO PD-ST(PD-N)
+    MOVE SPACES            TO PD-MEMO(PD-N)
+    STRING "RPTGRP|CNT=" WS-RPT-CNT-4 "|K=" WS-RPT-K-3 "|DIG=" WS-GRP-HASH(1:30)
+        DELIMITED BY SIZE INTO PD-MEMO(PD-N)
+    END-STRING
+    INITIALIZE PEND-REC
+    MOVE PD-ID(PD-N)       TO PEND-ID
+    MOVE PD-AGENT(PD-N)    TO PEND-AGENT-ID
+    MOVE PD-DR(PD-N)       TO PEND-DR-ACCT
+    MOVE PD-CR(PD-N)       TO PEND-CR-ACCT
+    MOVE PD-MNY(PD-N)      TO BX-MNY
+    MOVE BX-MNY-V99        TO PEND-AMOUNT
+    MOVE PD-CREATE(PD-N)   TO PEND-CREATE-DATE
+    MOVE PD-EXPIRY(PD-N)   TO PEND-EXPIRY-DATE
+    MOVE PD-ST(PD-N)       TO PEND-STATUS
+    MOVE PD-MEMO(PD-N)     TO PEND-MEMO
+    MOVE PEND-REC          TO PD-RAW(PD-N)
     .
 
 CHECK-FILE.
@@ -1421,7 +2821,7 @@ CHECK-FILE.
                     EXIT PERFORM CYCLE
                 END-IF
                 MOVE HDR-BATCH-SEQ TO WS-HDR-SEQ
-                IF WS-SEQ-IX > 0 AND WS-HDR-SEQ <= AC-SEQ(WS-SEQ-IX)
+                IF WS-SEQ-IX > 0 AND WS-HDR-SEQ <= AC-OPEN-SEQ(WS-SEQ-IX)
                     MOVE 1 TO WS-REPLAY-DUE
                 END-IF
             WHEN "D"
@@ -1586,7 +2986,7 @@ RUN-ONE-DETAIL.
         WHEN "REL"  PERFORM DO-REL
         WHEN "CMP"  PERFORM DO-GROUP
         WHEN "SPL"  PERFORM DO-GROUP
-        WHEN "ROT"  MOVE "E043" TO WS-CODE
+        WHEN "ROT"  PERFORM DO-ROT
         WHEN "APR"  PERFORM DO-OPERATOR
         WHEN "REJ"  PERFORM DO-OPERATOR
         WHEN "FRZ"  PERFORM DO-OPERATOR
@@ -1612,6 +3012,65 @@ RUN-ONE-DETAIL.
     END-IF
     .
 
+DO-ROT.
+    MOVE DTL-EXPIRY-DATE TO WS-ROT-H
+    MOVE DTL-MEMO(1:64)  TO WS-HEX-STR
+    PERFORM CHECK-HEX-64
+    IF WS-ROT-H < 1 OR WS-ROT-H > 10 OR WS-HEX-OK = 0
+        MOVE "E043" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-DR-IX = 0
+        MOVE "E010" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
+    IF AC-AGENT(WS-DR-IX) = "SYSTEM"
+        OR (WS-IS-OPER = 0 AND AC-AGENT(WS-DR-IX) NOT = WS-AGENT)
+        MOVE "E013" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-IS-REVOKED
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > RR-N
+        IF RR-ROOT(WS-J) = DTL-MEMO(1:64)
+            MOVE 1 TO WS-IS-REVOKED
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-IS-REVOKED = 1
+        MOVE "E045" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-PQ-REG-IDX
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > PQ-N
+        IF FUNCTION TRIM(PQ-AGENT(WS-J)) = FUNCTION TRIM(AC-AGENT(WS-DR-IX))
+            MOVE WS-J TO WS-PQ-REG-IDX
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-PQ-REG-IDX = 0 AND PQ-N < 64
+        ADD 1 TO PQ-N
+        MOVE PQ-N TO WS-PQ-REG-IDX
+        MOVE AC-AGENT(WS-DR-IX) TO PQ-AGENT(WS-PQ-REG-IDX)
+    END-IF
+    IF WS-PQ-REG-IDX = 0
+        MOVE "E043" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
+    MOVE WS-ROT-H       TO PQ-HEIGHT(WS-PQ-REG-IDX)
+    MOVE DTL-MEMO(1:64) TO PQ-ROOT(WS-PQ-REG-IDX)
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > AC-N
+        IF AC-AGENT(WS-J) = AC-AGENT(WS-DR-IX)
+            MOVE 0 TO AC-SEQ(WS-J)
+        END-IF
+    END-PERFORM
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > RP-N
+        IF FUNCTION TRIM(RP-AGENT(WS-J)) = FUNCTION TRIM(AC-AGENT(WS-DR-IX))
+            MOVE SPACES TO RP-AGENT(WS-J) RP-HASH(WS-J)
+            MOVE 0 TO RP-SEQ(WS-J)
+        END-IF
+    END-PERFORM
+    .
+
 CHECK-USED-REF.
     IF WS-TXN NOT = "XFR" AND WS-TXN NOT = "HLD" AND WS-TXN NOT = "CMP"
         AND WS-TXN NOT = "SPL"
@@ -1624,10 +3083,21 @@ CHECK-USED-REF.
         END-IF
     END-PERFORM
     PERFORM VARYING WS-U FROM 1 BY 1 UNTIL WS-U > PD-N
-        IF PD-ID(WS-U) = WS-REF AND PD-AGENT(WS-U) = WS-AGENT AND PD-ST(WS-U) = "P"
+        IF PD-AGENT(WS-U) = WS-AGENT AND PD-ST(WS-U) = "P"
             AND PD-EXPIRY(WS-U) >= WS-BUS-DATE
-            MOVE "E035" TO WS-CODE
-            EXIT PARAGRAPH
+            IF PD-ID(WS-U) = WS-REF
+                MOVE "E035" TO WS-CODE
+                EXIT PARAGRAPH
+            END-IF
+            IF PD-MEMO(WS-U)(1:7) = "RPTGRP|"
+                PERFORM VARYING WS-GRP-M FROM 1 BY 1 UNTIL WS-GRP-M > GM-N
+                    IF GM-GRP-ID(WS-GRP-M) = PD-ID(WS-U)
+                        AND GM-TXN-REF(WS-GRP-M) = WS-REF
+                        MOVE "E035" TO WS-CODE
+                        EXIT PARAGRAPH
+                    END-IF
+                END-PERFORM
+            END-IF
         END-IF
     END-PERFORM
     .
@@ -1797,7 +3267,7 @@ ADD-PENDING.
     MOVE PD-CREATE(PD-N) TO PEND-CREATE-DATE
     MOVE PD-EXPIRY(PD-N) TO PEND-EXPIRY-DATE
     MOVE PD-ST(PD-N)     TO PEND-STATUS
-    MOVE DTL-MEMO(1:56)  TO PEND-MEMO
+    MOVE DTL-MEMO(1:56)  TO PEND-MEMO PD-MEMO(PD-N)
     MOVE PEND-REC        TO PD-RAW(PD-N)
     .
 
@@ -2019,6 +3489,10 @@ DO-APR.
     IF WS-CODE NOT = SPACES
         EXIT PARAGRAPH
     END-IF
+    IF PD-MEMO(WS-HX)(1:7) = "RPTGRP|"
+        PERFORM APPROVE-REPEAT-GROUP
+        EXIT PARAGRAPH
+    END-IF
     MOVE "A"            TO PD-ST(WS-HX)
     MOVE PD-DR(WS-HX)   TO PL-DR
     MOVE PD-CR(WS-HX)   TO PL-CR
@@ -2028,6 +3502,86 @@ DO-APR.
     MOVE PD-AGENT(WS-HX) TO PL-AGENT
     MOVE "HITL"         TO PL-SRC
     PERFORM POST-PAIR
+    .
+
+APPROVE-REPEAT-GROUP.
+    MOVE 0 TO WS-GRP-IDX
+    PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > GH-N
+        IF GH-ID(WS-J) = PD-ID(WS-HX)
+            MOVE WS-J TO WS-GRP-IDX
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-GRP-IDX = 0
+        MOVE "E034" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
+    MOVE GH-MNY-EA(WS-GRP-IDX) TO WS-GRP-CENTS-15
+    MOVE GH-CNT(WS-GRP-IDX)    TO WS-RPT-CNT-4
+    MOVE GH-K(WS-GRP-IDX)      TO WS-RPT-K-DISP
+    MOVE "M" TO WS-SHA-MODE
+    MOVE SPACES TO WS-SHA-DATA
+    STRING "RPTGRP-V1|" GH-ID(WS-GRP-IDX) "|" GH-AGENT(WS-GRP-IDX) "|"
+           GH-DR(WS-GRP-IDX) "|" GH-CR(WS-GRP-IDX) "|"
+           WS-GRP-CENTS-15 "|" WS-RPT-CNT-4 "|" WS-RPT-K-DISP
+        DELIMITED BY SIZE INTO WS-SHA-DATA
+    END-STRING
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-SHA-DATA TRAILING)) TO WS-SHA-LEN
+    CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-GRP-HASH WS-SHA-ERR
+    IF WS-SHA-ERR NOT = 0
+        MOVE "RPTGRP_APR_HASH_ERR" TO LK-REASON
+        PERFORM FAIL-WITH
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE 0 TO WS-GRP-MEM-CNT WS-GRP-MNY-TOT WS-GRP-OVER
+    PERFORM VARYING WS-GRP-M FROM 1 BY 1 UNTIL WS-GRP-M > GM-N
+        IF GM-GRP-ID(WS-GRP-M) = PD-ID(WS-HX)
+            ADD 1 TO WS-GRP-MEM-CNT
+            MOVE GM-SEQ(WS-GRP-M) TO WS-RPT-SEQ-4
+            MOVE GM-MNY(WS-GRP-M) TO WS-GRP-CENTS-15
+            ADD GM-MNY(WS-GRP-M) TO WS-GRP-MNY-TOT
+                ON SIZE ERROR MOVE 1 TO WS-GRP-OVER
+            END-ADD
+            MOVE SPACES TO WS-SHA-DATA
+            STRING "RPTGRP-MEM|" WS-GRP-HASH "|" WS-RPT-SEQ-4 "|"
+                   GM-TXN-REF(WS-GRP-M) "|" WS-GRP-CENTS-15 "|"
+                   GM-FEE-CODE(WS-GRP-M) "|" FUNCTION TRIM(GM-MEMO(WS-GRP-M) TRAILING)
+                DELIMITED BY SIZE INTO WS-SHA-DATA
+            END-STRING
+            MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-SHA-DATA TRAILING)) TO WS-SHA-LEN
+            CALL "SHA256" USING WS-SHA-MODE WS-SHA-DATA WS-SHA-LEN WS-GRP-HASH WS-SHA-ERR
+            IF WS-SHA-ERR NOT = 0
+                MOVE "RPTGRP_APR_MEM_ERR" TO LK-REASON
+                PERFORM FAIL-WITH
+                EXIT PERFORM
+            END-IF
+        END-IF
+    END-PERFORM
+    IF WS-FAIL = 1 EXIT PARAGRAPH END-IF
+
+    IF WS-GRP-OVER = 1
+        OR WS-GRP-MEM-CNT NOT = GH-CNT(WS-GRP-IDX)
+        OR WS-GRP-MNY-TOT NOT = PD-MNY(WS-HX)
+        OR WS-GRP-HASH NOT = GH-DIGEST(WS-GRP-IDX)
+        OR WS-GRP-HASH(1:30) NOT = PD-MEMO(WS-HX)(27:30)
+        MOVE "E034" TO WS-CODE
+        EXIT PARAGRAPH
+    END-IF
+
+    MOVE "A" TO PD-ST(WS-HX)
+    PERFORM VARYING WS-GRP-M FROM 1 BY 1 UNTIL WS-GRP-M > GM-N
+        IF GM-GRP-ID(WS-GRP-M) = PD-ID(WS-HX)
+            MOVE PD-DR(WS-HX)         TO PL-DR
+            MOVE PD-CR(WS-HX)         TO PL-CR
+            MOVE GM-MNY(WS-GRP-M)     TO PL-MNY
+            MOVE GM-TXN-REF(WS-GRP-M) TO PL-REF
+            MOVE "APR"                TO PL-CODE
+            MOVE PD-AGENT(WS-HX)      TO PL-AGENT
+            MOVE "HITL"               TO PL-SRC
+            PERFORM POST-PAIR
+        END-IF
+    END-PERFORM
     .
 
 DO-REJ.
@@ -2122,7 +3676,7 @@ DO-OPN.
         MOVE "RSRV" TO AC-TIER(AC-N)
     END-IF
     MOVE "A" TO AC-ST(AC-N)
-    MOVE 0 TO AC-MNY(AC-N) AC-SEQ(AC-N) AC-POSTS(AC-N)
+    MOVE 0 TO AC-MNY(AC-N) AC-SEQ(AC-N) AC-OPEN-SEQ(AC-N) AC-POSTS(AC-N)
               AC-MNY-USED(AC-N) AC-MNY-GRP(AC-N)
     MOVE WS-MNY TO AC-MNY-TXNCAP(AC-N)
     MOVE DTL-MEMO(41:8) TO WS-LIM-UNITS
@@ -3009,11 +4563,152 @@ COMPARE-PENDING.
                         DELIMITED BY SIZE INTO LK-REASON
                     PERFORM FAIL-WITH
                 END-IF
+                IF WS-FAIL = 0
+                    AND (PD-MEMO(WS-K)(1:7) = "RPTGRP|" OR PEND-MEMO(1:7) = "RPTGRP|")
+                    AND PD-MEMO(WS-K) NOT = PEND-MEMO
+                    STRING "PENDING_RPTGRP_MEMO_MISMATCH:" FUNCTION TRIM(PD-ID(WS-K))
+                        DELIMITED BY SIZE INTO LK-REASON
+                    PERFORM FAIL-WITH
+                END-IF
         END-READ
     END-PERFORM
     CLOSE TEXT-FILE
     IF WS-FAIL = 0 AND WS-K NOT = PD-N
         MOVE "PENDING_COUNT_MISMATCH" TO LK-REASON
+        PERFORM FAIL-WITH
+    END-IF
+    .
+
+COMPARE-GROUPS.
+    MOVE SPACES TO WS-PATH
+    STRING "master/groups.g" WS-CUR-STR DELIMITED BY SIZE INTO WS-PATH
+    OPEN INPUT TEXT-FILE
+    IF WS-FSTAT NOT = "00"
+        MOVE "CANNOT_OPEN_NEW_GROUPS" TO LK-REASON
+        PERFORM FAIL-WITH
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-EOF
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > GH-N OR WS-FAIL = 1
+        MOVE 0 TO WS-GRP-KEEP
+        IF WS-IS-CLOSE = 1
+            MOVE 1 TO WS-GRP-KEEP
+        ELSE
+            PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > PD-N
+                IF PD-ID(WS-J) = GH-ID(WS-I)
+                    MOVE 1 TO WS-GRP-KEEP
+                    EXIT PERFORM
+                END-IF
+            END-PERFORM
+        END-IF
+        IF WS-GRP-KEEP = 1
+            MOVE GH-MNY-EA(WS-I) TO WS-GRP-CENTS-15
+            MOVE GH-CNT(WS-I)    TO WS-RPT-CNT-4
+            MOVE GH-K(WS-I)      TO WS-RPT-K-DISP
+            MOVE SPACES TO WS-GRP-EXP-LINE
+            STRING "GRP-HDR|" GH-ID(WS-I) "|" GH-AGENT(WS-I) "|"
+                   GH-DR(WS-I) "|" GH-CR(WS-I) "|" WS-GRP-CENTS-15 "|"
+                   WS-RPT-CNT-4 "|" WS-RPT-K-DISP "|" GH-DIGEST(WS-I)
+                DELIMITED BY SIZE INTO WS-GRP-EXP-LINE
+            END-STRING
+            PERFORM READ-NEXT-GROUP-LINE
+            IF WS-FAIL = 0 AND FD-TEXT-REC NOT = WS-GRP-EXP-LINE
+                STRING "GROUPS_HDR_MISMATCH:" FUNCTION TRIM(GH-ID(WS-I))
+                    DELIMITED BY SIZE INTO LK-REASON
+                PERFORM FAIL-WITH
+            END-IF
+            PERFORM VARYING WS-GRP-M FROM 1 BY 1 UNTIL WS-GRP-M > GM-N OR WS-FAIL = 1
+                IF GM-GRP-ID(WS-GRP-M) = GH-ID(WS-I)
+                    MOVE GM-SEQ(WS-GRP-M) TO WS-RPT-SEQ-4
+                    MOVE GM-MNY(WS-GRP-M) TO WS-GRP-CENTS-15
+                    MOVE SPACES TO WS-GRP-EXP-LINE
+                    STRING "GRP-MEM|" GM-GRP-ID(WS-GRP-M) "|" WS-RPT-SEQ-4 "|"
+                           GM-REC-NO(WS-GRP-M) "|" GM-TXN-REF(WS-GRP-M) "|"
+                           WS-GRP-CENTS-15 "|" GM-FEE-CODE(WS-GRP-M) "|"
+                           FUNCTION TRIM(GM-MEMO(WS-GRP-M) TRAILING)
+                        DELIMITED BY SIZE INTO WS-GRP-EXP-LINE
+                    END-STRING
+                    PERFORM READ-NEXT-GROUP-LINE
+                    IF WS-FAIL = 0 AND FD-TEXT-REC NOT = WS-GRP-EXP-LINE
+                        STRING "GROUPS_MEM_MISMATCH:" FUNCTION TRIM(GM-TXN-REF(WS-GRP-M))
+                            DELIMITED BY SIZE INTO LK-REASON
+                        PERFORM FAIL-WITH
+                    END-IF
+                END-IF
+            END-PERFORM
+        END-IF
+    END-PERFORM
+    IF WS-FAIL = 0
+        PERFORM UNTIL WS-EOF = 1
+            MOVE SPACES TO FD-TEXT-REC
+            READ TEXT-FILE
+                AT END MOVE 1 TO WS-EOF
+                NOT AT END
+                    IF FD-TEXT-REC NOT = SPACES
+                        MOVE "GROUPS_EXTRA_ROW" TO LK-REASON
+                        PERFORM FAIL-WITH
+                        EXIT PERFORM
+                    END-IF
+            END-READ
+        END-PERFORM
+    END-IF
+    CLOSE TEXT-FILE
+    .
+
+READ-NEXT-GROUP-LINE.
+    PERFORM UNTIL WS-EOF = 1
+        MOVE SPACES TO FD-TEXT-REC
+        READ TEXT-FILE
+            AT END
+                MOVE 1 TO WS-EOF
+                MOVE "GROUPS_MISSING_ROW" TO LK-REASON
+                PERFORM FAIL-WITH
+                EXIT PERFORM
+            NOT AT END
+                IF FD-TEXT-REC NOT = SPACES
+                    EXIT PERFORM
+                END-IF
+        END-READ
+    END-PERFORM
+    .
+
+COMPARE-PQ-KEYS.
+    MOVE SPACES TO WS-PATH
+    STRING "master/pq-keys.g" WS-CUR-STR DELIMITED BY SIZE INTO WS-PATH
+    OPEN INPUT TEXT-FILE
+    IF WS-FSTAT NOT = "00"
+        MOVE "CANNOT_OPEN_NEW_PQ_KEYS" TO LK-REASON
+        PERFORM FAIL-WITH
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 0 TO WS-EOF WS-K
+    PERFORM UNTIL WS-EOF = 1 OR WS-FAIL = 1
+        MOVE SPACES TO FD-TEXT-REC
+        READ TEXT-FILE
+            AT END MOVE 1 TO WS-EOF
+            NOT AT END
+                IF FD-TEXT-REC = SPACES EXIT PERFORM CYCLE END-IF
+                ADD 1 TO WS-K
+                IF WS-K > PQ-N
+                    MOVE "PQ_KEYS_EXTRA_ROW" TO LK-REASON
+                    PERFORM FAIL-WITH
+                    EXIT PERFORM
+                END-IF
+                MOVE SPACES TO WS-EXP-STR
+                STRING PQ-AGENT(WS-K) "|" PQ-HEIGHT(WS-K) "|" PQ-ROOT(WS-K)
+                    DELIMITED BY SIZE INTO WS-EXP-STR
+                END-STRING
+                IF FD-TEXT-REC(1:80) NOT = WS-EXP-STR(1:80)
+                    OR FD-TEXT-REC(81:) NOT = SPACES
+                    STRING "PQ_KEYS_MISMATCH:" FUNCTION TRIM(PQ-AGENT(WS-K))
+                        DELIMITED BY SIZE INTO LK-REASON
+                    PERFORM FAIL-WITH
+                END-IF
+        END-READ
+    END-PERFORM
+    CLOSE TEXT-FILE
+    IF WS-FAIL = 0 AND WS-K NOT = PQ-N
+        MOVE "PQ_KEYS_COUNT_MISMATCH" TO LK-REASON
         PERFORM FAIL-WITH
     END-IF
     .

@@ -92,6 +92,30 @@ MAIN-PARA.
     MOVE "NIST FIPS 202 SHA3-512 file mode 'abc'" TO WS-LABEL
     PERFORM RUN-AND-CHECK
 
+    *> Vector 7: Streaming I/U/E over 112-byte vector (40 + 40 + 32 bytes across 72-byte rate)
+    MOVE "I" TO WS-MODE
+    MOVE "abcdefghbcdefghicdefghijdefghijkefghijkl" TO WS-DATA
+    MOVE 40 TO WS-LEN
+    CALL "SHA3-512" USING WS-MODE WS-DATA WS-LEN WS-HEX-OUT WS-ERR
+    IF WS-ERR = 0
+        MOVE "U" TO WS-MODE
+        MOVE "fghijklmghijklmnhijklmnoijklmnopjklmnopq" TO WS-DATA
+        MOVE 40 TO WS-LEN
+        CALL "SHA3-512" USING WS-MODE WS-DATA WS-LEN WS-HEX-OUT WS-ERR
+    END-IF
+    MOVE "E" TO WS-MODE
+    MOVE "klmnopqrlmnopqrsmnopqrstnopqrstu" TO WS-DATA
+    MOVE 32 TO WS-LEN
+    MOVE "afebb2ef542e6579c50cad06d2e578f9f8dd6881d7dc824d26360feebf18a4fa73e3261122948efcfd492e74e82e2189ed0fb440d187f382270cb455f21dd185"
+        TO WS-HEX-EXP
+    MOVE "NIST FIPS 202 SHA3-512 streaming I/U/E 112-byte" TO WS-LABEL
+    IF WS-ERR = 0
+        PERFORM RUN-AND-CHECK
+    ELSE
+        ADD 1 TO WS-FAIL
+        DISPLAY "FAIL: " FUNCTION TRIM(WS-LABEL) " stream err=" WS-ERR
+    END-IF
+
     DISPLAY "TEST-SHA3-512 SUMMARY: pass=" WS-PASS " fail=" WS-FAIL
     IF WS-FAIL > 0
         MOVE 1 TO RETURN-CODE

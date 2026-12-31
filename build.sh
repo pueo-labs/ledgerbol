@@ -5030,22 +5030,273 @@ PY
             grep -q 'requires MF-VER|4' <<< "$out" || { echo "FAIL: unexpected error: $out"; exit 1; }
         )
 
-        # Negative Control 10: --decisions on MF-VER|4 ledger with PQ keys active -> MUST FAIL closed
-        cp -a negbase neg-pq
+        # Negative Control 10: Unsealed MF-VER|4 PQ ledger (non-empty master/pq-keys.g without INBOX-CFG|PQ-KEYS) -> MUST FAIL closed
+        cp -a negbase neg-pq-unsealed
         (
-            cd neg-pq
-            printf 'PQ-KEY|RESEARCHER|04|%s\n' "$(printf '0%.0s' {1..64})" > master/pq-keys.g0002
+            cd neg-pq-unsealed
+            printf 'RESEARCHER  |04|%s\n' "$(printf 'a%.0s' {1..64})" > master/pq-keys.g0002
             reseal_mf_v4 0002
             "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
             set +e
             out="$("$ROOT_DIR/bin/ledgerbol-verify" --decisions 2>&1)"
             rc=$?
             set -e
-            if [ "$rc" -eq 0 ]; then echo "FAIL: --decisions did not fail closed on PQ keys"; exit 1; fi
-            grep -q 'PQ_AUTH_UNSUPPORTED' <<< "$out" || { echo "FAIL: expected PQ_AUTH_UNSUPPORTED, got: $out"; exit 1; }
+            if [ "$rc" -eq 0 ]; then echo "FAIL: --decisions accepted unsealed pq-keys.g0002"; exit 1; fi
+            grep -q 'PQ_KEYS_EXTRA_ROW' <<< "$out" || { echo "FAIL: expected PQ_KEYS_EXTRA_ROW, got: $out"; exit 1; }
         )
 
-        echo "PASS: #36 sealed agent inputs (MF-VER|4 lifecycle, 10-night sim-gen, close, 10 negative controls)"
+        # --- Part 4: Full PQ auth, RFC 8554 LMS, M-of-N quorum, POLICY|STRICT, revocations & ROT (E040/E041/E043/E045/E046/E047) ---
+        mkdir -p pqbank/inbox pqbank/master pqbank/reports/advice pqbank/schedules pqbank/custody
+        (
+            cd pqbank
+            "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+            printf 'SEAL-INPUTS|1\n' > schedules/seal-inputs.dat
+            printf 'seed-res-lms-test-vector-001-deterministic-key-material\n' > custody/res.seed
+            printf 'seed-res-rot-test-vector-002-deterministic-key-material\n' > custody/res2.seed
+            printf 'seed-cod-llms-test-vector-003-deterministic-key-material\n' > custody/cod.seed
+            printf 'seed-op1-quorum-test-vec-004-deterministic-key-material\n' > custody/op1.seed
+            printf 'seed-op2-quorum-test-vec-005-deterministic-key-material\n' > custody/op2.seed
+            printf 'seed-op3-quorum-test-vec-006-deterministic-key-material\n' > custody/op3.seed
+
+            "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN-SAFE custody/res.seed  custody/res.state  05 custody/res.pub >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN-SAFE custody/res2.seed custody/res2.state 05 custody/res2.pub >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN-SAFE custody/cod.seed  custody/cod.state  01 custody/cod.pub L-LMS >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN-SAFE custody/op1.seed  custody/op1.state  05 custody/op1.pub >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN-SAFE custody/op2.seed  custody/op2.state  01 custody/op2.pub L-LMS >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-pq" KEYGEN-SAFE custody/op3.seed  custody/op3.state  01 custody/op3.pub L-LMS >/dev/null
+
+            res_root="$(head -1 custody/res.pub | cut -d'|' -f3)"
+            res2_root="$(head -1 custody/res2.pub | cut -d'|' -f3)"
+            cod_root="$(head -1 custody/cod.pub | cut -d'|' -f3)"
+            op1_root="$(head -1 custody/op1.pub | cut -d'|' -f3)"
+            op2_root="$(head -1 custody/op2.pub | cut -d'|' -f3)"
+            op3_root="$(head -1 custody/op3.pub | cut -d'|' -f3)"
+
+            printf 'RESEARCHER  |05|%s\n' "$res_root" >  schedules/pq-keys.dat
+            printf 'CODER       |01|%s\n' "$cod_root" >> schedules/pq-keys.dat
+            {
+                printf 'Q-HDR|02|03\n'
+                printf 'Q-KEY|OP-ALPHA    |05|%s\n' "$op1_root"
+                printf 'Q-KEY|OP-BETA     |01|%s\n' "$op2_root"
+                printf 'Q-KEY|OP-GAMMA    |01|%s\n' "$op3_root"
+            } > schedules/quorum.dat
+            {
+                printf 'POLICY|STRICT\n'
+                printf 'LEDGER-ID|LEDGERBOL-SYNTHETIC-V3\n'
+                printf 'REQUIRE-V2|Y\n'
+                printf 'REQUIRE-TRIPLE-HASH|Y\n'
+            } > schedules/pq-policy.dat
+
+            # Night 1 (g0001):
+            # - RESEARCHER: valid RFC 8554 v2 LMS signature (passes)
+            # - CODER: v1 downgrade rejected (E047)
+            # - REVIEWER: unregistered under POLICY|STRICT rejected (E047)
+            # - OPERATOR: only 1 of 2 quorum signatures rejected (E041)
+            printf 'H|RESEARCHER|1|20261202|20000001\nD|PQ-OK-1|XFR|20000001|20000002|D|10.00|0|NONE|VALID RFC 8554 LMS V2\n' > p.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD p.pipe inbox/RESEARCHER.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-pq" SIGN-SAFE custody/res.seed custody/res.state 05 RESEARCHER LEDGERBOL-SYNTHETIC-V3 INBOX-BATCH 20261210 inbox/RESEARCHER.txn inbox/RESEARCHER.sig >/dev/null
+
+            printf 'H|CODER|1|20261202|20000002\nD|PQ-DG-1|XFR|20000002|20000001|D|5.00|0|NONE|V1 DOWNGRADE\n' > p.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD p.pipe inbox/CODER.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-pq" SIGN "seed-cod-llms-test-vector-003-deterministic-key-material" 01 0000 CODER inbox/CODER.txn inbox/CODER.sig >/dev/null
+
+            printf 'H|REVIEWER|1|20261202|20000003\nD|PQ-UNREG|XFR|20000003|20000001|D|5.00|0|NONE|STRICT REJECT\n' > p.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD p.pipe inbox/REVIEWER.txn >/dev/null
+
+            printf 'H|OPERATOR|1|20261202|12000000\nD|QRM-FAIL|FRZ|20000003|00000000| |0.00|0|NONE|ONLY 1 SIGNER\n' > p.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD p.pipe inbox/OPERATOR.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-pq" SIGN-SAFE custody/op1.seed custody/op1.state 05 OP-ALPHA LEDGERBOL-SYNTHETIC-V3 INBOX-BATCH 20261210 inbox/OPERATOR.txn inbox/OPERATOR.sig >/dev/null
+
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+            grep -q 'E047' master/rejects.g0001 || { echo "FAIL: expected E047 in g0001"; exit 1; }
+            grep -q 'E041' master/rejects.g0001 || { echo "FAIL: expected E041 in g0001"; exit 1; }
+            rm -f inbox/*
+
+            # Night 2 (g0002):
+            # - CODER: expired v2 envelope (E046)
+            # - RESEARCHER: tampered signature body (E040)
+            # - OPERATOR: valid 2-of-3 quorum (OP-ALPHA RFC 8554 + OP-BETA L-LMS) with bad ROT (E043) + valid ROT for RESEARCHER
+            printf 'H|CODER|1|20261203|20000002\nD|PQ-EXP-1|XFR|20000002|20000001|D|5.00|0|NONE|EXPIRED V2\n' > p.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD p.pipe inbox/CODER.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-pq" SIGN-SAFE custody/cod.seed custody/cod.state 01 CODER LEDGERBOL-SYNTHETIC-V3 INBOX-BATCH 20261202 inbox/CODER.txn inbox/CODER.sig >/dev/null
+
+            printf 'H|RESEARCHER|2|20261203|20000001\nD|PQ-BAD-SIG|XFR|20000001|20000002|D|7.00|0|NONE|FORGED SIG\n' > p.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD p.pipe inbox/RESEARCHER.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-pq" SIGN-SAFE custody/res.seed custody/res.state 05 RESEARCHER LEDGERBOL-SYNTHETIC-V3 INBOX-BATCH 20261210 inbox/RESEARCHER.txn inbox/RESEARCHER.sig >/dev/null
+            sed '0,/SIG-LMS|/{s/SIG-LMS|./SIG-LMS|z/}' inbox/RESEARCHER.sig > inbox/RESEARCHER.sig.bad
+            mv inbox/RESEARCHER.sig.bad inbox/RESEARCHER.sig
+
+            {
+                printf 'H|OPERATOR|1|20261203|12000000\n'
+                printf 'D|ROT-BAD|ROT|20000001|00000000| |0.00|99|NONE|%s\n' "$res2_root"
+                printf 'D|ROT-OK|ROT|20000001|00000000| |0.00|5|NONE|%s\n' "$res2_root"
+            } > p.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD p.pipe inbox/OPERATOR.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-pq" SIGN-SAFE custody/op1.seed custody/op1.state 05 OP-ALPHA LEDGERBOL-SYNTHETIC-V3 INBOX-BATCH 20261210 inbox/OPERATOR.txn inbox/OPERATOR.sig >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-pq" SIGN-SAFE custody/op2.seed custody/op2.state 01 OP-BETA  LEDGERBOL-SYNTHETIC-V3 INBOX-BATCH 20261210 inbox/OPERATOR.txn inbox/OPERATOR.sig APPEND >/dev/null
+
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+            grep -q 'E046' master/rejects.g0002 || { echo "FAIL: expected E046 in g0002"; exit 1; }
+            grep -q 'E040' master/rejects.g0002 || { echo "FAIL: expected E040 in g0002"; exit 1; }
+            grep -q 'E043' master/rejects.g0002 || { echo "FAIL: expected E043 in g0002"; exit 1; }
+            rm -f inbox/*
+
+            # Night 3 (g0003):
+            # - Revoke CODER key root in schedules/revoked.dat -> CODER gets E045
+            # - RESEARCHER signs seq=1 leaf=0 under newly rotated key res2_root -> posts cleanly!
+            printf 'REV-ROOT|%s\n' "$cod_root" > schedules/revoked.dat
+            printf 'H|CODER|1|20261204|20000002\nD|PQ-REV-1|XFR|20000002|20000001|D|4.00|0|NONE|REVOKED ROOT\n' > p.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD p.pipe inbox/CODER.txn >/dev/null
+
+            printf 'H|RESEARCHER|1|20261204|20000001\nD|PQ-ROT-OK|XFR|20000001|20000002|D|12.00|0|NONE|POST ROTATION LEAF 0\n' > p.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD p.pipe inbox/RESEARCHER.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-pq" SIGN-SAFE custody/res2.seed custody/res2.state 05 RESEARCHER LEDGERBOL-SYNTHETIC-V3 INBOX-BATCH 20261210 inbox/RESEARCHER.txn inbox/RESEARCHER.sig >/dev/null
+
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261204 >/dev/null
+            grep -q 'E045' master/rejects.g0003 || { echo "FAIL: expected E045 in g0003"; exit 1; }
+            rm -f inbox/*
+
+            # Night 4 (g0004): Period-end close carries forward pq-keys.g under MF-VER|4
+            "$ROOT_DIR/bin/ledgerbol-close" 20261204 >/dev/null
+
+            # Delete ALL live inbox/, schedules/, and custody/: --decisions MUST pass purely from master/!
+            rm -rf inbox/* schedules/* custody
+            "$ROOT_DIR/bin/ledgerbol-verify" --decisions >/dev/null
+        )
+
+        # Negative Controls 11-12 on PQ bank:
+        # NC11: Resealed forged master/pq-keys.g0003 root swap -> plain PASS, --decisions FAIL
+        cp -a pqbank neg-pq-root-swap
+        (
+            cd neg-pq-root-swap
+            sed 's/RESEARCHER  |05|./RESEARCHER  |05|f/' master/pq-keys.g0003 > master/pq-keys.g0003.new
+            if cmp -s master/pq-keys.g0003 master/pq-keys.g0003.new; then
+                sed 's/RESEARCHER  |05|./RESEARCHER  |05|0/' master/pq-keys.g0003 > master/pq-keys.g0003.new
+            fi
+            mv master/pq-keys.g0003.new master/pq-keys.g0003
+            reseal_mf_v4 0003
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+            set +e
+            out="$("$ROOT_DIR/bin/ledgerbol-verify" --decisions 2>&1)"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then echo "FAIL: --decisions missed resealed pq-keys.g0003 root forgery"; exit 1; fi
+            grep -q 'PQ_KEYS_MISMATCH' <<< "$out" || { echo "FAIL: expected PQ_KEYS_MISMATCH, got: $out"; exit 1; }
+        )
+
+        # NC12: Resealed forged INBOX-CFG payload edit in inbox.g0001 -> plain PASS, --decisions FAIL
+        cp -a pqbank neg-pq-cfg-tamper
+        (
+            cd neg-pq-cfg-tamper
+            sed 's/C|POLICY|STRICT|/C|REQUIRE-V2|N|/' master/inbox.g0001 > master/inbox.g0001.new
+            mv master/inbox.g0001.new master/inbox.g0001
+            reseal_mf_v4 0001
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+            set +e
+            out="$("$ROOT_DIR/bin/ledgerbol-verify" --decisions 2>&1)"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then echo "FAIL: --decisions missed resealed INBOX-CFG tamper"; exit 1; fi
+            grep -q 'INBOX_CFG_SHA256_MISMATCH' <<< "$out" || { echo "FAIL: expected INBOX_CFG_SHA256_MISMATCH, got: $out"; exit 1; }
+        )
+
+        # --- Part 5: Full H002 repeating-group hold lifecycle (hold, same-day cross-close, E035, APR, REJ, close) ---
+        mkdir -p grpbank/inbox grpbank/master grpbank/reports/advice grpbank/schedules
+        (
+            cd grpbank
+            "$ROOT_DIR/bin/ledgerbol-init" 20261201 >/dev/null
+            printf 'REPEAT-HOLD|3\n' > schedules/repeat-hold.dat
+            printf 'SEAL-INPUTS|1\n' > schedules/seal-inputs.dat
+
+            # Night 1 (g0001): ROGUE-BOT sends 6x9.00 (H002 -> GRP-0001-001) + 2x7.00 (posted)
+            {
+                printf 'H|ROGUE-BOT|1|20261202|20000007\n'
+                printf 'D|DRIP-0001|XFR|20000007|20000006|D|9.00|0|NONE|SMALL 1\n'
+                printf 'D|DRIP-0002|XFR|20000007|20000006|D|9.00|0|NONE|SMALL 2\n'
+                printf 'D|DRIP-0003|XFR|20000007|20000006|D|9.00|0|NONE|SMALL 3\n'
+                printf 'D|DRIP-0004|XFR|20000007|20000006|D|9.00|0|NONE|SMALL 4\n'
+                printf 'D|DRIP-0005|XFR|20000007|20000006|D|9.00|0|NONE|SMALL 5\n'
+                printf 'D|DRIP-0006|XFR|20000007|20000006|D|9.00|0|NONE|SMALL 6\n'
+                printf 'D|PAIR-0001|XFR|20000007|20000006|D|7.00|0|NONE|TWO OK 1\n'
+                printf 'D|PAIR-0002|XFR|20000007|20000006|D|7.00|0|NONE|TWO OK 2\n'
+            } > p.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD p.pipe inbox/ROGUE-BOT.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+            grep -q 'H002' master/rejects.g0001 || { echo "FAIL: expected H002 in grpbank g0001"; exit 1; }
+            rm -f inbox/*
+
+            # Night 2 (g0002, same business date 20261202): 2 more x 7.00 pushes day count to 4 > 3 (GRP-0002-001)
+            # plus retry of open group member DRIP-0001 (E035)
+            {
+                printf 'H|ROGUE-BOT|2|20261202|20000007\n'
+                printf 'D|PAIR-0003|XFR|20000007|20000006|D|7.00|0|NONE|SAME DAY 3\n'
+                printf 'D|PAIR-0004|XFR|20000007|20000006|D|7.00|0|NONE|SAME DAY 4\n'
+                printf 'D|DRIP-0001|XFR|20000007|20000006|D|5.00|0|NONE|OPEN GRP MEMBER E035\n'
+            } > p.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD p.pipe inbox/ROGUE-BOT.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261202 >/dev/null
+            grep -q 'E035' master/rejects.g0002 || { echo "FAIL: expected E035 on open group member in g0002"; exit 1; }
+            rm -f inbox/*
+
+            # Night 3 (g0003): OPERATOR approves GRP-0001-001 (with real PEND-DIGEST) and denies GRP-0002-001
+            grp1_dig="$(python3 - <<'PY'
+import hashlib, pathlib
+for line in pathlib.Path("master/pending.g0002").read_text().splitlines():
+    if line.startswith("GRP-0001-001"):
+        rec = line.ljust(128).encode("ascii")[:128]
+        print(hashlib.sha256(b"PEND-V1|" + rec).hexdigest())
+        break
+PY
+)"
+            {
+                printf 'H|OPERATOR|1|20261203|12000000\n'
+                printf 'D|GRP-0001-001|APR|20000007|20000006| |0.00|0|NONE|%s\n' "$grp1_dig"
+                printf 'D|GRP-0002-001|REJ|20000007|20000006| |0.00|0|NONE|DENY PAIR GROUP\n'
+            } > p.pipe
+            "$ROOT_DIR/bin/ledgerbol-inbox" BUILD p.pipe inbox/OPERATOR.txn >/dev/null
+            "$ROOT_DIR/bin/ledgerbol-batch" 20261203 >/dev/null
+            rm -f inbox/*
+
+            # Night 4 (g0004): period-end close
+            "$ROOT_DIR/bin/ledgerbol-close" 20261203 >/dev/null
+
+            rm -rf inbox/* schedules/*
+            "$ROOT_DIR/bin/ledgerbol-verify" --decisions >/dev/null
+        )
+
+        # Negative Control 13: Resealed forged master/groups.g0001 member memo edit -> plain PASS, --decisions FAIL
+        cp -a grpbank neg-grp-tamper
+        (
+            cd neg-grp-tamper
+            sed 's/SMALL 1/TAMPER1/' master/groups.g0001 > master/groups.g0001.new
+            mv master/groups.g0001.new master/groups.g0001
+            reseal_mf_v4 0001
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+            set +e
+            out="$("$ROOT_DIR/bin/ledgerbol-verify" --decisions 2>&1)"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then echo "FAIL: --decisions missed resealed groups.g0001 member forgery"; exit 1; fi
+            grep -q 'GROUPS_MEM_MISMATCH' <<< "$out" || { echo "FAIL: expected GROUPS_MEM_MISMATCH, got: $out"; exit 1; }
+        )
+
+        # Negative Control 14: Resealed forged H002 reject suppression (drop H002 row) -> plain PASS, --decisions FAIL
+        cp -a grpbank neg-h002-drop
+        (
+            cd neg-h002-drop
+            grep -v 'DRIP-0006' master/rejects.g0001 > master/rejects.g0001.new
+            mv master/rejects.g0001.new master/rejects.g0001
+            reseal_mf_v4 0001
+            "$ROOT_DIR/bin/ledgerbol-verify" >/dev/null
+            set +e
+            out="$("$ROOT_DIR/bin/ledgerbol-verify" --decisions 2>&1)"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then echo "FAIL: --decisions missed resealed H002 reject drop"; exit 1; fi
+            grep -q 'REJECTS_COUNT_MISMATCH' <<< "$out" || { echo "FAIL: expected REJECTS_COUNT_MISMATCH, got: $out"; exit 1; }
+        )
+
+        echo "PASS: #36 sealed agent inputs (MF-VER|4 lifecycle, 10-night sim-gen, PQ/quorum/ROT, H002 groups, 14 negative controls)"
     )
     rm -rf "$work"
 }

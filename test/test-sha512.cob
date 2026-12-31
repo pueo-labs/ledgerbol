@@ -71,6 +71,31 @@ MAIN-PARA.
         ADD 1 TO WS-FAIL
     END-IF
 
+    *> 4. Streaming I/U/E over the same 112-byte vector (40 + 40 + 32 bytes)
+    MOVE "I" TO WS-MODE
+    MOVE "abcdefghbcdefghicdefghijdefghijkefghijkl" TO WS-DATA
+    MOVE 40 TO WS-LEN
+    CALL "SHA512" USING WS-MODE WS-DATA WS-LEN WS-OUT WS-ERR
+    IF WS-ERR = 0
+        MOVE "U" TO WS-MODE
+        MOVE "fghijklmghijklmnhijklmnoijklmnopjklmnopq" TO WS-DATA
+        MOVE 40 TO WS-LEN
+        CALL "SHA512" USING WS-MODE WS-DATA WS-LEN WS-OUT WS-ERR
+    END-IF
+    IF WS-ERR = 0
+        MOVE "E" TO WS-MODE
+        MOVE "klmnopqrlmnopqrsmnopqrstnopqrstu" TO WS-DATA
+        MOVE 32 TO WS-LEN
+        CALL "SHA512" USING WS-MODE WS-DATA WS-LEN WS-OUT WS-ERR
+    END-IF
+    IF WS-ERR = 0 AND WS-OUT = WS-EXP
+        DISPLAY "PASS: NIST FIPS 180-4 SHA-512 streaming I/U/E 112-byte vector"
+        ADD 1 TO WS-PASS
+    ELSE
+        DISPLAY "FAIL: SHA-512 streaming I/U/E got=" WS-OUT
+        ADD 1 TO WS-FAIL
+    END-IF
+
     DISPLAY "TEST-SHA512 SUMMARY: pass=" WS-PASS " fail=" WS-FAIL
     IF WS-FAIL > 0
         MOVE 1 TO RETURN-CODE
