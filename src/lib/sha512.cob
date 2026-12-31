@@ -7,7 +7,8 @@ PROGRAM-ID. SHA512.
 *> hashing floor) with zero C calls, zero external libraries, and zero float.
 *>
 *> Linkage:
-*>   LK-MODE    : "M" (hash LK-DATA(1:LK-LEN)) or "F" (hash file at LK-DATA(1:LK-LEN))
+*>   LK-MODE    : "M" (hash LK-DATA(1:LK-LEN)), "F" (hash file at LK-DATA(1:LK-LEN)),
+*>                or "I"/"U"/"E" (streaming init/update/end over chunks up to 4096 bytes)
 *>   LK-DATA    : PIC X(4096)
 *>   LK-LEN     : PIC 9(6) COMP-5
 *>   LK-HEX-OUT : PIC X(128) (128 lowercase hex characters)
@@ -443,10 +444,12 @@ MAIN-PARA.
     END-IF
     MOVE 0 TO LK-ERR-FLAG
     MOVE SPACES TO LK-HEX-OUT
-    PERFORM INIT-STATE
+    IF LK-MODE NOT = "U" AND LK-MODE NOT = "E"
+        PERFORM INIT-STATE
+    END-IF
 
     EVALUATE TRUE
-        WHEN LK-MODE = "M"
+        WHEN LK-MODE = "M" OR LK-MODE = "I" OR LK-MODE = "U" OR LK-MODE = "E"
             PERFORM VARYING WS-M-IDX FROM 1 BY 1 UNTIL WS-M-IDX > LK-LEN
                 MOVE LK-DATA(WS-M-IDX:1) TO WS-CH-IN
                 MOVE WS-CH-BYTE TO WS-BYTE-VAL
@@ -480,6 +483,9 @@ MAIN-PARA.
             GOBACK
     END-EVALUATE
 
+    IF LK-MODE = "I" OR LK-MODE = "U"
+        GOBACK
+    END-IF
     PERFORM FINALIZE-HASH
     PERFORM FORMAT-HEX
     GOBACK.

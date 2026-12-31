@@ -15,7 +15,7 @@ ledgerbol is a deterministic, replayable gate between untrusted agent proposals 
 | Order | Wave | Exit gate |
 | --- | --- | --- |
 | Next | Seal the schedules, so that a verifier can compute interest and fees again ([#29](https://github.com/pueo-labs/ledgerbol/issues/29)) | The ledger `valid-wrong-interest` fails without a checkpoint |
-| Next | Seal agent inputs (`MF-VER|4`) and replay decisions independently ([#36](https://github.com/pueo-labs/ledgerbol/issues/36)) | `ledgerbol-verify --decisions` replays every `MF-VER|4` night purely from `master/` and catches resealed decision forgeries without a checkpoint (core 29/34 `E0xx` + `H001` shipped; PQ/quorum/H002 replay remains follow-up) |
+| Complete | Seal agent inputs (`MF-VER|4`) and replay decisions independently ([#36](https://github.com/pueo-labs/ledgerbol/issues/36)) | `ledgerbol-verify --decisions` replays every `MF-VER|4` night purely from `master/` across all 34/34 `E0xx` refusal codes + `H001`/`H002` (including PQ/LMS/quorum/revocations/`ROT` and repeating-group holds), catches resealed decision forgeries without a checkpoint, and is tested by Episode 6 ([The Second Night Shift](docs/night-shift/episode-6-the-second-night-shift.md)) |
 | Next | A home outside this repository for a second verifier ([#18](https://github.com/pueo-labs/ledgerbol/issues/18)) | Its own checks judge `vectors/ledgers/` the same way |
 
 ## Test tooling alongside the planned waves

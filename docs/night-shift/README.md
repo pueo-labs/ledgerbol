@@ -13,6 +13,7 @@ That is also why the show exists. A refusal code is hard to care about. A boat w
 | 3 | [Nobody Will Ever Know](episode-3-nobody-will-ever-know.md) | Rewritten history, and why a ledger cannot vouch for itself |
 | 4 | [Two Out of Three](episode-4-two-out-of-three.md) | Witnesses, and what is left of one that forgets |
 | 5 | [The Leak](episode-5-the-leak.md) | Holding a repeating payment group at the close, deciding once, and what still gets through |
+| 6 | [The Second Night Shift](episode-6-the-second-night-shift.md) | Sealed inputs (`MF-VER\|4`), re-deciding the whole night from `master/`, and catching resealed decision forgeries |
 
 ```sh
 ./build.sh                       # once
